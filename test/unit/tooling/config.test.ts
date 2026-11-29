@@ -227,7 +227,6 @@ describe('tooling configuration', () => {
     expect(RUN_TASKS['test:e2e:all:steps'].command).toContain('vp run test:e2e:extension');
     expect(ciWorkflow).toContain('vp run build:e2e');
     expect(ciWorkflow).toContain('vp run test:e2e:all');
-    expect(ciWorkflow).toContain('playwright install --with-deps chromium firefox webkit');
   });
 
   it('binds manual releases to a tag contained in protected master', () => {
@@ -300,33 +299,36 @@ describe('tooling configuration', () => {
     expect(userscriptPlaywrightConfig).toContain("name: 'webkit-smoke'");
     expect(userscriptPlaywrightConfig).toContain('grep: /cross-browser smoke/');
     expect(userscriptPlaywrightConfig).toContain('slowMo: process.env.CI ? 0 : 200');
-    expect(ciWorkflow).toContain('playwright install --with-deps chromium firefox webkit');
     expect(ciWorkflow).toContain('Upload Playwright diagnostics');
     expect(ciWorkflow).toContain('playwright-report/');
     expect(ciWorkflow).toContain('test-results/');
   });
 
-  it('keys the Playwright cache to the installed version and preserves browser provisioning', () => {
+  it('runs the full browser suite with preinstalled browsers matching the lockfile', () => {
     const e2e = jobBlock(ciWorkflow, 'e2e');
-    const playwrightCache =
-      e2e.split('      - name: 🎭 Cache Playwright browsers\n')[1]?.split('      - name: ')[0] ??
-      '';
+    const image = e2e.split('      image: >-\n')[1]?.split('      options:')[0] ?? '';
+    expect(image).toContain(
+      "needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false'"
+    );
+    const browserImage = image.match(
+      /&& 'mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-noble@sha256:[0-9a-f]{64}' \|\| ''/
+    );
+    const { version } = JSON.parse(
+      readFileSync(resolve(root, 'node_modules/@playwright/test/package.json'), 'utf8')
+    ) as { version: string };
+    expect(browserImage?.[1]).toBe(version);
+    expect(e2e).toContain('options: --user 1001 --shm-size=1g');
     expect(ciWorkflow).not.toContain('cache_trial');
-    expect(e2e).toContain('path: ~/.cache/selenium');
-    expect(e2e).toContain(
-      `run: node -p "'version=' + require('@playwright/test/package.json').version" >> "$GITHUB_OUTPUT"`
-    );
-    expect(playwrightCache).toContain('path: ~/.cache/ms-playwright');
-    expect(playwrightCache).toContain(
-      'key: playwright-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-chromium-firefox-webkit-${{ steps.playwright.outputs.version }}'
-    );
-    expect(playwrightCache).not.toContain('restore-keys:');
+    expect(e2e).toContain('path: ${{ runner.temp }}/xcom-selenium');
+    expect(e2e).toContain('SE_CACHE_PATH: ${{ runner.temp }}/xcom-selenium');
+    expect(e2e).toMatch(/[0-9a-f]{64}' "\$archive" \| sha256sum --check --strict/);
+    expect(e2e).toContain(`if [[ "$installed" != '${version}' ]]`);
+    expect(e2e).not.toContain('playwright install --with-deps');
     const commands = [
       'name: 📦 Setup project',
-      'name: 🎭 Read installed Playwright version',
-      'name: 🎭 Cache Playwright browsers',
+      'name: 🎭 Verify Playwright image matches the installed package',
+      'name: Install PowerShell for native helper tests',
       'run: vp run build:e2e',
-      'vp exec playwright install --with-deps chromium firefox webkit',
       'vp run test:e2e:all',
     ];
     const positions = commands.map((command) => e2e.indexOf(command));
