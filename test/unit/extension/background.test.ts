@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   downloadChangedListener: null as DownloadChangedListener | null,
   startupListener: null as StartupListener | null,
   storageValues: {} as Record<string, unknown>,
+  sessionValues: {} as Record<string, unknown>,
   storageSetError: null as unknown,
   storageSetFailuresRemaining: 1,
 }));
@@ -48,6 +49,12 @@ vi.mock('@platform/chrome-runtime', () => ({
       onSuspend: { addListener: vi.fn(), removeListener: vi.fn() },
     },
     storage: {
+      session: {
+        get: vi.fn(async (key: string) => ({ [key]: state.sessionValues[key] })),
+        set: vi.fn(async (items: Record<string, unknown>) => {
+          Object.assign(state.sessionValues, items);
+        }),
+      },
       local: {
         get: vi.fn(async (keys: string | string[] | null) => {
           if (keys === null) {
@@ -369,6 +376,168 @@ it.each(['assigned', 'unassigned', 'different ID'] as const)(
     }
   }
 );
+
+it.each([
+  'assigned',
+  'unassigned',
+  'missing after browser stop',
+  'active after session reset',
+  'late completion after lookup failure',
+] as const)('accounts for surviving Firefox ZIP bytes with %s reservations', async (binding) => {
+  vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+  const key = 'xeg.download-tracking.v1';
+  const sessionKey = 'xeg.firefox-zip-session.v1';
+  const previous = state.storageValues[key];
+  const previousSession = state.sessionValues[sessionKey];
+  const sessionId = '00000000-0000-0000-0000-000000000001';
+  state.sessionValues[sessionKey] = sessionId;
+  const archiveBytes = 68_626_925;
+  const sender = { id: 'extension-id', tab: { id: 61 }, frameId: 0, url: 'https://x.com/test' };
+  const url = 'blob:moz-extension://test/capacity';
+  const recovered = { id: 930, url, state: 'in_progress' };
+  state.searchDownload.mockImplementation(async (query: { id?: number; url?: string }) =>
+    binding !== 'missing after browser stop' && (query.id === recovered.id || query.url === url)
+      ? [recovered]
+      : []
+  );
+  if (binding === 'late completion after lookup failure') {
+    state.searchDownload.mockRejectedValueOnce(new Error('Startup lookup failed'));
+    recovered.state = 'complete';
+  }
+  state.storageValues[key] = {
+    'old-zip': {
+      ...(binding === 'unassigned' ? {} : { downloadId: 930 }),
+      cancellationRequested: false,
+      firefoxZip: {
+        tabId: 60,
+        frameId: 0,
+        origin: 'https://x.com',
+        objectUrl: url,
+        createdAt: Date.now(),
+        bytes: archiveBytes * 7,
+        sessionId:
+          binding === 'missing after browser stop' || binding === 'active after session reset'
+            ? '00000000-0000-0000-0000-000000000002'
+            : sessionId,
+      },
+    },
+  };
+  const blob = new Blob(['zip'], { type: 'application/zip' });
+  Object.defineProperty(blob, 'size', { value: archiveBytes });
+  const request = {
+    type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+    payload: { filename: 'test.zip', requestId: 'new-zip', blob },
+  };
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:moz-extension://test/new');
+  state.download.mockResolvedValueOnce(931);
+  try {
+    vi.resetModules();
+    await import('@extension/background');
+    if (
+      binding !== 'missing after browser stop' &&
+      binding !== 'late completion after lookup failure'
+    ) {
+      await expect(sendMessage(request, sender)).resolves.toMatchObject({
+        success: false,
+        error: 'Firefox ZIP downloads exceed the active byte limit',
+      });
+      expect(state.download).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      recovered.state = 'interrupted';
+      state.downloadChangedListener?.({ id: 930, state: { current: 'interrupted' } });
+      await expect.poll(() => state.storageValues[key]).not.toHaveProperty('old-zip');
+    }
+    await expect(sendMessage(request, sender)).resolves.toEqual({ success: true });
+    expect(state.download).toHaveBeenCalledOnce();
+    if (binding === 'late completion after lookup failure') {
+      expect(state.storageValues[key]).toHaveProperty('old-zip.terminalState', 'complete');
+    }
+  } finally {
+    create.mockRestore();
+    if (previous === undefined) {
+      delete state.storageValues[key];
+    } else {
+      state.storageValues[key] = previous;
+    }
+    if (previousSession === undefined) {
+      delete state.sessionValues[sessionKey];
+    } else {
+      state.sessionValues[sessionKey] = previousSession;
+    }
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    await import('@extension/background');
+  }
+});
+
+it('cancels the pending Firefox admission before a restored lookup can start a native save', async () => {
+  vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+  const key = 'xeg.download-tracking.v1';
+  const previous = state.storageValues[key];
+  const url = 'blob:moz-extension://test/held-lookup';
+  const held = deferred<[]>();
+  state.searchDownload.mockReturnValueOnce(held.promise);
+  state.storageValues[key] = {
+    orphan: {
+      cancellationRequested: false,
+      firefoxZip: {
+        tabId: 80,
+        frameId: 0,
+        origin: 'https://x.com',
+        objectUrl: url,
+        createdAt: Date.now(),
+        bytes: 1024,
+      },
+    },
+  };
+  const requestId = 'cancel-admission';
+  const sender = { id: 'extension-id', tab: { id: 81 }, frameId: 0, url: 'https://x.com/test' };
+  try {
+    vi.resetModules();
+    await import('@extension/background');
+    const pending = sendMessage(
+      {
+        type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+        payload: {
+          requestId,
+          filename: 'test.zip',
+          blob: new Blob(['zip'], { type: 'application/zip' }),
+        },
+      },
+      sender
+    );
+    await expect.poll(() => state.searchDownload.mock.calls.length).toBe(1);
+    const status = {
+      type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST',
+      payload: { requestId, cancelRequested: true },
+    };
+    await expect(sendMessage(status, { ...sender, frameId: 1 })).resolves.toMatchObject({
+      success: false,
+      error: 'Download request ownership mismatch',
+    });
+    await expect(sendMessage(status, sender)).resolves.toMatchObject({
+      success: true,
+      data: { status: 'active' },
+    });
+    held.resolve([]);
+    await expect(pending).resolves.toMatchObject({ success: false, error: 'Download cancelled' });
+    expect(state.download).not.toHaveBeenCalled();
+    await expect(sendMessage(status, sender)).resolves.toMatchObject({
+      success: true,
+      data: { status: 'terminal' },
+    });
+  } finally {
+    held.resolve([]);
+    if (previous === undefined) {
+      delete state.storageValues[key];
+    } else {
+      state.storageValues[key] = previous;
+    }
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    await import('@extension/background');
+  }
+});
 
 it('expires a restarted unassigned Firefox ZIP only after a successful empty native lookup', async () => {
   vi.stubGlobal('__FIREFOX_EXTENSION__', true);

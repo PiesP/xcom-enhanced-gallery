@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2026 PiesP
 
-import { DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS } from '@constants/performance';
+import { DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS, ZIP_MAX_ARCHIVE_BYTES } from '@constants/performance';
 import type { StorageAdapter } from '@platform/types';
 import { isSafeFilename } from './message-validation';
 
@@ -19,6 +19,8 @@ export interface FirefoxZipTrackingOwner {
   readonly origin: string;
   readonly objectUrl: string;
   readonly createdAt: number;
+  readonly bytes?: number;
+  readonly sessionId?: string;
 }
 
 export interface PersistedDownloadRecord {
@@ -71,8 +73,21 @@ function parseFirefoxZipOwner(value: unknown): FirefoxZipTrackingOwner | undefin
   ) {
     return undefined;
   }
-  const { tabId, frameId, origin, objectUrl, createdAt } = value;
-  return { tabId, frameId, origin, objectUrl, createdAt };
+  const { tabId, frameId, origin, objectUrl, createdAt, bytes, sessionId } = value;
+  return {
+    tabId,
+    frameId,
+    origin,
+    objectUrl,
+    createdAt,
+    ...(typeof bytes === 'number' &&
+    Number.isSafeInteger(bytes) &&
+    bytes > 0 &&
+    bytes <= ZIP_MAX_ARCHIVE_BYTES
+      ? { bytes }
+      : {}),
+    ...(typeof sessionId === 'string' && /^[a-f0-9-]{36}$/u.test(sessionId) ? { sessionId } : {}),
+  };
 }
 
 function parseStoredRecords(
@@ -178,7 +193,7 @@ function parseStoredRecords(
         rawCancellationRequestedAt >= 0);
     if (!hasValidCancellationRequestedAt) {
       needsPersistence = true;
-      if (downloadId === undefined && rawRecord.cancellationRequested) {
+      if (downloadId === undefined && rawRecord.cancellationRequested && !firefoxZip) {
         continue;
       }
     }
@@ -192,7 +207,10 @@ function parseStoredRecords(
         // grace period, then are normalized on the next successful write.
         cancellationRequestedAt = nowMs;
         needsPersistence = true;
-      } else if (nowMs - cancellationRequestedAt >= DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS) {
+      } else if (
+        !firefoxZip &&
+        nowMs - cancellationRequestedAt >= DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS
+      ) {
         needsPersistence = true;
         continue;
       }
@@ -237,6 +255,7 @@ function parseStoredRecords(
 function isExpiredPreIdCancellation(record: PersistedDownloadRecord, nowMs: number): boolean {
   return (
     record.route !== 'direct' &&
+    !record.firefoxZip &&
     record.downloadId === undefined &&
     record.cancellationRequested &&
     record.cancellationRequestedAt !== undefined &&
@@ -529,6 +548,22 @@ export class DownloadTrackingStore {
         return;
       }
       await this.persist();
+    });
+  }
+
+  async removeUnboundFirefoxZip(
+    requestId: string,
+    expected: PersistedDownloadRecord
+  ): Promise<boolean> {
+    return this.enqueue(async () => {
+      await this.ensureLoaded();
+      const current = this.records.get(requestId);
+      if (current !== expected || !current.firefoxZip || current.downloadId !== undefined) {
+        return false;
+      }
+      this.records.delete(requestId);
+      await this.persist();
+      return true;
     });
   }
 

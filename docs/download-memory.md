@@ -24,6 +24,12 @@ A response chunk rejected on arrival is not accepted into retained storage.
 | MV3 direct single | A validated media URL is handed once to the browser downloads API. The page does not fetch or reserve a whole binary response. The worker waits for `complete` or `interrupted`; an allocated ID alone is not success. A bounded request record keeps the originating tab, URL digest, native ID, cancellation intent and a short terminal result, without storing the media URL or request headers. |
 | Userscript anchor | An anchor click has no native completion observer. Its Blob URL and owner remain until genuine page teardown; synthetic lifecycle events and entering the back/forward cache do not release them. This preserves the existing filename behavior. |
 
+Firefox counts live ZIP archive sizes across tabs against a shared 512 MiB
+admission budget. Persisted byte reservations survive a background restart.
+An unresolved native lookup retains its charge. A terminal native result
+releases it. This budget counts admitted archive bytes. It does not measure
+process memory or cover temporary copies made while delivering Blob messages.
+
 `OwnedBlob` input promises and providers must reserve storage before starting
 their producer. A cached input keeps its own lease. For a standard Blob from
 the current realm with the original read, slice and size operations, the ZIP
