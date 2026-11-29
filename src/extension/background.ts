@@ -38,6 +38,7 @@ import { isAllowedUrl } from '@shared/utils/url/url-safety';
 import { waitForDownloadComplete } from './download-completion';
 import { observeDownloadFilename } from './download-filename';
 import {
+  DOWNLOAD_UNASSIGNED_TTL_MS,
   DownloadTrackingStore,
   type FirefoxZipTrackingOwner,
   type PersistedDownloadRecord,
@@ -629,7 +630,8 @@ async function handleFirefoxZipStatus(
   const { requestId, cancelRequested } = message.payload;
   await restoreTrackedDownloads();
   const owned = firefoxZipDownloads.get(requestId);
-  const retained = owned ?? downloadTracking.get(requestId)?.firefoxZip;
+  const record = downloadTracking.get(requestId);
+  const retained = owned ?? record?.firefoxZip;
   if (!retained) {
     return { requestId, status: 'terminal' };
   }
@@ -639,6 +641,19 @@ async function handleFirefoxZipStatus(
     retained.origin !== owner.origin
   ) {
     throw new Error('Download request ownership mismatch');
+  }
+  if (
+    !owned &&
+    record?.downloadId === undefined &&
+    Date.now() - retained.createdAt >= DOWNLOAD_UNASSIGNED_TTL_MS
+  ) {
+    // A previous background may have died between native acceptance and
+    // binding the ID. Keep its record if the native lookup fails or finds it.
+    const matches = await browserApi.downloads.search({ url: retained.objectUrl });
+    if (!matches.some((item) => item.url === retained.objectUrl)) {
+      await settleObservedDownload(requestId);
+      return { requestId, status: 'terminal' };
+    }
   }
   if (cancelRequested && owned) {
     owned.cancellationRequested = true;

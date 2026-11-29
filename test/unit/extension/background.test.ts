@@ -288,6 +288,51 @@ it('reconciles a restarted Firefox ZIP only for the original tab and frame', asy
   }
 });
 
+it('expires a restarted unassigned Firefox ZIP only after a successful empty native lookup', async () => {
+  vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+  const key = 'xeg.download-tracking.v1';
+  const previous = state.storageValues[key];
+  const requestId = 'orphaned-firefox-zip';
+  const url = 'blob:moz-extension://test/orphan';
+  const sender = { id: 'extension-id', tab: { id: 53 }, frameId: 0, url: 'https://x.com/test' };
+  state.storageValues[key] = {
+    [requestId]: {
+      cancellationRequested: false,
+      firefoxZip: {
+        tabId: 53,
+        frameId: 0,
+        origin: 'https://x.com',
+        objectUrl: url,
+        createdAt: Date.now() - 600_001,
+      },
+    },
+  };
+  try {
+    vi.resetModules();
+    await import('@extension/background');
+    const status = { type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST', payload: { requestId } };
+    state.searchDownload.mockRejectedValueOnce(new Error('Native search unavailable'));
+    await expect(sendMessage(status, sender)).resolves.toMatchObject({ success: false });
+    expect(state.storageValues[key]).toHaveProperty(requestId);
+    state.searchDownload.mockResolvedValueOnce([]);
+    await expect(sendMessage(status, sender)).resolves.toMatchObject({
+      success: true,
+      data: { status: 'terminal' },
+    });
+    expect(state.searchDownload).toHaveBeenCalledWith({ url });
+    expect(state.storageValues[key]).not.toHaveProperty(requestId);
+  } finally {
+    if (previous === undefined) {
+      delete state.storageValues[key];
+    } else {
+      state.storageValues[key] = previous;
+    }
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    await import('@extension/background');
+  }
+});
+
 describe('background direct download ownership', () => {
   const url = 'https://pbs.twimg.com/media/direct.jpg?format=jpg&name=orig';
   const owner = { id: 'extension-id', tab: { id: 17 }, url: 'https://x.com/author/status/123' };

@@ -7,7 +7,7 @@ import { isSafeFilename } from './message-validation';
 
 const DOWNLOAD_TRACKING_STORAGE_KEY = 'xeg.download-tracking.v1';
 const DIRECT_TERMINAL_TTL_MS = 10 * 60_000;
-const DIRECT_UNASSIGNED_TTL_MS = 10 * 60_000;
+export const DOWNLOAD_UNASSIGNED_TTL_MS = 10 * 60_000;
 const MAX_DIRECT_RECORDS = 200;
 
 export type DirectTerminalState = 'never-started' | 'complete' | 'interrupted';
@@ -142,7 +142,7 @@ function parseStoredRecords(
         (terminalState !== undefined && age >= DIRECT_TERMINAL_TTL_MS) ||
         (terminalState === undefined &&
           downloadId === undefined &&
-          age >= DIRECT_UNASSIGNED_TTL_MS &&
+          age >= DOWNLOAD_UNASSIGNED_TTL_MS &&
           !liveDirectAllocations.has(requestId))
       ) {
         needsPersistence = true;
@@ -151,12 +151,7 @@ function parseStoredRecords(
     }
 
     const firefoxZip = parseFirefoxZipOwner(rawRecord.firefoxZip);
-    if (
-      rawRecord.firefoxZip !== undefined &&
-      (!firefoxZip ||
-        route !== undefined ||
-        (downloadId === undefined && nowMs - firefoxZip.createdAt >= DIRECT_UNASSIGNED_TTL_MS))
-    ) {
+    if (rawRecord.firefoxZip !== undefined && (!firefoxZip || route !== undefined)) {
       needsPersistence = true;
       continue;
     }
@@ -492,7 +487,7 @@ export class DownloadTrackingStore {
         record.terminalAt === undefined &&
         record.downloadId === undefined &&
         record.createdAt !== undefined &&
-        now - record.createdAt >= DIRECT_UNASSIGNED_TTL_MS;
+        now - record.createdAt >= DOWNLOAD_UNASSIGNED_TTL_MS;
       if ((expiredTerminal || expiredUnassigned) && !this.liveDirectAllocations.has(requestId)) {
         this.records.delete(requestId);
       }
