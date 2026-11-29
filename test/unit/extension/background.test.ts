@@ -102,7 +102,9 @@ import '@extension/background';
 
 function sendMessage(
   message: unknown,
-  sender: { id: string; tab?: { id: number }; url?: string } = { id: 'extension-id' }
+  sender: { id: string; tab?: { id: number }; url?: string; frameId?: number } = {
+    id: 'extension-id',
+  }
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const keepChannelOpen = state.listener?.(message, sender, resolve);
@@ -135,6 +137,95 @@ beforeEach(() => {
   state.waitForDownloadComplete.mockReset().mockResolvedValue(undefined);
   state.storageSetError = null;
   state.storageSetFailuresRemaining = 1;
+});
+
+it('keeps a Firefox ZIP URL receiver-owned until native completion and rejects another frame', async () => {
+  vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+  const completed = deferred<void>();
+  state.waitForDownloadComplete.mockReturnValueOnce(completed.promise);
+  state.download.mockResolvedValueOnce(925);
+  const create = vi
+    .spyOn(URL, 'createObjectURL')
+    .mockReturnValueOnce('blob:moz-extension://test/zip');
+  const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  const sender = { id: 'extension-id', tab: { id: 50 }, frameId: 0, url: 'https://x.com/test' };
+  const requestId = 'firefox-zip-1';
+  try {
+    const download = sendMessage(
+      {
+        type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+        payload: {
+          filename: 'test.zip',
+          requestId,
+          blob: new Blob(['zip'], { type: 'application/zip' }),
+        },
+      },
+      sender
+    );
+    await expect.poll(() => state.waitForDownloadComplete.mock.calls.length).toBe(1);
+    const refused = await sendMessage(
+      {
+        type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST',
+        payload: { requestId, cancelRequested: true },
+      },
+      { ...sender, frameId: 1 }
+    );
+    expect(refused).toMatchObject({ success: false, error: 'Download request ownership mismatch' });
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledOnce();
+    expect(revoke).not.toHaveBeenCalled();
+    completed.resolve();
+    await expect(download).resolves.toEqual({ success: true });
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:moz-extension://test/zip');
+  } finally {
+    completed.resolve();
+    create.mockRestore();
+    revoke.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps a Firefox ZIP URL after an unconfirmed native abort until the terminal event', async () => {
+  vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+  vi.useFakeTimers();
+  state.waitForDownloadComplete.mockRejectedValueOnce(
+    new Error('Native completion could not be observed')
+  );
+  state.download.mockResolvedValueOnce(926);
+  const url = 'blob:moz-extension://test/uncertain-zip';
+  state.searchDownload.mockResolvedValue([{ id: 926, url, state: 'in_progress' }]);
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce(url);
+  const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  const sender = { id: 'extension-id', tab: { id: 51 }, frameId: 0, url: 'https://x.com/test' };
+  const requestId = 'firefox-zip-2';
+  try {
+    const download = sendMessage(
+      {
+        type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+        payload: {
+          filename: 'test.zip',
+          requestId,
+          blob: new Blob(['zip'], { type: 'application/zip' }),
+        },
+      },
+      sender
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(download).resolves.toMatchObject({
+      success: false,
+      data: { requestId, terminal: false },
+    });
+    expect(revoke).not.toHaveBeenCalled();
+    state.downloadChangedListener?.({ id: 926, state: { current: 'interrupted' } });
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(url);
+    state.downloadChangedListener?.({ id: 926, state: { current: 'interrupted' } });
+    expect(revoke).toHaveBeenCalledTimes(1);
+  } finally {
+    create.mockRestore();
+    revoke.mockRestore();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe('background direct download ownership', () => {

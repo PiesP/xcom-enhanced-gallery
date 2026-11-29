@@ -4,23 +4,15 @@
 /**
  * MV3 extension download adapter.
  *
- * Relays download requests to the background service worker via
- * chrome.runtime.sendMessage (Promise-based).
- * The SW handles chrome.downloads.download() which requires permissions
- * unavailable in content scripts directly.
+ * Relays download requests to the background via promise-based runtime messaging.
+ * The background has access to the downloads API.
  *
  * Architecture notes:
- * - URL.createObjectURL is NOT available in Service Workers, so blob
- *   downloads create the object URL in the content script context.
- *   The object URL (string) is sent to the SW, which passes it to
- *   chrome.downloads.download(). This is critical: content-script blob
- *   URLs persist with the PAGE lifetime, whereas SW-created blob URLs
- *   become invalid when the ephemeral SW is terminated by Chrome's MV3
- *   idle timeout, causing silent download failures.
- * - Promise-based sendMessage is required; the callback pattern (3rd arg)
- *   does not work when the receiver responds asynchronously.
- * - Blob URLs remain owned by the content script until Chrome reports a
- *   terminal download state; ambiguous Blob responses are reconciled by URL.
+ * - Chrome's service worker cannot create object URLs. The content script
+ *   owns its URL until download settlement and reconciles ambiguous responses
+ *   by URL. Non-ZIP Blob downloads also use this message route.
+ * - Firefox ZIP downloads send the original Blob to the background document.
+ *   The background owns the URL, and the content script reconciles by request ID.
  * - Direct URL downloads use the browser's native transfer and a persisted
  *   request-to-ID relationship. A lost response is reconciled without starting
  *   another download.
@@ -28,9 +20,12 @@
 
 import { BLOB_URL_REVOKE_DELAY_MS, DOWNLOAD_TIMEOUT_MS } from '@constants/performance';
 import type {
+  DownloadBlobStatusRequestMessage,
   DownloadBlobStatusResponse,
   DownloadBlobUrlRequestMessage,
   DownloadDirectStatusResponse,
+  DownloadFirefoxZipRequestMessage,
+  DownloadFirefoxZipStatusRequestMessage,
   DownloadRequestMessage,
   ExtensionMessageResponse,
 } from '@extension/extension-message-types';
@@ -90,7 +85,7 @@ function getDownloadReceipt(data: unknown, requestedFilename: string): DownloadR
  */
 function unwrapResponse(response: unknown): string | undefined {
   if (!response || typeof response !== 'object') {
-    return 'Empty or invalid response from background SW';
+    return 'Empty or invalid response from the extension background';
   }
   const r = response as Record<string, unknown>;
   if (r.success === true) {
@@ -139,11 +134,17 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       onObjectUrlReleased?.();
       throw getUserCancelledAbortErrorFromSignal(signal);
     }
-    let objectUrl: string;
+    let objectUrl: string | undefined;
     let requestId: string;
     try {
       requestId = crypto.randomUUID();
-      objectUrl = URL.createObjectURL(blob);
+      if (
+        typeof __FIREFOX_EXTENSION__ === 'undefined' ||
+        !__FIREFOX_EXTENSION__ ||
+        blob.type !== 'application/zip'
+      ) {
+        objectUrl = URL.createObjectURL(blob);
+      }
     } catch (error: unknown) {
       onObjectUrlReleased?.();
       throw error;
@@ -161,7 +162,9 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       }
       released = true;
       try {
-        URL.revokeObjectURL(objectUrl);
+        if (objectUrl !== undefined) {
+          URL.revokeObjectURL(objectUrl);
+        }
       } finally {
         onObjectUrlReleased?.();
       }
@@ -175,7 +178,35 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       if (pollTimer !== undefined) {
         clearTimeout(pollTimer);
       }
-      setTimeout(release, BLOB_URL_REVOKE_DELAY_MS);
+      if (objectUrl === undefined) {
+        release();
+      } else {
+        setTimeout(release, BLOB_URL_REVOKE_DELAY_MS);
+      }
+    };
+    const sendStatusRequest = async (cancelRequested: boolean): Promise<unknown> => {
+      const payload = { requestId, ...(cancelRequested ? { cancelRequested: true } : {}) };
+      const request: DownloadBlobStatusRequestMessage | DownloadFirefoxZipStatusRequestMessage =
+        objectUrl === undefined
+          ? { type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST', payload }
+          : { type: 'DOWNLOAD_BLOB_STATUS_REQUEST', payload: { ...payload, objectUrl } };
+      return browserApi.runtime.sendMessage(request);
+    };
+    const observeStatus = (response: unknown): void => {
+      if (
+        response &&
+        typeof response === 'object' &&
+        'success' in response &&
+        response.success === true &&
+        'data' in response &&
+        response.data &&
+        typeof response.data === 'object'
+      ) {
+        const data = response.data as Partial<DownloadBlobStatusResponse>;
+        if (data.requestId === requestId && data.status === 'terminal') {
+          scheduleRelease();
+        }
+      }
     };
     const inspectStatus = async (): Promise<void> => {
       if (terminalObserved || polling) {
@@ -183,26 +214,9 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       }
       polling = true;
       try {
-        const response: unknown = await browserApi.runtime.sendMessage({
-          type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
-          payload: { requestId, objectUrl, ...(signal?.aborted ? { cancelRequested: true } : {}) },
-        });
-        if (
-          response &&
-          typeof response === 'object' &&
-          'success' in response &&
-          response.success === true &&
-          'data' in response &&
-          response.data &&
-          typeof response.data === 'object'
-        ) {
-          const data = response.data as Partial<DownloadBlobStatusResponse>;
-          if (data.requestId === requestId && data.status === 'terminal') {
-            scheduleRelease();
-          }
-        }
+        observeStatus(await sendStatusRequest(signal?.aborted === true));
       } catch {
-        // An unavailable worker or failed lookup cannot prove native completion.
+        // An unavailable background or failed lookup cannot prove native completion.
       } finally {
         polling = false;
         if (!terminalObserved) {
@@ -217,7 +231,14 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       }
     };
     const onAbort = (): void => {
-      sendCancelRequest(requestId);
+      if (objectUrl !== undefined) {
+        sendCancelRequest(requestId);
+      } else if (polling || pollTimer !== undefined) {
+        // An earlier status request must not delay forwarding the abort.
+        void sendStatusRequest(true)
+          .then(observeStatus)
+          .catch(() => undefined);
+      }
       startInspection();
       if (!requestSettled) {
         rejectAbort?.(getUserCancelledAbortErrorFromSignal(signal));
@@ -229,16 +250,19 @@ export class MV3DownloadAdapter implements DownloadAdapter {
         })
       : null;
     signal?.addEventListener('abort', onAbort, { once: true });
-    const request: DownloadBlobUrlRequestMessage = {
-      type: 'DOWNLOAD_BLOB_URL_REQUEST',
-      payload: { objectUrl, filename, mimeType: blob.type, requestId },
-    };
+    const request: DownloadBlobUrlRequestMessage | DownloadFirefoxZipRequestMessage =
+      objectUrl === undefined
+        ? { type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST', payload: { blob, filename, requestId } }
+        : {
+            type: 'DOWNLOAD_BLOB_URL_REQUEST',
+            payload: { objectUrl, filename, mimeType: blob.type, requestId },
+          };
 
     let dispatched: Promise<unknown>;
     try {
       dispatched = browserApi.runtime.sendMessage(request);
     } catch (error: unknown) {
-      // A synchronous throw happens before the request is handed to Chrome.
+      // A synchronous throw happens before the request is handed to the background.
       scheduleRelease();
       throw error;
     }

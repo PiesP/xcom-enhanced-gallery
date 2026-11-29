@@ -4,7 +4,7 @@
 /**
  * Shared message protocol types for the MV3 extension.
  *
- * Both the background service worker (SW) and the content script's
+ * Both the extension background and the content script's
  * download adapter import these types. This single source of truth
  * ensures message shape changes are caught at compile time on both
  * sides of the message boundary.
@@ -19,11 +19,12 @@
  *   proxying), the message protocol must be extended here.
  * - Validated single-media URLs use browser-managed downloads. The browser
  *   owns their network transfer and persists a download ID for reconciliation.
- * - Blob URLs are created in the CONTENT SCRIPT context (not the SW)
+ * - Chrome Blob URLs are created in the content script (not the SW)
  *   because content-script blob URLs persist with the page lifetime.
  *   SW-created blob URLs become invalid when the ephemeral SW is
  *   terminated by Chrome's MV3 idle timeout, causing silent download
- *   failures.
+ *   failures. Firefox moves ZIP Blobs through its structured-clone message
+ *   channel and creates the object URL in its background document.
  */
 
 // ── Message types ────────────────────────────────────────────────────────────
@@ -49,6 +50,23 @@ export interface DownloadBlobUrlRequestMessage {
     /** MIME type of the blob (e.g., 'image/jpeg', 'image/png'). */
     readonly mimeType?: string;
     readonly requestId?: string;
+  };
+}
+
+export interface DownloadFirefoxZipRequestMessage {
+  readonly type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST';
+  readonly payload: {
+    readonly blob: Blob;
+    readonly filename: string;
+    readonly requestId: string;
+  };
+}
+
+export interface DownloadFirefoxZipStatusRequestMessage {
+  readonly type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST';
+  readonly payload: {
+    readonly requestId: string;
+    readonly cancelRequested?: boolean;
   };
 }
 
@@ -96,6 +114,8 @@ export type IncomingMessage =
   | DownloadRequestMessage
   | DownloadBlobUrlRequestMessage
   | DownloadBlobStatusRequestMessage
+  | DownloadFirefoxZipRequestMessage
+  | DownloadFirefoxZipStatusRequestMessage
   | DownloadDirectStatusRequestMessage
   | DownloadCancelRequestMessage
   | ShowNotificationMessage;

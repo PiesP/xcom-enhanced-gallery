@@ -40,6 +40,24 @@ describe('MV3DownloadAdapter', () => {
     return { revoke };
   }
 
+  it('transfers the Firefox ZIP Blob without creating a page URL', async () => {
+    vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+    const create = vi.spyOn(URL, 'createObjectURL');
+    const released = vi.fn();
+    const blob = new Blob(['zip'], { type: 'application/zip' });
+    try {
+      await new MV3DownloadAdapter().downloadBlob(blob, 'fixture.zip', undefined, released);
+      expect(sendMessage).toHaveBeenCalledExactlyOnceWith({
+        type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+        payload: { blob, filename: 'fixture.zip', requestId: expect.any(String) },
+      });
+      expect(create).not.toHaveBeenCalled();
+      expect(released).toHaveBeenCalledOnce();
+    } finally {
+      create.mockRestore();
+    }
+  });
+
   it('cancels locally and reconciles when sending the native cancel throws synchronously', async () => {
     vi.useFakeTimers();
     const { revoke } = mockBlobUrls();
