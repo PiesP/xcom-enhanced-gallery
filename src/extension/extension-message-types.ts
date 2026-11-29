@@ -10,8 +10,7 @@
  * sides of the message boundary.
  *
  * Architecture notes:
- * - The background SW is intentionally features-limited and keeps only the
- *   recoverable download relationship needed across worker restarts.
+ * - The background keeps the recoverable download relationship across restarts.
  *   It handles downloads (URL + blob URL), notifications, and that state.
  *   All gallery state, media extraction, settings, theme, language/i18n,
  *   and DOM access live in the content script. If a new feature needs SW
@@ -21,9 +20,8 @@
  *   owns their network transfer and persists a download ID for reconciliation.
  * - Chrome Blob URLs are created in the content script (not the SW)
  *   because content-script blob URLs persist with the page lifetime.
- *   SW-created blob URLs become invalid when the ephemeral SW is
- *   terminated by Chrome's MV3 idle timeout, causing silent download
- *   failures. Firefox moves ZIP Blobs through its structured-clone message
+ *   Chrome does not expose object-URL creation in its service worker.
+ *   Firefox moves ZIP Blobs through its structured-clone message
  *   channel and creates the object URL in its background document.
  */
 

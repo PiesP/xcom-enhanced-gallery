@@ -375,7 +375,7 @@ export class DownloadOrchestrator {
   }
 
   /**
-   * Save blob using DownloadAdapter (relies to background SW or GM_download)
+   * Save the Blob through the extension background or userscript download adapter.
    * @internal
    */
   private async saveWithDownloadAdapter(

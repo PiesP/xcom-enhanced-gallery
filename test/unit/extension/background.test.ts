@@ -228,6 +228,66 @@ it('keeps a Firefox ZIP URL after an unconfirmed native abort until the terminal
   }
 });
 
+it('reconciles a restarted Firefox ZIP only for the original tab and frame', async () => {
+  vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+  const key = 'xeg.download-tracking.v1';
+  const previous = state.storageValues[key];
+  const requestId = 'restarted-firefox-zip';
+  const url = 'blob:moz-extension://test/restart';
+  const sender = { id: 'extension-id', tab: { id: 52 }, frameId: 0, url: 'https://x.com/test' };
+  let nativeState = 'in_progress';
+  state.searchDownload.mockImplementation(async () => [{ id: 927, url, state: nativeState }]);
+  state.cancelDownload.mockImplementation(async () => {
+    nativeState = 'interrupted';
+  });
+  state.storageValues[key] = {
+    [requestId]: {
+      cancellationRequested: false,
+      downloadId: 927,
+      firefoxZip: {
+        tabId: 52,
+        frameId: 0,
+        origin: 'https://x.com',
+        objectUrl: url,
+        createdAt: Date.now(),
+      },
+    },
+  };
+  try {
+    vi.resetModules();
+    await import('@extension/background');
+    const scoped = (cancelRequested = false) => ({
+      type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST',
+      payload: { requestId, cancelRequested },
+    });
+    await expect(sendMessage(scoped(), sender)).resolves.toMatchObject({
+      success: true,
+      data: { status: 'active' },
+    });
+    await expect(sendMessage(scoped(true), { ...sender, frameId: 1 })).resolves.toMatchObject({
+      success: false,
+    });
+    await expect(
+      sendMessage({ type: 'DOWNLOAD_CANCEL_REQUEST', payload: { requestId } }, sender)
+    ).resolves.toMatchObject({ success: false });
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+    await expect(sendMessage(scoped(true), sender)).resolves.toMatchObject({
+      success: true,
+      data: { status: 'terminal' },
+    });
+    expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(927);
+  } finally {
+    if (previous === undefined) {
+      delete state.storageValues[key];
+    } else {
+      state.storageValues[key] = previous;
+    }
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    await import('@extension/background');
+  }
+});
+
 describe('background direct download ownership', () => {
   const url = 'https://pbs.twimg.com/media/direct.jpg?format=jpg&name=orig';
   const owner = { id: 'extension-id', tab: { id: 17 }, url: 'https://x.com/author/status/123' };
