@@ -306,8 +306,12 @@ describe('tooling configuration', () => {
 
   it('runs the full browser suite with preinstalled browsers matching the lockfile', () => {
     const e2e = jobBlock(ciWorkflow, 'e2e');
-    const browserImage = e2e.match(
-      /mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-noble@sha256:[0-9a-f]{64}\n/
+    const image = e2e.split('      image: >-\n')[1]?.split('      options:')[0] ?? '';
+    expect(image).toContain(
+      "needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false'"
+    );
+    const browserImage = image.match(
+      /&& 'mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-noble@sha256:[0-9a-f]{64}' \|\| ''/
     );
     const { version } = JSON.parse(
       readFileSync(resolve(root, 'node_modules/@playwright/test/package.json'), 'utf8')
