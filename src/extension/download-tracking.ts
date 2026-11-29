@@ -304,7 +304,7 @@ export class DownloadTrackingStore {
   async registerRequest(requestId: string, firefoxZip?: FirefoxZipTrackingOwner): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded();
-      if (!this.records.has(requestId)) {
+      if (!this.get(requestId)) {
         this.records.set(requestId, {
           cancellationRequested: false,
           ...(firefoxZip ? { firefoxZip } : {}),

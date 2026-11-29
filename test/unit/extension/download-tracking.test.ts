@@ -80,6 +80,42 @@ function createStorage(): {
 describe('DownloadTrackingStore', () => {
   const urlHash = 'a'.repeat(64);
 
+  it('replaces an expired Firefox ZIP receipt with the new native owner', async () => {
+    const worker = createStorage();
+    let now = 1_000;
+    const store = new DownloadTrackingStore(worker.storage, undefined, () => now);
+    const original = {
+      tabId: 7,
+      frameId: 0,
+      origin: 'https://x.com',
+      objectUrl: 'blob:moz-extension://test/original',
+      createdAt: now,
+    };
+    await store.registerRequest('zip-1', original);
+    await store.bindDownload('zip-1', 41);
+    await store.markFirefoxZipComplete('zip-1', 41);
+    await store.remove('zip-1', true);
+    expect(store.get('zip-1')).toMatchObject({ terminalState: 'complete' });
+
+    now += 10 * 60_000;
+    expect(store.get('zip-1')).toBeUndefined();
+    const replacement = {
+      ...original,
+      tabId: 8,
+      objectUrl: 'blob:moz-extension://test/replacement',
+      createdAt: now,
+    };
+    await store.registerRequest('zip-1', replacement);
+    await store.bindDownload('zip-1', 42);
+    const restarted = new DownloadTrackingStore(worker.storage, undefined, () => now);
+    await restarted.ready();
+    expect(restarted.get('zip-1')).toEqual({
+      downloadId: 42,
+      firefoxZip: replacement,
+      cancellationRequested: false,
+    });
+  });
+
   it('keeps a direct owner and terminal result across worker restart without storing a media URL', async () => {
     const worker = createStorage();
     const first = new DownloadTrackingStore(worker.storage);
