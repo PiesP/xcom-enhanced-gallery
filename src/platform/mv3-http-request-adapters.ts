@@ -36,6 +36,8 @@ class HttpBodyReadError extends Error {
 }
 
 export class MV3HttpRequestAdapter implements HttpRequestAdapter {
+  readonly nativeBoundedBlob = true;
+
   request(details: HttpRequestDetails): HttpRequestControl {
     // SSRF prevention: validate URL before making the request (M1)
     if (!isAllowedUrl(details.url)) {
