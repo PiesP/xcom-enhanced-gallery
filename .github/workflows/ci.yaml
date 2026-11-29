@@ -216,10 +216,10 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/selenium
-          key: selenium-firefox-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          path: ${{ runner.temp }}/xcom-selenium
+          key: selenium-firefox-container-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
-            selenium-firefox-${{ runner.os }}-
+            selenium-firefox-container-${{ runner.os }}-
 
       - name: 📦 Setup project
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
@@ -234,12 +234,29 @@ jobs:
             exit 1
           fi
 
+      - name: Install PowerShell for native helper tests
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
+        run: |
+          set -euo pipefail
+          version=7.6.10
+          archive="$RUNNER_TEMP/powershell-linux-x64.tar.gz"
+          install_dir="$RUNNER_TEMP/xcom-pwsh"
+          curl --fail --show-error --silent --location --retry 2 --max-time 120 \
+            --output "$archive" "https://github.com/PowerShell/PowerShell/releases/download/v$version/powershell-$version-linux-x64.tar.gz"
+          printf '%s  %s\n' 'e261cabc91c78a9afe8d1e5f24731ab0d38204735ab2ec94b0af55102652e10d' "$archive" | sha256sum --check --strict
+          mkdir "$install_dir"
+          tar -xzf "$archive" -C "$install_dir"
+          test "$("$install_dir/pwsh" --version)" = "PowerShell $version"
+          echo "$install_dir" >> "$GITHUB_PATH"
+
       - name: 🏗️ Build browser bundles
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
         run: vp run build:e2e
 
       - name: 🎭 Run userscript and extension contract E2E tests
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
+        env:
+          SE_CACHE_PATH: ${{ runner.temp }}/xcom-selenium
         run: vp run test:e2e:all
 
       - name: 📤 Upload Playwright diagnostics

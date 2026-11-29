@@ -319,12 +319,15 @@ describe('tooling configuration', () => {
     expect(browserImage?.[1]).toBe(version);
     expect(e2e).toContain('options: --user 1001 --shm-size=1g');
     expect(ciWorkflow).not.toContain('cache_trial');
-    expect(e2e).toContain('path: ~/.cache/selenium');
+    expect(e2e).toContain('path: ${{ runner.temp }}/xcom-selenium');
+    expect(e2e).toContain('SE_CACHE_PATH: ${{ runner.temp }}/xcom-selenium');
+    expect(e2e).toMatch(/[0-9a-f]{64}' "\$archive" \| sha256sum --check --strict/);
     expect(e2e).toContain(`if [[ "$installed" != '${version}' ]]`);
     expect(e2e).not.toContain('playwright install --with-deps');
     const commands = [
       'name: 📦 Setup project',
       'name: 🎭 Verify Playwright image matches the installed package',
+      'name: Install PowerShell for native helper tests',
       'run: vp run build:e2e',
       'vp run test:e2e:all',
     ];

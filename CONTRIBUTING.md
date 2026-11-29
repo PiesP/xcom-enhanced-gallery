@@ -114,8 +114,9 @@ Distinguish scheduled reuse, explicit no-op routing and actual executed checks i
 The CI E2E job uses the digest-pinned official Playwright Ubuntu 24.04 image
 for Chromium, Firefox, WebKit and their system dependencies. Update its image
 and version check together when changing the installed `@playwright/test`
-version. The job builds the browser bundles and runs `test:e2e:all`. The
-separate Selenium cache supports the installed Firefox extension lane.
+version. The job builds the browser bundles and runs `test:e2e:all`.
+Its job-local Selenium cache supports the installed Firefox extension lane.
+The native helper tests use the checksum-pinned PowerShell release on the job path.
 The release workflow installs browser dependencies on its runner before
 executing the same suite.
 
