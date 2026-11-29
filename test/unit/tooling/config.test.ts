@@ -317,6 +317,7 @@ describe('tooling configuration', () => {
       readFileSync(resolve(root, 'node_modules/@playwright/test/package.json'), 'utf8')
     ) as { version: string };
     expect(browserImage?.[1]).toBe(version);
+    expect(e2e).toContain('options: --user 1001 --shm-size=1g');
     expect(ciWorkflow).not.toContain('cache_trial');
     expect(e2e).toContain('path: ~/.cache/selenium');
     expect(e2e).toContain(`if [[ "$installed" != '${version}' ]]`);
