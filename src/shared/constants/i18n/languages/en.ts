@@ -53,8 +53,7 @@ export const en: LanguageStrings = {
     videoClickUnmarked: 'Also open from supported play buttons',
     videoClickHelp:
       'Choose where eligible video clicks go. The gallery starts a separate paused player at the beginning with its saved audio settings; closing it does not automatically resume X. Ordinary player controls stay in X.',
-    videoClickSaveError:
-      'Could not save Video clicks. The current setting is still active. Try again.',
+    videoClickSaveError: 'Could not confirm the saved Video clicks setting. Try again.',
     unsavedSettings: 'Settings are active for this session but were not saved.',
     unsavedSession: 'Active in this session · not saved',
     retrySettingsSave: 'Retry saving',

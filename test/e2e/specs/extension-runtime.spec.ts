@@ -778,6 +778,12 @@ test('loads the Chrome extension and routes playing and paused inline video clic
     }
     await test.step('returns a failed unmarked Play action to X through the notice', async () => {
       const before = owners.length;
+      const poster = `https://pbs.twimg.com/ext_tw_video_thumb/${owner}/pu/img/inline.jpg`;
+      await page
+        .context()
+        .route(poster, (route) =>
+          route.fulfill({ status: 200, contentType: 'image/jpeg', body: NATIVE_ORIGINAL_IMAGE })
+        );
       await openPost('allow-all-unmarked-blob-failure', false);
       const play = page.locator('#play');
       await play.evaluate((element) => {
@@ -796,7 +802,7 @@ test('loads the Chrome extension and routes playing and paused inline video clic
         },
         {
           mp4: videoBytes.toString('base64'),
-          poster: `https://pbs.twimg.com/ext_tw_video_thumb/${owner}/pu/img/inline.jpg`,
+          poster,
         }
       );
       await expect.poll(mediaState).toMatchObject({ paused: true, width: 320 });

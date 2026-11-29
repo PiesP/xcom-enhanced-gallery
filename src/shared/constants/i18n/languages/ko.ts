@@ -53,8 +53,7 @@ export const ko: LanguageStrings = {
     videoClickUnmarked: '지원되는 재생 버튼에서도 열기',
     videoClickHelp:
       '적격 동영상 클릭을 처리할 위치를 선택합니다. 갤러리는 별도의 일시정지된 플레이어를 처음부터 열고 저장된 오디오 설정을 사용합니다. 닫아도 X의 재생은 자동으로 재개되지 않습니다. 일반 플레이어 컨트롤은 X에서 작동합니다.',
-    videoClickSaveError:
-      '동영상 클릭 설정을 저장하지 못했습니다. 현재 설정이 계속 적용됩니다. 다시 시도하세요.',
+    videoClickSaveError: '동영상 클릭 설정이 저장됐는지 확인하지 못했습니다. 다시 시도하세요.',
     unsavedSettings: '설정이 현재 세션에만 적용되었으며 저장되지 않았습니다.',
     unsavedSession: '현재 세션에만 적용됨 · 저장되지 않음',
     retrySettingsSave: '다시 저장',

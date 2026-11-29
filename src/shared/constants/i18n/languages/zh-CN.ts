@@ -53,7 +53,7 @@ export const zhCn: LanguageStrings = {
     videoClickUnmarked: '也从支持的播放按钮打开',
     videoClickHelp:
       '选择符合条件的视频点击的处理方式。图库会使用已保存的音频设置，从头打开独立且暂停的播放器；关闭图库不会自动恢复 X 的播放。普通播放器控件仍由 X 处理。',
-    videoClickSaveError: '无法保存视频点击设置。当前设置仍然有效，请重试。',
+    videoClickSaveError: '无法确认视频点击设置已保存，请重试。',
     unsavedSettings: '设置仅在当前会话生效，尚未保存。',
     unsavedSession: '仅在此会话生效 · 未保存',
     retrySettingsSave: '重试保存',
