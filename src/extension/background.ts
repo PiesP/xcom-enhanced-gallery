@@ -1229,7 +1229,8 @@ async function runTrackedDownload(
       }
     }
   }
-  if (cleanupFailure !== undefined && operationFailure === undefined) {
+  // A recovery receipt write cannot undo a confirmed native Firefox save.
+  if (cleanupFailure !== undefined && operationFailure === undefined && !ownedZip) {
     throw cleanupFailure;
   }
 }
