@@ -140,6 +140,8 @@ export interface DownloadLifecycleResponse {
 export interface DownloadBlobStatusResponse {
   readonly requestId: string;
   readonly status: 'terminal' | 'active' | 'unknown';
+  /** A Firefox ZIP reached native completion for its bound ID and URL. */
+  readonly completed?: true;
 }
 
 export interface DownloadDirectStatusResponse {

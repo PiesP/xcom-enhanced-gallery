@@ -154,8 +154,11 @@ export class MV3DownloadAdapter implements DownloadAdapter {
     let polling = false;
     let pollDelayMs = 250;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
-    let requestSettled = false;
     let rejectAbort: ((reason: unknown) => void) | undefined;
+    let resolveRecovery: ((completed: boolean) => void) | undefined;
+    const recovery = new Promise<boolean>((resolve) => {
+      resolveRecovery = resolve;
+    });
     const release = (): void => {
       if (released) {
         return;
@@ -204,6 +207,7 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       ) {
         const data = response.data as Partial<DownloadBlobStatusResponse>;
         if (data.requestId === requestId && data.status === 'terminal') {
+          resolveRecovery?.(data.completed === true);
           scheduleRelease();
         }
       }
@@ -240,9 +244,7 @@ export class MV3DownloadAdapter implements DownloadAdapter {
           .catch(() => undefined);
       }
       startInspection();
-      if (!requestSettled) {
-        rejectAbort?.(getUserCancelledAbortErrorFromSignal(signal));
-      }
+      rejectAbort?.(getUserCancelledAbortErrorFromSignal(signal));
     };
     const abortPromise = signal
       ? new Promise<never>((_, reject) => {
@@ -250,6 +252,26 @@ export class MV3DownloadAdapter implements DownloadAdapter {
         })
       : null;
     signal?.addEventListener('abort', onAbort, { once: true });
+    const recoverFirefoxZip = async (error: unknown): Promise<ExtensionMessageResponse> => {
+      startInspection();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), DOWNLOAD_TIMEOUT_MS);
+      });
+      try {
+        const completed = await Promise.race([
+          recovery,
+          deadline,
+          ...(abortPromise ? [abortPromise] : []),
+        ]);
+        if (!completed) {
+          throw error;
+        }
+        return { success: true };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     const request: DownloadBlobUrlRequestMessage | DownloadFirefoxZipRequestMessage =
       objectUrl === undefined
         ? { type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST', payload: { blob, filename, requestId } }
@@ -268,7 +290,15 @@ export class MV3DownloadAdapter implements DownloadAdapter {
     }
     const responsePromise = dispatched.then(
       (response: unknown) => {
-        requestSettled = true;
+        if (
+          objectUrl === undefined &&
+          (!response ||
+            typeof response !== 'object' ||
+            !('success' in response) ||
+            typeof response.success !== 'boolean')
+        ) {
+          return recoverFirefoxZip(new Error('Firefox ZIP save response was unavailable'));
+        }
         if (
           response &&
           typeof response === 'object' &&
@@ -294,7 +324,9 @@ export class MV3DownloadAdapter implements DownloadAdapter {
         return response as ExtensionMessageResponse;
       },
       (error: unknown) => {
-        requestSettled = true;
+        if (objectUrl === undefined) {
+          return recoverFirefoxZip(error);
+        }
         startInspection();
         throw error;
       }

@@ -177,6 +177,18 @@ it('keeps a Firefox ZIP URL receiver-owned until native completion and rejects a
     completed.resolve();
     await expect(download).resolves.toEqual({ success: true });
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:moz-extension://test/zip');
+    await expect(
+      sendMessage(
+        {
+          type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST',
+          payload: { requestId },
+        },
+        sender
+      )
+    ).resolves.toEqual({
+      success: true,
+      data: { requestId, status: 'terminal', completed: true },
+    });
   } finally {
     completed.resolve();
     create.mockRestore();
@@ -287,6 +299,67 @@ it('reconciles a restarted Firefox ZIP only for the original tab and frame', asy
     await import('@extension/background');
   }
 });
+
+it.each(['assigned', 'unassigned', 'different ID'] as const)(
+  'recovers only an exact native completion from a restarted Firefox ZIP with %s',
+  async (binding) => {
+    vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+    const key = 'xeg.download-tracking.v1';
+    const previous = state.storageValues[key];
+    const requestId = 'restart-completed-firefox-zip';
+    const url = 'blob:moz-extension://test/completed';
+    const sender = { id: 'extension-id', tab: { id: 52 }, frameId: 0, url: 'https://x.com/test' };
+    state.searchDownload.mockImplementation(async (query: { id?: number }) =>
+      binding === 'different ID' && query.id !== undefined
+        ? []
+        : [{ id: 928, url, state: 'complete' }]
+    );
+    state.storageValues[key] = {
+      [requestId]: {
+        ...(binding === 'unassigned' ? {} : { downloadId: binding === 'assigned' ? 928 : 929 }),
+        cancellationRequested: false,
+        firefoxZip: {
+          tabId: 52,
+          frameId: 0,
+          origin: 'https://x.com',
+          objectUrl: url,
+          createdAt: Date.now(),
+        },
+      },
+    };
+    try {
+      vi.resetModules();
+      await import('@extension/background');
+      const message = { type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST', payload: { requestId } };
+      await expect(sendMessage(message, { ...sender, frameId: 1 })).resolves.toMatchObject({
+        success: false,
+      });
+      if (binding === 'different ID') {
+        await expect(sendMessage(message, sender)).resolves.toEqual({
+          success: true,
+          data: { requestId, status: 'unknown' },
+        });
+      } else {
+        const receipt = { success: true, data: { requestId, status: 'terminal', completed: true } };
+        await expect(sendMessage(message, sender)).resolves.toEqual(receipt);
+        state.searchDownload.mockResolvedValue([]);
+        vi.resetModules();
+        await import('@extension/background');
+        await expect(sendMessage(message, sender)).resolves.toEqual(receipt);
+      }
+      expect(state.download).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) {
+        delete state.storageValues[key];
+      } else {
+        state.storageValues[key] = previous;
+      }
+      vi.unstubAllGlobals();
+      vi.resetModules();
+      await import('@extension/background');
+    }
+  }
+);
 
 it('expires a restarted unassigned Firefox ZIP only after a successful empty native lookup', async () => {
   vi.stubGlobal('__FIREFOX_EXTENSION__', true);
