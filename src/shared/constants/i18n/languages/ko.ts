@@ -82,7 +82,7 @@ export const ko: LanguageStrings = {
         mismatch: '받은 미디어가 선택한 항목과 일치하지 않습니다.',
         cancelled: '미디어 불러오기가 취소되었습니다.',
         nativeVideoRecovery:
-          'X 동영상의 재생·일시정지 컨트롤을 사용하거나 Alt+Shift+V를 눌러 동영상 클릭을 X에서 처리하세요.',
+          '‘동영상 클릭을 X에서 처리’를 선택하거나 Alt+Shift+V를 누른 뒤 동영상 컨트롤을 사용하세요.',
         nativeVideoControls: '계속 보려면 X 동영상의 재생·일시정지 컨트롤을 사용하세요.',
         nativeVideoEnabled:
           '이제 동영상 클릭은 X에서 처리됩니다. 갤러리를 다시 사용하려면 갤러리 설정의 동영상 클릭을 변경하세요.',

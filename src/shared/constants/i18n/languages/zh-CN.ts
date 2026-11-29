@@ -75,8 +75,7 @@ export const zhCn: LanguageStrings = {
         ownerUnconfirmed: '无法确认所选媒体属于哪个帖子。',
         mismatch: '返回的媒体与所选项目不匹配。',
         cancelled: '媒体加载已取消。',
-        nativeVideoRecovery:
-          '使用 X 视频的播放或暂停控件，或按 Alt+Shift+V 让视频点击继续由 X 处理。',
+        nativeVideoRecovery: '选择“在 X 中处理视频点击”或按 Alt+Shift+V，然后使用视频控件。',
         nativeVideoControls: '要继续观看，请使用 X 视频的播放或暂停控件。',
         nativeVideoEnabled:
           '视频点击现在由 X 处理。若要再次使用图库，请在图库设置中更改“视频点击”。',

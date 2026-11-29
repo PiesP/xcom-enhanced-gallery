@@ -82,7 +82,7 @@ export const ja: LanguageStrings = {
         mismatch: '取得したメディアが選択した項目と一致しません。',
         cancelled: 'メディアの読み込みがキャンセルされました。',
         nativeVideoRecovery:
-          'Xの動画の再生・一時停止ボタンを使うか、Alt+Shift+Vを押して動画のクリックをXで処理してください。',
+          '「動画のクリックをXで処理」を選ぶかAlt+Shift+Vを押してから、動画の操作ボタンを使ってください。',
         nativeVideoControls: '視聴を続けるには、Xの動画の再生・一時停止ボタンを使ってください。',
         nativeVideoEnabled:
           '動画のクリックはXで処理されます。再びギャラリーを使うには、ギャラリー設定の「動画のクリック」を変更してください。',

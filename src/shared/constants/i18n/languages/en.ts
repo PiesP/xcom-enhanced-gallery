@@ -80,7 +80,7 @@ export const en: LanguageStrings = {
         mismatch: 'The returned media did not match the selected item.',
         cancelled: 'Media loading was cancelled.',
         nativeVideoRecovery:
-          'Use the video’s play/pause controls on X, or press Alt+Shift+V to keep video clicks in X.',
+          'Choose “Keep video clicks in X” or press Alt+Shift+V, then use the video controls.',
         nativeVideoControls: 'Use the video’s play/pause controls on X to continue watching.',
         nativeVideoEnabled:
           'Video clicks now stay in X. Change Video clicks in gallery settings to use the gallery again.',
