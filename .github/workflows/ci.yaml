@@ -189,6 +189,12 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+      options: --shm-size=1g
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: 🔐 Prepare Node trust
         uses: PiesP/browser-core/automation/actions/prepare-node-trust@381b4ca733494cf069212cd0d16458389a83c623
@@ -217,17 +223,14 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
         uses: PiesP/browser-core/automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc
 
-      - name: 🎭 Read installed Playwright version
-        id: playwright
+      - name: 🎭 Verify Playwright image matches the installed package
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
-        run: node -p "'version=' + require('@playwright/test/package.json').version" >> "$GITHUB_OUTPUT"
-
-      - name: 🎭 Cache Playwright browsers
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-chromium-firefox-webkit-${{ steps.playwright.outputs.version }}
+        run: |
+          installed="$(node -p "require('@playwright/test/package.json').version")"
+          if [[ "$installed" != '1.65.1' ]]; then
+            echo "Expected Playwright 1.65.1 for the pinned browser image, found $installed" >&2
+            exit 1
+          fi
 
       - name: 🏗️ Build browser bundles
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
@@ -235,43 +238,7 @@ jobs:
 
       - name: 🎭 Run userscript and extension contract E2E tests
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
-        run: |
-          # Hosted images select Azure through a direct URI or a separate mirror list.
-          # Keep the image's suites, components, signing keys and separate security source.
-          sudo python3 - <<'PY'
-          from pathlib import Path
-          sources = Path('/etc/apt/sources.list.d/ubuntu.sources')
-          original = sources.read_text()
-          lines = original.splitlines(keepends=True)
-          for index, line in enumerate(lines):
-              if line.startswith('URIs:'):
-                  for scheme in ('http', 'https'):
-                      line = line.replace(
-                          f'{scheme}://azure.archive.ubuntu.com/ubuntu',
-                          'https://archive.ubuntu.com/ubuntu')
-                  lines[index] = line
-          updated = ''.join(lines)
-          if updated != original:
-              sources.write_text(updated)
-
-          mirrors = Path('/etc/apt/apt-mirrors.txt')
-          if mirrors.is_file():
-              original = mirrors.read_text()
-              lines = original.splitlines(keepends=True)
-              for index, line in enumerate(lines):
-                  fields = line.split()
-                  if not fields:
-                      continue
-                  for scheme in ('http', 'https'):
-                      azure = f'{scheme}://azure.archive.ubuntu.com/ubuntu/'
-                      if fields[0] == azure:
-                          lines[index] = line.replace(azure, 'https://archive.ubuntu.com/ubuntu/', 1)
-              updated = ''.join(lines)
-              if updated != original:
-                  mirrors.write_text(updated)
-          PY
-          vp exec playwright install --with-deps chromium firefox webkit
-          vp run test:e2e:all
+        run: vp run test:e2e:all
 
       - name: 📤 Upload Playwright diagnostics
         if: ${{ steps.node_trust.outcome == 'success' && (failure() && (needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false')) }}
