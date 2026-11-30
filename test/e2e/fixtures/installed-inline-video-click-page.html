@@ -16,8 +16,9 @@
           height="180"
           src="https://video.twimg.com/ext_tw_video/8888888888888888882/pu/vid/320x180/inline.mp4"
         ></video>
-        <div>
+        <div role="group" aria-label="Full screen video controls">
           <button type="button" id="play" data-testid="playButton">Play or pause</button>
+          <button type="button" id="fullscreen" aria-label="Full screen">Full screen</button>
           <button type="button" id="mute" aria-label="Mute or unmute">
             <svg width="24" height="24" aria-hidden="true">
               <path id="mute-icon" d="M2 2h20v20H2z" />
@@ -45,6 +46,9 @@
         const button = event.currentTarget;
         button.dataset.hostClicks = String(Number(button.dataset.hostClicks ?? 0) + 1);
         return toggle();
+      });
+      document.querySelector('#fullscreen').addEventListener('click', () => {
+        return video.requestFullscreen();
       });
       document.querySelector('#mute').addEventListener('click', () => {
         video.muted = !video.muted;

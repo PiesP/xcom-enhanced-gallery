@@ -45,6 +45,7 @@ const VIDEO_CONTROL_ARIA_TOKENS = [
   'fullscreen',
   'caption',
 ] as const;
+const VIDEO_FULLSCREEN_BUTTON_ARIA_TOKENS = ['full screen'] as const;
 
 const GALLERY_SELECTORS = CSS_CONST.INTERNAL_SELECTORS;
 const GALLERY_RECOVERY_SELECTOR = '[data-xeg-error-boundary]';
@@ -164,7 +165,7 @@ export function isGalleryRecoveryActive(): boolean {
  * Detection strategy (in order):
  * 1. Known CSS control selectors (.video-controls, .video-progress button)
  * 2. data-testid attribute containing control tokens (on element or nearest ancestor)
- * 3. aria-label containing control tokens (on element or nearest ancestor)
+ * 3. aria-label containing control tokens, with the spaced fullscreen label scoped to its button
  * 4. Inside video player context: role="slider"/"progressbar" or <input[type="range"]>
  *
  * Elements NOT considered controls:
@@ -197,7 +198,13 @@ export function isVideoControlElement(element: HTMLElement | null): boolean {
   }
 
   const ariaLabel = getNearestAttributeValue(element, 'aria-label');
-  if (containsControlToken(ariaLabel, VIDEO_CONTROL_ARIA_TOKENS)) {
+  if (
+    containsControlToken(ariaLabel, VIDEO_CONTROL_ARIA_TOKENS) ||
+    containsControlToken(
+      element.closest('button')?.getAttribute('aria-label') ?? null,
+      VIDEO_FULLSCREEN_BUTTON_ARIA_TOKENS
+    )
+  ) {
     return true;
   }
 
