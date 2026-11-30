@@ -4,7 +4,7 @@
 import { DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS } from '@constants/performance';
 import { DownloadTrackingStore } from '@extension/download-tracking';
 import type { StorageAdapter } from '@platform/types';
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 
 function createStorage(): {
   storage: StorageAdapter;
@@ -243,6 +243,37 @@ describe('DownloadTrackingStore', () => {
       cancellationRequested: true,
       cancellationRequestedAt: now,
     });
+  });
+
+  it('persists a Firefox owner cancellation once without changing a removed or replaced request', async () => {
+    const worker = createStorage();
+    const store = new DownloadTrackingStore(worker.storage);
+    const owner = {
+      tabId: 7,
+      frameId: 0,
+      origin: 'https://x.com',
+      objectUrl: 'blob:moz-extension://test/original',
+      createdAt: Date.now(),
+    };
+    await store.registerRequest('zip', owner);
+    const set = vi.spyOn(worker.storage, 'set');
+    await store.requestCancellation('zip', owner);
+    await store.requestCancellation('zip', owner);
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(store.get('zip')?.cancellationRequested).toBe(true);
+
+    await store.remove('zip');
+    set.mockClear();
+    await store.requestCancellation('zip', owner);
+    expect(store.get('zip')).toBeUndefined();
+    expect(set).not.toHaveBeenCalled();
+
+    const replacement = { ...owner, objectUrl: 'blob:moz-extension://test/replacement' };
+    await store.registerRequest('zip', replacement);
+    set.mockClear();
+    await store.requestCancellation('zip', owner);
+    expect(store.get('zip')?.cancellationRequested).toBe(false);
+    expect(set).not.toHaveBeenCalled();
   });
 
   it('serializes a reload before a concurrent mutation', async () => {

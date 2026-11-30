@@ -517,10 +517,21 @@ export class DownloadTrackingStore {
     });
   }
 
-  async requestCancellation(requestId: string): Promise<void> {
+  async requestCancellation(
+    requestId: string,
+    expectedFirefoxOwner?: FirefoxZipTrackingOwner
+  ): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded();
       const current = this.records.get(requestId);
+      if (
+        expectedFirefoxOwner &&
+        (current?.firefoxZip !== expectedFirefoxOwner ||
+          current.terminalState !== undefined ||
+          (current.cancellationRequested && current.cancellationRequestedAt !== undefined))
+      ) {
+        return;
+      }
       const cancellationRequestedAt =
         current?.cancellationRequested === true &&
         current.cancellationRequestedAt !== undefined &&

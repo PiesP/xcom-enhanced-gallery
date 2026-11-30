@@ -824,6 +824,21 @@ async function handleFirefoxZipStatus(
   if (record?.terminalState === 'complete') {
     return { requestId, status: 'terminal', completed: true };
   }
+  if (cancelRequested) {
+    if (owned) {
+      owned.cancellationRequested = true;
+    } else if (record?.firefoxZip && record.downloadId === undefined) {
+      // The detached native save may not be visible until a later reconciliation.
+      try {
+        await downloadTracking.requestCancellation(requestId, record.firefoxZip);
+      } catch (error: unknown) {
+        log.warn('download-tracking-cancellation-persist-failed', {
+          requestId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
   if (
     !owned &&
     record?.downloadId === undefined &&
@@ -834,9 +849,6 @@ async function handleFirefoxZipStatus(
     if (await expireUnassignedFirefoxZip(requestId, retained.objectUrl)) {
       return { requestId, status: 'terminal' };
     }
-  }
-  if (cancelRequested && owned) {
-    owned.cancellationRequested = true;
   }
   const result = await handleDownloadBlobStatusRequest(
     {

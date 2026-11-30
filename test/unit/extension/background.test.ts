@@ -316,6 +316,98 @@ it('reconciles a restarted Firefox ZIP only for the original tab and frame', asy
   }
 });
 
+it.each(['empty lookup', 'failed expiry lookup'] as const)(
+  'retains a detached Firefox ZIP cancel after an %s until the exact native ID is visible',
+  async (lookup) => {
+    vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+    const key = 'xeg.download-tracking.v1';
+    const previous = state.storageValues[key];
+    const requestId = 'cancel-unbound-firefox-zip';
+    const url = 'blob:moz-extension://test/old-unbound';
+    const owner = { id: 'extension-id', tab: { id: 52 }, frameId: 0, url: 'https://x.com/test' };
+    const nativeId = 927;
+    const replacementUrl = 'blob:moz-extension://test/replacement';
+    let visible = false;
+    const recovered = { id: nativeId, url, state: 'in_progress' };
+    state.searchDownload.mockImplementation(async (query: { id?: number; url?: string }) => {
+      if (query.url === url || query.id === nativeId) {
+        return visible ? [recovered] : [];
+      }
+      return [];
+    });
+    state.cancelDownload.mockImplementation(async () => {
+      recovered.state = 'interrupted';
+    });
+    state.storageValues[key] = {
+      [requestId]: {
+        cancellationRequested: false,
+        firefoxZip: {
+          tabId: 52,
+          frameId: 0,
+          origin: 'https://x.com',
+          objectUrl: url,
+          createdAt: Date.now() - (lookup === 'failed expiry lookup' ? 10 * 60_000 : 0),
+          bytes: 3,
+        },
+      },
+    };
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue(replacementUrl);
+    try {
+      vi.resetModules();
+      await import('@extension/background');
+      const cancel = {
+        type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST',
+        payload: { requestId, cancelRequested: true },
+      };
+      await expect(sendMessage(cancel, { ...owner, frameId: 1 })).resolves.toMatchObject({
+        success: false,
+      });
+      expect(state.storageValues[key]).toHaveProperty(requestId + '.cancellationRequested', false);
+      if (lookup === 'failed expiry lookup') {
+        state.searchDownload.mockRejectedValueOnce(new Error('Native lookup unavailable'));
+        await expect(sendMessage(cancel, owner)).resolves.toMatchObject({ success: false });
+      } else {
+        await expect(sendMessage(cancel, owner)).resolves.toEqual({
+          success: true,
+          data: { requestId, status: 'unknown' },
+        });
+      }
+      expect(state.cancelDownload).not.toHaveBeenCalled();
+      expect
+        .soft(state.storageValues[key])
+        .toHaveProperty(requestId + '.cancellationRequested', true);
+
+      visible = true;
+      state.download.mockResolvedValueOnce(928);
+      await expect(
+        sendMessage(
+          {
+            type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+            payload: {
+              requestId: 'replacement-firefox-zip',
+              filename: 'replacement.zip',
+              blob: new Blob(['zip'], { type: 'application/zip' }),
+            },
+          },
+          { ...owner, tab: { id: 53 } }
+        )
+      ).resolves.toEqual({ success: true });
+      expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(nativeId);
+      expect(state.storageValues[key]).not.toHaveProperty(requestId);
+    } finally {
+      create.mockRestore();
+      if (previous === undefined) {
+        delete state.storageValues[key];
+      } else {
+        state.storageValues[key] = previous;
+      }
+      vi.unstubAllGlobals();
+      vi.resetModules();
+      await import('@extension/background');
+    }
+  }
+);
+
 it.each(['assigned', 'unassigned', 'different ID'] as const)(
   'recovers only an exact native completion from a restarted Firefox ZIP with %s',
   async (binding) => {
