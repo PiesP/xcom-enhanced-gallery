@@ -3,7 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { lstat, readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
@@ -64,14 +65,47 @@ const attribute = (value: string) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;');
 
-async function readBoundInput(root: string, name: string, maximum: number, expected: string) {
+export async function readBoundInput(
+  root: string,
+  name: string,
+  maximum: number,
+  expected: string
+) {
   const path = join(root, inputPath, name);
-  const info = await lstat(path);
-  assert(info.isFile() && info.size <= maximum, 'Private native ZIP input exceeds its bound');
-  const bytes = await readFile(path);
-  assert.equal(bytes.length, info.size);
-  assert.equal(sha(bytes), expected, 'Private native ZIP input digest differs');
-  return bytes;
+  const file = await open(
+    path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  );
+  try {
+    const before = await file.stat();
+    const named = await lstat(path);
+    assert(
+      before.isFile() &&
+        named.isFile() &&
+        named.dev === before.dev &&
+        named.ino === before.ino &&
+        before.size <= maximum,
+      'Private native ZIP input is not a bounded regular file'
+    );
+    const bytes = Buffer.alloc(before.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+      assert(bytesRead > 0, 'Private native ZIP input changed while reading');
+      offset += bytesRead;
+    }
+    const after = await file.stat();
+    assert(
+      after.size === before.size &&
+        after.mtimeMs === before.mtimeMs &&
+        after.ctimeMs === before.ctimeMs,
+      'Private native ZIP input changed while reading'
+    );
+    assert.equal(sha(bytes), expected, 'Private native ZIP input digest differs');
+    return bytes;
+  } finally {
+    await file.close();
+  }
 }
 
 export async function startFirefoxZipFixture(root: string) {
