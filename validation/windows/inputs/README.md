@@ -17,10 +17,11 @@ BiDi pointer/keyboard input. It records native modal and host inertness,
 Tab/Shift+Tab, anchored tooltips on a scrolled host and resized viewport,
 Arabic selection through the native select, narrow RTL tooltip layout,
 Settings/help/gallery Escape ownership, host state and opener restoration, and
-reopen. It retains `firefox-native-ui-observations.json`, screenshots, and the
-common `firefox-installation.json` receipt on success or failure. The filename
-download scenarios do not run in this focused route. Remove only this task-owned
-selector after the attempt; retain failed receipts and screenshots.
+reopen. Once the UI probe starts, it writes
+`firefox-native-ui-observations.json` and saves any screenshots it reaches.
+Keep those artifacts with the common `firefox-installation.json` receipt when
+available. This focused route runs the UI probe only. Remove only the
+task-owned selector after the attempt and retain any failure evidence.
 
 For Chrome/Edge:
 
