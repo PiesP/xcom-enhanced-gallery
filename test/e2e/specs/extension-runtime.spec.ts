@@ -629,12 +629,19 @@ test('loads the Chrome extension and routes playing and paused inline video clic
       element.removeAttribute('data-testid');
     });
   const expectNativeFullscreen = async (page: Page) => {
-    await page.getByRole('button', { name: 'Full screen', exact: true }).click();
-    await expect(page.locator('body')).toHaveAttribute('data-trusted-target', 'fullscreen');
+    const button = page.getByRole('button', { name: 'Full screen', exact: true });
     const fullscreenVideo = page.locator('#surface:fullscreen');
-    await expect(fullscreenVideo).toHaveCount(1);
-    await page.evaluate(() => document.exitFullscreen());
-    await expect(fullscreenVideo).toHaveCount(0);
+    for (const target of ['fullscreen-icon', 'fullscreen']) {
+      if (target === 'fullscreen-icon') {
+        await button.locator('#fullscreen-icon').click();
+      } else {
+        await button.click({ position: { x: 2, y: 2 } });
+      }
+      await expect(page.locator('body')).toHaveAttribute('data-trusted-target', target);
+      await expect(fullscreenVideo).toHaveCount(1);
+      await page.evaluate(() => document.exitFullscreen());
+      await expect(fullscreenVideo).toHaveCount(0);
+    }
   };
   await test.step('enters native fullscreen without the extension', async () => {
     const browser = await chromium.launch({ channel: 'chromium', headless: true });
