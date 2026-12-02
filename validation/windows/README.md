@@ -291,10 +291,10 @@ Run `node --experimental-strip-types --check validation/windows/profile.ts` for 
 
 `--browser firefox --mode desktop --installation extension` uses the maintained
 controller's shared Firefox WebDriver BiDi transport and the production
-`dist-extension-firefox` distribution. It runs a focused filename fixture rather
-than the broader Chromium gallery matrix. An optional `attachment-filenames.json`
-selector must contain exactly `{"scenario":"attachment-filenames"}`; other
-focused selectors are rejected.
+`dist-extension-firefox` distribution. By default it runs the focused filename
+fixture described below. Supply at most one supported Firefox selector. See
+[the selector guide](inputs/README.md) for the filename fixture and the separate
+native gallery UI fixture, including its optional scrollbar takeover check.
 
 The runner creates a task-owned profile and an installation copy. Its diagnostic
 extension page is added only to that copy; an inventory proves that every
