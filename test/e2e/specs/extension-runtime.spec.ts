@@ -776,6 +776,56 @@ test('loads the Chrome extension and routes playing and paused inline video clic
         });
       }
     }
+    await test.step('returns a failed unmarked Play action to X through the notice', async () => {
+      const before = owners.length;
+      const poster = `https://pbs.twimg.com/ext_tw_video_thumb/${owner}/pu/img/inline.jpg`;
+      await page
+        .context()
+        .route(poster, (route) =>
+          route.fulfill({ status: 200, contentType: 'image/jpeg', body: NATIVE_ORIGINAL_IMAGE })
+        );
+      await openPost('allow-all-unmarked-blob-failure', false);
+      const play = page.locator('#play');
+      await play.evaluate((element) => {
+        element.closest('[data-testid="videoPlayer"]')?.removeAttribute('data-testid');
+        element.removeAttribute('data-testid');
+        element.setAttribute('aria-label', 'Play');
+      });
+      await surface.evaluate(
+        (video: HTMLVideoElement, { mp4, poster }) => {
+          video.poster = poster;
+          video.src = URL.createObjectURL(
+            new Blob([Uint8Array.from(atob(mp4), (byte) => byte.charCodeAt(0))], {
+              type: 'video/mp4',
+            })
+          );
+        },
+        {
+          mp4: videoBytes.toString('base64'),
+          poster,
+        }
+      );
+      await expect.poll(mediaState).toMatchObject({ paused: true, width: 320 });
+      await play.click();
+      await expectTrustedTarget('play');
+      const notice = page.locator('[data-xeg-entry-failure]');
+      await expect(notice).toBeVisible();
+      await expect(surface).toHaveJSProperty('paused', true);
+      await expect(play).not.toHaveAttribute('data-host-clicks');
+      await expect(gallery).toHaveCount(0);
+      const recovery = notice.getByRole('button', { name: 'Keep video clicks in X' });
+      await recovery.evaluate((button: HTMLButtonElement) => button.click());
+      await expect(notice).toBeVisible();
+      await recovery.click();
+      await expect(notice).toHaveCount(0);
+      await expect(play).toBeFocused();
+      await expect(surface).toHaveJSProperty('paused', true);
+      await play.click();
+      await expect(play).toHaveAttribute('data-host-clicks', '1');
+      await expect(surface).toHaveJSProperty('paused', false);
+      await expect(gallery).toHaveCount(0);
+      expect(owners.slice(before)).toEqual([owner]);
+    });
     expect(errors).toEqual([]);
   } finally {
     await context?.close();

@@ -103,8 +103,9 @@ export class SettingsService {
     }
     const oldValue = this.get(key);
 
-    // An identical choice during an unavailable read is still explicit intent.
-    if (oldValue === value && this.baselineAvailable) {
+    // A same-value retry must persist a pending leaf or preserve intent when the baseline is unreadable.
+    const reassertLeaf = !this.baselineAvailable || this.pendingChanges.has(key);
+    if (oldValue === value && !reassertLeaf) {
       return;
     }
 
@@ -124,7 +125,7 @@ export class SettingsService {
       if (!validateSettingValue(leaf, next)) {
         throw new Error(`Invalid setting value for ${leaf}`);
       }
-      if (!Object.is(current, next) || (!this.baselineAvailable && leaf === key)) {
+      if (!Object.is(current, next) || (reassertLeaf && leaf === key)) {
         changed.set(leaf, next);
         this.assignNestedPath(nextSettings, leaf, next);
       }
