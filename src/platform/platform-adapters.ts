@@ -53,7 +53,7 @@ export const getStorageAdapter: () => StorageAdapter = createAdapter(
 
 /**
  * Returns the singleton download adapter for the current platform.
- * - MV3 extension: MV3DownloadAdapter (chrome.downloads via background SW)
+ * - MV3 extension: MV3DownloadAdapter (native downloads via the extension background)
  * - Userscript: GM_download directly
  */
 export const getDownloadAdapter = createAdapter<DownloadAdapter>(

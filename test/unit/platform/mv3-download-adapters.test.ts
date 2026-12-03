@@ -40,6 +40,72 @@ describe('MV3DownloadAdapter', () => {
     return { revoke };
   }
 
+  it('transfers the Firefox ZIP Blob without creating a page URL', async () => {
+    vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+    const create = vi.spyOn(URL, 'createObjectURL');
+    const released = vi.fn();
+    const blob = new Blob(['zip'], { type: 'application/zip' });
+    try {
+      await new MV3DownloadAdapter().downloadBlob(blob, 'fixture.zip', undefined, released);
+      expect(sendMessage).toHaveBeenCalledExactlyOnceWith({
+        type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+        payload: { blob, filename: 'fixture.zip', requestId: expect.any(String) },
+      });
+      expect(create).not.toHaveBeenCalled();
+      expect(released).toHaveBeenCalledOnce();
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it.each(['complete', 'interrupted', 'abort'] as const)(
+    'reconciles a lost Firefox response through %s without resending the ZIP',
+    async (outcome) => {
+      vi.useFakeTimers();
+      vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+      const controller = new AbortController();
+      const released = vi.fn();
+      let state: 'active' | 'terminal' = 'active';
+      sendMessage
+        .mockRejectedValueOnce(new Error('Background closed'))
+        .mockImplementation(async (message: { payload: { requestId: string } }) => ({
+          success: true,
+          data: {
+            requestId: message.payload.requestId,
+            status: state,
+            ...(state === 'terminal' && outcome === 'complete' ? { completed: true } : {}),
+          },
+        }));
+      const save = new MV3DownloadAdapter().downloadBlob(
+        new Blob(['zip'], { type: 'application/zip' }),
+        'fixture.zip',
+        controller.signal,
+        released
+      );
+      const observed = save.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(released).not.toHaveBeenCalled();
+      if (outcome === 'abort') {
+        controller.abort();
+        expect(await observed).toMatchObject({ name: 'AbortError' });
+        expect(released).not.toHaveBeenCalled();
+      }
+      state = 'terminal';
+      await vi.advanceTimersByTimeAsync(500);
+      if (outcome === 'complete') {
+        expect(await observed).toBeUndefined();
+      } else if (outcome === 'interrupted') {
+        expect(await observed).toMatchObject({ message: 'Background closed' });
+      }
+      expect(released).toHaveBeenCalledOnce();
+      expect(
+        sendMessage.mock.calls.filter(
+          ([message]) => message.type === 'DOWNLOAD_FIREFOX_ZIP_REQUEST'
+        )
+      ).toHaveLength(1);
+    }
+  );
+
   it('cancels locally and reconciles when sending the native cancel throws synchronously', async () => {
     vi.useFakeTimers();
     const { revoke } = mockBlobUrls();
