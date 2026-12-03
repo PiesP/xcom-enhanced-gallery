@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { chromium, expect, test } from '@playwright/test';
+import { type BrowserContext, chromium, expect, type Page, test } from '@playwright/test';
 import { STATUS_TILE_DOM } from '../../fixtures/issue-217-dom';
 import {
   CHROME_EXTENSION_DIR,
@@ -603,6 +603,61 @@ test('loads the Chrome extension and routes playing and paused inline video clic
   browserName,
 }) => {
   test.skip(browserName !== 'chromium', 'Chrome extension loading requires Chromium');
+  const fixture = resolve(import.meta.dirname, '../fixtures');
+  const html = readFileSync(join(fixture, 'installed-inline-video-click-page.html'), 'utf8');
+  const videoBytes = readFileSync(join(fixture, 'installed-native-controls-av.mp4'));
+  const owner = '8888888888888888882';
+  const postUrl = `https://x.com/video_clicks/status/${owner}`;
+  const source = `https://video.twimg.com/ext_tw_video/${owner}/pu/vid/320x180/inline.mp4`;
+  const owners: string[] = [];
+  const routePost = async (target: BrowserContext) => {
+    await target.route('https://x.com/**', (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/TweetResultByRestId')) {
+        owners.push(JSON.parse(url.searchParams.get('variables') ?? '{}').tweetId);
+        return route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: html });
+    });
+    await target.route(source, (route) =>
+      route.fulfill({ status: 200, contentType: 'video/mp4', body: videoBytes })
+    );
+  };
+  const unmarkInlineControls = (page: Page) =>
+    page.locator('#play').evaluate((element) => {
+      element.closest('[data-testid="videoPlayer"]')?.removeAttribute('data-testid');
+      element.removeAttribute('data-testid');
+    });
+  const expectNativeFullscreen = async (page: Page) => {
+    const button = page.getByRole('button', { name: 'Full screen', exact: true });
+    const fullscreenVideo = page.locator('#surface:fullscreen');
+    for (const target of ['fullscreen-icon', 'fullscreen']) {
+      if (target === 'fullscreen-icon') {
+        await button.locator('#fullscreen-icon').click();
+      } else {
+        await button.click({ position: { x: 2, y: 2 } });
+      }
+      await expect(page.locator('body')).toHaveAttribute('data-trusted-target', target);
+      await expect(fullscreenVideo).toHaveCount(1);
+      await page.evaluate(() => document.exitFullscreen());
+      await expect(fullscreenVideo).toHaveCount(0);
+    }
+  };
+  await test.step('enters native fullscreen without the extension', async () => {
+    const browser = await chromium.launch({ channel: 'chromium', headless: true });
+    try {
+      const control = await browser.newContext();
+      await routePost(control);
+      const page = await control.newPage();
+      await page.goto(postUrl);
+      await expect(page.locator('#surface')).toHaveJSProperty('videoWidth', 320);
+      await unmarkInlineControls(page);
+      await expectNativeFullscreen(page);
+    } finally {
+      await browser.close();
+    }
+  });
+
   const userDataDir = mkdtempSync(join(tmpdir(), 'xeg-inline-video-extension-'));
   let context: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
   try {
@@ -614,24 +669,7 @@ test('loads the Chrome extension and routes playing and paused inline video clic
         `--load-extension=${CHROME_EXTENSION_DIR}`,
       ],
     });
-    const fixture = resolve(import.meta.dirname, '../fixtures');
-    const html = readFileSync(join(fixture, 'installed-inline-video-click-page.html'), 'utf8');
-    const videoBytes = readFileSync(join(fixture, 'installed-native-controls-av.mp4'));
-    const owner = '8888888888888888882';
-    const postUrl = `https://x.com/video_clicks/status/${owner}`;
-    const source = `https://video.twimg.com/ext_tw_video/${owner}/pu/vid/320x180/inline.mp4`;
-    const owners: string[] = [];
-    await context.route('https://x.com/**', (route) => {
-      const url = new URL(route.request().url());
-      if (url.pathname.endsWith('/TweetResultByRestId')) {
-        owners.push(JSON.parse(url.searchParams.get('variables') ?? '{}').tweetId);
-        return route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
-      }
-      return route.fulfill({ status: 200, contentType: 'text/html', body: html });
-    });
-    await context.route(source, (route) =>
-      route.fulfill({ status: 200, contentType: 'video/mp4', body: videoBytes })
-    );
+    await routePost(context);
 
     const background = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
     const page = await context.newPage();
@@ -736,16 +774,22 @@ test('loads the Chrome extension and routes playing and paused inline video clic
           const before = owners.length;
           await openPost(`${mode}-${state}-unmarked`, playing);
           const play = page.locator('#play');
-          await play.evaluate((element) => {
-            element.closest('[data-testid="videoPlayer"]')?.removeAttribute('data-testid');
-            element.removeAttribute('data-testid');
-          });
+          await unmarkInlineControls(page);
           await page.locator('#mute-icon').click();
           await expectTrustedTarget('mute-icon');
           await expect(surface).toHaveJSProperty('muted', false);
           await expect(surface).toHaveJSProperty('paused', !playing);
           await expect(gallery).toHaveCount(0);
           expect(owners).toHaveLength(before);
+
+          if (mode === 'allow-all' && !playing) {
+            await test.step('preserves the unmarked Full screen control in allow-all', async () => {
+              await expectNativeFullscreen(page);
+              await expect(gallery).toHaveCount(0);
+              await expect(surface).toHaveJSProperty('paused', true);
+              expect(owners).toHaveLength(before);
+            });
+          }
 
           if (playing) {
             await play.evaluate((element) => element.setAttribute('aria-label', 'Pause'));
