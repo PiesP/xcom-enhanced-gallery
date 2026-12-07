@@ -74,6 +74,17 @@ for another, and none is a required CI lane.
    `inputs/live-acceptance.json` selector opts the installed extension into
    actual-site image navigation, downloads, settings, and status-navigation checks.
 
+For independent Tampermonkey Browser API download admission, stage the exclusive
+ignored `inputs/manager-download-preflight.json` selector with
+`{"scenario":"manager-download-preflight"}`. Use the ordinary prepared desktop
+Chrome userscript installation with the admitted manager directory and no public
+URLs. The owned profile imports one separately named, hash-verified probe through
+the manager UI. Its fixture checks the existing whitelist and effective
+permission, an empty native history baseline, and one JPEG with a
+manager-owned native ID, exact filename, and matching loopback and saved bytes.
+The fixture keeps Gallery acceptance separate and retains a receipt even when
+admission stops before the fixture action.
+
 The focused `inputs/live-photo-collection.json` route is separate from the
 2-4-item full actual-site selector. It declares one 20-photo owner or a requested
 20-photo post and its direct 20-photo quote. Its installed distribution receipt

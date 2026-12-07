@@ -6,7 +6,7 @@ import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type {
   BrowserContext,
@@ -107,6 +107,9 @@ const MAX_DOWNLOADS = 8;
 const PHOTO_FIXTURE_DOWNLOADS = 6;
 const PHOTO_FIXTURE_MAX_NATIVE_ENTRIES = 14;
 const FIRST_MEDIA_URL = `https://pbs.twimg.com/media/${MEDIA_COHORTS.normal[0]}.jpg?format=jpg&name=orig`;
+const MANAGER_PREFLIGHT_NAME = 'PiesP native manager download preflight';
+const MANAGER_PREFLIGHT_JPEG_SHA256 =
+  'e7f125b0f35e51fee4af43a927302101f78f2a3a2ab8ed27f827f2c7d29cfb0c';
 const execFileAsync = promisify(execFile);
 const NATIVE_PERMISSION_RECEIPT = 'userscript-manager-native-permission.json';
 const MAX_NATIVE_PERMISSION_RECEIPT_BYTES = 256 * 1024;
@@ -504,6 +507,7 @@ type UserscriptInstallationResult = {
     productionBudget: string;
   };
   fixture?: FixtureResult;
+  managerDownloadPreflight?: Awaited<ReturnType<typeof runManagerDownloadPreflight>>;
   largePhotoFixture?: Awaited<ReturnType<typeof runInstalledLargePhotoFixture>>;
   failedNativeRetention?: Awaited<ReturnType<typeof retainFailedLiveNativeFiles>>;
   error?: string;
@@ -2638,6 +2642,30 @@ export function selectCompletedManagerDownload(before: ManagerHistory, after: Ma
   };
 }
 
+export function assertManagerDownloadPreflightReady(
+  permissionGranted: boolean | undefined,
+  before: ManagerHistory
+) {
+  assert.equal(permissionGranted, true, 'Manager downloads permission could not be confirmed');
+  assert.equal(before.status, 'observed', 'Manager download history baseline is unavailable');
+  assert.equal(before.items.length, 0, 'Manager preflight starts with existing fixture history');
+}
+
+export function selectCompletedManagerPreflightDownload(
+  before: ManagerHistory,
+  after: ManagerHistory
+) {
+  const completed = selectCompletedManagerDownload(before, after);
+  if (completed) {
+    assert.equal(
+      after.items.find(({ id }) => id === completed.nativeId)?.managerOwnerMatch,
+      true,
+      'Preflight native download does not belong to the installed manager'
+    );
+  }
+  return completed;
+}
+
 async function captureManagerPermissionDiagnostics(
   page: Page,
   detailsUrl: string,
@@ -2895,7 +2923,8 @@ async function installUserscript(
     context: BrowserContext
   ) => Promise<unknown>,
   sourcePath = 'dist/xcom-enhanced-gallery.user.js',
-  sourceVersion: string | null = null
+  sourceVersion: string | null = null,
+  scriptName = SCRIPT_NAME
 ) {
   const manifest = JSON.parse(
     await readFile(join(root, 'test-tools/userscript-manager/manifest.json'), 'utf8')
@@ -3073,11 +3102,27 @@ async function installUserscript(
       'Manager options page is not owned after reload'
     );
     await page.getByText(labels.installedUserscripts, { exact: true }).first().click();
-    const installedRow = await requireInstalledManagerRow(page, output, 'installed');
+    const installedRow = await requireInstalledManagerRow(page, output, 'installed', scriptName);
     if (sourceVersion) {
       assert.match(
         await installedRow.innerText(),
         new RegExp(`\\b${sourceVersion.replaceAll('.', '\\.')}\\b`, 'u')
+      );
+    }
+    if (scriptName === MANAGER_PREFLIGHT_NAME) {
+      await installedRow.locator(MANAGER_SCRIPT_NAME_SELECTOR).click();
+      const editor = page.locator('.CodeMirror:visible').first();
+      await editor.waitFor({ state: 'visible' });
+      const script = await editor.evaluate((element) => element.CodeMirror?.getValue());
+      assert(isOwnedManagerOptionsUrl(page.url(), id), 'Manager preflight editor navigated away');
+      assert(
+        typeof script === 'string' && script.length <= 4_096,
+        'Manager preflight editor source is unavailable'
+      );
+      assert.equal(
+        sha256(Buffer.from(script, 'utf8')),
+        sourceSha256,
+        'Manager preflight script bytes differ'
       );
     }
     await page.screenshot({ path: join(output, 'userscript-installed.png') });
@@ -3085,7 +3130,7 @@ async function installUserscript(
       id,
       managerName: 'Tampermonkey',
       managerVersion: manifest.version,
-      scriptName: SCRIPT_NAME,
+      scriptName,
       method: 'real-manager-ui-import',
       userScriptsPermission: {
         path: permissionPath,
@@ -3238,11 +3283,12 @@ async function waitForManagerDownload(
   requestedName: string,
   savedName: string,
   downloads: string,
-  expectedBytes: number
+  expectedBytes: number,
+  select = selectCompletedManagerDownload
 ) {
   const native = await waitFor(
     async () =>
-      selectCompletedManagerDownload(
+      select(
         historyBefore,
         await captureManagerDownloadHistory(context, managerId, downloads, savedName, expectedBytes)
       ),
@@ -5181,11 +5227,16 @@ async function runFixture(
   }
 }
 
-export async function requireInstalledManagerRow(page: Page, output: string, phase: string) {
+export async function requireInstalledManagerRow(
+  page: Page,
+  output: string,
+  phase: string,
+  scriptName = SCRIPT_NAME
+) {
   const rows = page.locator('tr.scripttr:visible').filter({
-    has: page.locator(MANAGER_SCRIPT_NAME_SELECTOR).getByText(SCRIPT_NAME, { exact: true }),
+    has: page.locator(MANAGER_SCRIPT_NAME_SELECTOR).getByText(scriptName, { exact: true }),
   });
-  await page.getByText(SCRIPT_NAME, { exact: true }).first().waitFor({ state: 'visible' });
+  await page.getByText(scriptName, { exact: true }).first().waitFor({ state: 'visible' });
   const count = await rows.count();
   if (count !== 1) {
     const visibleEntries = await page.locator('tr.scripttr:visible').evaluateAll((elements) =>
@@ -5645,6 +5696,182 @@ async function runUserscriptUpgrade({
   return receipt;
 }
 
+export function createManagerDownloadPreflightProbe(id: string) {
+  assert(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(id), 'Invalid probe identity');
+  const url = `https://x.com/xeg-manager-download-preflight-${id}`;
+  const filename = `xeg-manager-preflight-${id}.jpg`;
+  const source = `// ==UserScript==
+// @name ${MANAGER_PREFLIGHT_NAME}
+// @namespace https://piesp.invalid/windows-validation
+// @version 1.0.0
+// @match ${url}
+// @grant GM_download
+// @connect pbs.twimg.com
+// @run-at document-idle
+// ==/UserScript==
+
+(() => {
+  if (location.href !== ${JSON.stringify(url)}) return;
+  const button = document.querySelector('#manager-preflight-save');
+  if (!(button instanceof HTMLButtonElement)) return;
+  button.addEventListener('click', (event) => {
+    if (!event.isTrusted || button.dataset.download !== 'ready') return;
+    button.dataset.download = 'pending';
+    GM_download({
+      url: ${JSON.stringify(FIRST_MEDIA_URL)},
+      name: ${JSON.stringify(filename)},
+      onload: () => { button.dataset.download = 'complete'; },
+      onerror: () => { button.dataset.download = 'error'; },
+      ontimeout: () => { button.dataset.download = 'timeout'; },
+    });
+  });
+  button.dataset.download = 'ready';
+})();
+`;
+  return { url, filename, source, sourceSha256: sha256(Buffer.from(source)) };
+}
+
+async function runManagerDownloadPreflight(
+  context: BrowserContext,
+  manager: Awaited<ReturnType<typeof installUserscript>>,
+  observer: ReturnType<typeof createBrowserDownloadObserver>,
+  downloads: string,
+  output: string,
+  loopback: UserscriptLoopback,
+  input: ReturnType<typeof createManagerDownloadPreflightProbe>,
+  jpeg: Buffer
+) {
+  const receipt = {
+    status: 'failed',
+    stage: 'permission',
+    sourceSha256: input.sourceSha256,
+    expectedJpegSha256: MANAGER_PREFLIGHT_JPEG_SHA256,
+    filename: input.filename,
+    downloadsPermission: 'unavailable',
+    historyBaseline: null as string | null,
+    historyCount: null as number | null,
+    clickAttempted: false,
+    managerCallback: null as 'complete' | 'error' | 'timeout' | null,
+    download: null as Omit<Awaited<ReturnType<typeof waitForManagerDownload>>, 'bytes'> | null,
+    transport: null as { bytes: number; sha256: string | null; transfers: number } | null,
+  };
+  let page: Page | undefined;
+  try {
+    assert.equal(manager.downloadMode.observed, 'chrome');
+    assert.equal(manager.downloadMode.whitelistJpgZipPresent, true);
+    assert.equal(sha256(jpeg), MANAGER_PREFLIGHT_JPEG_SHA256);
+    const permission = await captureManagerDownloadsPermission(context, manager.id);
+    receipt.downloadsPermission =
+      'granted' in permission ? (permission.granted ? 'granted' : 'not-granted') : 'unavailable';
+    const before = await captureManagerDownloadHistory(
+      context,
+      manager.id,
+      downloads,
+      input.filename,
+      jpeg.length
+    );
+    receipt.historyBaseline = before.status;
+    receipt.historyCount = before.status === 'observed' ? before.items.length : null;
+    if (permission.granted) {
+      receipt.stage = 'history-baseline';
+    }
+    assertManagerDownloadPreflightReady(permission.granted, before);
+    assert.equal(observer.snapshot(), 0, 'Preflight started after an existing browser download');
+    assert.deepEqual(await readdir(downloads), [], 'Preflight directory is not empty');
+
+    receipt.stage = 'fixture-document';
+    page = await context.newPage();
+    await page.route('**/*', (route) =>
+      route.request().url() === input.url &&
+      route.request().method() === 'GET' &&
+      route.request().isNavigationRequest()
+        ? route.fulfill({
+            contentType: 'text/html; charset=utf-8',
+            body: '<!doctype html><title>Manager download preflight</title><link rel="icon" href="data:,"><button id="manager-preflight-save" type="button">Save fixture JPEG</button>',
+          })
+        : route.abort('blockedbyclient')
+    );
+    const response = await page.goto(input.url, { waitUntil: 'domcontentloaded' });
+    assert.equal(response?.status(), 200, 'Manager preflight document is unavailable');
+    assert.equal(page.url(), input.url, 'Manager preflight document changed');
+    const stage = page.locator('#manager-preflight-save');
+    await page
+      .locator('#manager-preflight-save[data-download="ready"]')
+      .waitFor({ timeout: 10_000 });
+    assert.equal(page.url(), input.url, 'Manager preflight document changed before click');
+    const transportStart = loopback.mark();
+    receipt.stage = 'manager-download';
+    receipt.clickAttempted = true;
+    await stage.click();
+    await page
+      .locator(
+        '#manager-preflight-save[data-download="complete"], #manager-preflight-save[data-download="error"], #manager-preflight-save[data-download="timeout"]'
+      )
+      .waitFor({ timeout: 30_000 });
+    const callback = await stage.getAttribute('data-download');
+    if (callback === 'complete' || callback === 'error' || callback === 'timeout') {
+      receipt.managerCallback = callback;
+    }
+    assert.equal(
+      receipt.managerCallback,
+      'complete',
+      'Manager preflight callback did not complete'
+    );
+    receipt.stage = 'native-download';
+    const { bytes, ...download } = await waitForManagerDownload(
+      context,
+      manager.id,
+      observer,
+      0,
+      new Set(),
+      before,
+      input.filename,
+      input.filename,
+      downloads,
+      jpeg.length,
+      selectCompletedManagerPreflightDownload
+    );
+    receipt.download = download;
+    assert(bytes.equals(jpeg), 'Preflight saved JPEG bytes differ');
+    const transport = await waitFor(
+      () => loopback.findSince(transportStart, 'normal', 0, 'served'),
+      'manager preflight fixture transport'
+    );
+    const observed = loopback.snapshot();
+    receipt.transport = {
+      bytes: transport.bytes,
+      sha256: transport.sha256,
+      transfers: observed.events.length,
+    };
+    assert.equal(transport.bytes, jpeg.length, 'Preflight served JPEG byte count differs');
+    assert.equal(
+      transport.sha256,
+      MANAGER_PREFLIGHT_JPEG_SHA256,
+      'Preflight served JPEG bytes differ'
+    );
+    assert.equal(observed.unexpectedCount, 0, 'Preflight received unexpected loopback requests');
+    assert.equal(observed.overflow, false, 'Preflight loopback observer overflowed');
+    assert.equal(
+      observed.events.length,
+      1,
+      'Preflight did not observe exactly one fixture transfer'
+    );
+    await writeFile(join(output, input.filename), bytes, { flag: 'wx' });
+    receipt.status = 'passed';
+    receipt.stage = 'complete';
+    return receipt;
+  } finally {
+    try {
+      await page?.close();
+    } finally {
+      await writeFile(
+        join(output, 'userscript-manager-download-preflight.json'),
+        JSON.stringify(receipt, null, 2)
+      );
+    }
+  }
+}
+
 export async function runUserscriptInstallation({
   chromium,
   root,
@@ -5653,6 +5880,7 @@ export async function runUserscriptInstallation({
   headless,
   attachmentFilenameProbe = false,
   photoCollectionFixture = false,
+  managerDownloadPreflight = false,
 }: {
   chromium: BrowserType;
   root: string;
@@ -5661,18 +5889,31 @@ export async function runUserscriptInstallation({
   headless: boolean;
   attachmentFilenameProbe?: boolean;
   photoCollectionFixture?: boolean;
+  managerDownloadPreflight?: boolean;
 }) {
   assert(
     ['chrome', 'msedge'].includes(browserName),
     'HTTPS userscript fixture supports installed Chrome and Edge only'
   );
   const upgradeInput = await readUpgradeInput(root);
+  if (managerDownloadPreflight) {
+    assert.equal(browserName, 'chrome', 'Manager download preflight requires installed Chrome');
+    assert(
+      !headless && !attachmentFilenameProbe && !photoCollectionFixture && !upgradeInput,
+      'Manager download preflight requires an exclusive desktop fixture'
+    );
+  }
   assert(
     !attachmentFilenameProbe || !upgradeInput,
     'Filename fixture cannot share userscript upgrade'
   );
   await mkdir(output, { recursive: true });
-  const source = await readFile(join(root, 'dist/xcom-enhanced-gallery.user.js'));
+  const preflight = managerDownloadPreflight
+    ? createManagerDownloadPreflightProbe(randomUUID())
+    : null;
+  const source = preflight
+    ? Buffer.from(preflight.source)
+    : await readFile(join(root, 'dist/xcom-enhanced-gallery.user.js'));
   const profile = await mkdtemp(join(root, PROFILE_PREFIX));
   assertOwned(root, profile);
   const downloads = join(profile, 'downloads');
@@ -5696,8 +5937,9 @@ export async function runUserscriptInstallation({
     sourceSha256: sha256(source),
     profileId: 'xeg-gallery',
     profilePrefix: PROFILE_PREFIX,
-    scope:
-      'small HTTPS loopback fixture; singles require native downloads.search completion and owned saved bytes; ZIPs require CDP completion and owned saved bytes; no heap/RSS or native Save As claim',
+    scope: preflight
+      ? 'Tampermonkey Browser API download admission for one source-known HTTPS loopback JPEG'
+      : 'small HTTPS loopback fixture; singles require native downloads.search completion and owned saved bytes; ZIPs require CDP completion and owned saved bytes; no heap/RSS or native Save As claim',
     cleanup: {},
   };
   let context: BrowserContext | undefined;
@@ -5709,6 +5951,10 @@ export async function runUserscriptInstallation({
   let caughtPrimaryError = false;
   let cleanupError: AggregateError | undefined;
   try {
+    const preflightPath = join(profile, 'manager-download-preflight.user.js');
+    if (preflight) {
+      await writeFile(preflightPath, source, { flag: 'wx' });
+    }
     loopback = await startUserscriptFixtureLoopback(
       join(root, 'validation/windows/userscript-fixture-certificate.ps1'),
       MEDIA_COHORTS,
@@ -5767,76 +6013,93 @@ export async function runUserscriptInstallation({
           id,
           context
         ),
-      upgradeInput ? upgradeInput.previousUserscript.path : undefined,
-      upgradeInput ? upgradeInput.previousVersion : null
+      preflight ? relative(root, preflightPath) : upgradeInput?.previousUserscript.path,
+      preflight ? '1.0.0' : (upgradeInput?.previousVersion ?? null),
+      preflight ? MANAGER_PREFLIGHT_NAME : SCRIPT_NAME
     );
     result.manager = manager;
-    if (upgradeInput) {
-      loopback.setUpgradeDenial(true);
-      try {
-        result.upgrade = await runUserscriptUpgrade({
-          context,
-          managerId,
-          root,
-          output,
-          input: upgradeInput,
-        });
-      } finally {
-        loopback.setUpgradeDenial(false);
-      }
-    }
-    const images: Buffer[] = await createImageFixtures(context);
-    loopback.setImages(images);
-    result.fixtureLimits = {
-      imageBytes: images.map((image) => image.length),
-      imageSha256: images.map(sha256),
-      maxDownloads: MAX_DOWNLOADS,
-      maxObservedDownloads:
-        MAX_DOWNLOADS + 4 + (photoCollectionFixture ? PHOTO_FIXTURE_DOWNLOADS : 0),
-      maxFailedNativeEntries: photoCollectionFixture
-        ? PHOTO_FIXTURE_MAX_NATIVE_ENTRIES
-        : MAX_DOWNLOADS,
-      maxRoutedImageRequests: 80,
-      maxLoopbackRequests: 64,
-      maxLoopbackImageBytes: 64 * 1024,
-      maxLoopbackServedBytes: 2 * 1024 * 1024,
-      maxLoopbackApiServedBytes: 3 * 1024 * 1024,
-      productionBudget: 'unchanged',
-    };
-    observer = createBrowserDownloadObserver(cdp, photoCollectionFixture);
-    result.fixture = await runFixture(
-      context,
-      observer,
-      root,
-      output,
-      downloads,
-      images,
-      loopback,
-      managerId,
-      manager.managerVersion,
-      profile,
-      result.sourceSha256,
-      attachmentFilenameProbe
-    );
-    if (photoCollectionFixture) {
-      result.largePhotoFixture = await runInstalledLargePhotoFixture({
+    if (preflight) {
+      const jpeg = await readFile(join(root, 'test/e2e/fixtures/native-original.jpg'));
+      loopback.setImages([jpeg, jpeg, jpeg]);
+      observer = createBrowserDownloadObserver(cdp);
+      result.managerDownloadPreflight = await runManagerDownloadPreflight(
         context,
-        extensionId: managerId,
+        manager,
+        observer,
         downloads,
         output,
+        loopback,
+        preflight,
+        jpeg
+      );
+    } else {
+      if (upgradeInput) {
+        loopback.setUpgradeDenial(true);
+        try {
+          result.upgrade = await runUserscriptUpgrade({
+            context,
+            managerId,
+            root,
+            output,
+            input: upgradeInput,
+          });
+        } finally {
+          loopback.setUpgradeDenial(false);
+        }
+      }
+      const images: Buffer[] = await createImageFixtures(context);
+      loopback.setImages(images);
+      result.fixtureLimits = {
+        imageBytes: images.map((image) => image.length),
+        imageSha256: images.map(sha256),
+        maxDownloads: MAX_DOWNLOADS,
+        maxObservedDownloads:
+          MAX_DOWNLOADS + 4 + (photoCollectionFixture ? PHOTO_FIXTURE_DOWNLOADS : 0),
+        maxFailedNativeEntries: photoCollectionFixture
+          ? PHOTO_FIXTURE_MAX_NATIVE_ENTRIES
+          : MAX_DOWNLOADS,
+        maxRoutedImageRequests: 80,
+        maxLoopbackRequests: 64,
+        maxLoopbackImageBytes: 64 * 1024,
+        maxLoopbackServedBytes: 2 * 1024 * 1024,
+        maxLoopbackApiServedBytes: 3 * 1024 * 1024,
+        productionBudget: 'unchanged',
+      };
+      observer = createBrowserDownloadObserver(cdp, photoCollectionFixture);
+      result.fixture = await runFixture(
+        context,
+        observer,
         root,
-        managerObserver: observer,
-        managerApiObserver: createManagerPhotoApiObserver(
+        output,
+        downloads,
+        images,
+        loopback,
+        managerId,
+        manager.managerVersion,
+        profile,
+        result.sourceSha256,
+        attachmentFilenameProbe
+      );
+      if (photoCollectionFixture) {
+        result.largePhotoFixture = await runInstalledLargePhotoFixture({
           context,
-          managerId,
-          source.toString('utf8')
-        ),
-        installNative: ({ originals, apiResponses }) =>
-          loopback!.setLargePhotos(originals, apiResponses),
-        installDomNative: ({ dom }) =>
-          loopback!.setLargeDomPhotos(dom.originals, dom.contract.requested.statusId),
-        nativeSnapshot: () => loopback!.snapshot(),
-      });
+          extensionId: managerId,
+          downloads,
+          output,
+          root,
+          managerObserver: observer,
+          managerApiObserver: createManagerPhotoApiObserver(
+            context,
+            managerId,
+            source.toString('utf8')
+          ),
+          installNative: ({ originals, apiResponses }) =>
+            loopback!.setLargePhotos(originals, apiResponses),
+          installDomNative: ({ dom }) =>
+            loopback!.setLargeDomPhotos(dom.originals, dom.contract.requested.statusId),
+          nativeSnapshot: () => loopback!.snapshot(),
+        });
+      }
     }
     result.status = 'passed';
   } catch (error) {

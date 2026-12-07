@@ -21635,6 +21635,44 @@ export async function run({
   liveUrls: string[];
   liveObservation?: null;
 }) {
+  const managerPreflightInput = 'manager-download-preflight.json';
+  const managerPreflightSelector = await readFile(
+    join(root, 'validation/windows/inputs', managerPreflightInput),
+    'utf8'
+  ).catch((error: unknown) => {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  });
+  if (managerPreflightSelector !== null) {
+    assert.deepEqual(JSON.parse(managerPreflightSelector), {
+      scenario: 'manager-download-preflight',
+    });
+    assert.equal(browserName, 'chrome', 'Manager preflight requires installed Chrome');
+    assert.equal(installation, 'userscript', 'Manager preflight requires userscript installation');
+    assert(
+      !headless && liveUrls.length === 0 && liveObservation === null,
+      'Manager preflight requires desktop Chrome and only owned fixture inputs'
+    );
+    const selectors = (await readdir(join(root, 'validation/windows/inputs'))).filter((name) =>
+      name.endsWith('.json')
+    );
+    assert.deepEqual(
+      selectors,
+      [managerPreflightInput],
+      'Manager preflight requires an exclusive selector'
+    );
+    const { runUserscriptInstallation } = await import('./userscript-install.ts');
+    return runUserscriptInstallation({
+      chromium,
+      root,
+      output,
+      browserName,
+      headless,
+      managerDownloadPreflight: true,
+    });
+  }
   if (browserName === 'firefox') {
     assert.equal(installation, 'extension', 'Firefox validation requires extension installation');
     assert.equal(liveObservation, null, 'Firefox duration observation is not configured');

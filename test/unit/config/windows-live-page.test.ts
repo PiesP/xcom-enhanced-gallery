@@ -402,6 +402,17 @@ const userscriptInstall = (await import(
     before: unknown,
     after: unknown
   ): { nativeId: number; nativeState: string; completionSource: string } | undefined;
+  assertManagerDownloadPreflightReady(permission: boolean | undefined, before: unknown): void;
+  selectCompletedManagerPreflightDownload(
+    before: unknown,
+    after: unknown
+  ): { nativeId: number; nativeState: string; completionSource: string } | undefined;
+  createManagerDownloadPreflightProbe(id: string): {
+    url: string;
+    filename: string;
+    source: string;
+    sourceSha256: string;
+  };
   runUserscriptInstallation(options: {
     browserName: string;
     chromium: unknown;
@@ -815,6 +826,158 @@ describe('Windows X live page validation', () => {
       })
     ).rejects.toThrow('HTTPS userscript fixture supports installed Chrome and Edge only');
     expect(chromium.launchPersistentContext).not.toHaveBeenCalled();
+  });
+
+  it('admits only the standalone Chrome manager selector and reads no Gallery package', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'xeg-manager-preflight-selector-'));
+    const inputs = join(root, 'validation', 'windows', 'inputs');
+    mkdirSync(inputs, { recursive: true });
+    const selector = join(inputs, 'manager-download-preflight.json');
+    writeFileSync(selector, JSON.stringify({ scenario: 'manager-download-preflight' }));
+    const chromium = {
+      launchPersistentContext: vi.fn(async (): Promise<never> => {
+        throw new Error('unexpected browser launch');
+      }),
+    };
+    const options = {
+      browserName: 'chrome',
+      headless: false,
+      installation: 'userscript',
+      liveUrls: [] as string[],
+      output: join(root, 'output'),
+      root,
+      chromium,
+    };
+    try {
+      for (const changed of [
+        { browserName: 'firefox' },
+        { installation: 'extension' },
+        { headless: true },
+        { liveUrls: ['https://x.com/testuser/status/123'] },
+      ]) {
+        await expect(installProfile.run({ ...options, ...changed })).rejects.toThrow(
+          /Manager preflight requires/u
+        );
+      }
+      const otherSelector = join(inputs, 'attachment-filenames.json');
+      writeFileSync(otherSelector, '{}');
+      await expect(installProfile.run(options)).rejects.toThrow('requires an exclusive selector');
+      rmSync(otherSelector);
+      writeFileSync(
+        selector,
+        JSON.stringify({ scenario: 'manager-download-preflight', weaken: true })
+      );
+      await expect(installProfile.run(options)).rejects.toThrow();
+      writeFileSync(selector, JSON.stringify({ scenario: 'manager-download-preflight' }));
+      await expect(installProfile.run(options)).rejects.toThrow('fixture-certificate-unavailable');
+      const receipt = JSON.parse(
+        readFileSync(join(options.output, 'installation-result.json'), 'utf8')
+      );
+      expect(receipt).toMatchObject({
+        status: 'failed',
+        scope:
+          'Tampermonkey Browser API download admission for one source-known HTTPS loopback JPEG',
+        sourceSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        cleanup: { profileRemoved: true, errorCount: 0 },
+      });
+      expect(existsSync(join(root, 'dist', 'xcom-enhanced-gallery.user.js'))).toBe(false);
+      expect(chromium.launchPersistentContext).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('binds the independent probe to one document, one trusted click and one known JPEG', () => {
+    const id = '52e679d6-94e8-4da8-a69d-54f0d25a6590';
+    const probe = userscriptInstall.createManagerDownloadPreflightProbe(id);
+    expect(probe.sourceSha256).toBe(createHash('sha256').update(probe.source).digest('hex'));
+    expect(probe.source).toContain(`// @match ${probe.url}\n`);
+    expect(probe.source).toContain('// @grant GM_download\n');
+    expect(probe.source).not.toMatch(/@match.*\*|@updateURL|@downloadURL/u);
+    expect(() => userscriptInstall.createManagerDownloadPreflightProbe('bad\nid')).toThrow(
+      'Invalid probe identity'
+    );
+    class Button {
+      dataset: { download?: string } = {};
+      click?: (event: { isTrusted: boolean }) => void;
+      addEventListener(_type: string, callback: (event: { isTrusted: boolean }) => void) {
+        this.click = callback;
+      }
+    }
+    const button = new Button();
+    const request = vi.fn((_options: { onload(): void }) => {});
+    const scope = {
+      document: { querySelector: () => button },
+      HTMLButtonElement: Button,
+      GM_download: request,
+    };
+    runInNewContext(probe.source, { ...scope, location: { href: 'https://x.com/another-page' } });
+    expect(button.click).toBeUndefined();
+    runInNewContext(probe.source, { ...scope, location: { href: probe.url } });
+    expect(button.dataset.download).toBe('ready');
+    button.click?.({ isTrusted: false });
+    expect(request).not.toHaveBeenCalled();
+    button.click?.({ isTrusted: true });
+    button.click?.({ isTrusted: true });
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        url: expect.stringMatching(
+          /^https:\/\/pbs\.twimg\.com\/media\/[^/?]+\.jpg\?format=jpg&name=orig$/u
+        ),
+        name: `xeg-manager-preflight-${id}.jpg`,
+      })
+    );
+    request.mock.calls[0]?.[0].onload();
+    expect(button.dataset.download).toBe('complete');
+  });
+
+  it('requires admitted permission, empty history, and exact manager-owned native completion', () => {
+    const before = { status: 'observed', items: [] };
+    const native = {
+      id: 71,
+      state: 'complete',
+      interruptReason: null,
+      fixtureUrlMatch: true,
+      requestedNameMatch: true,
+      ownedPathMatch: true,
+      expectedSizeMatch: true,
+      managerOwnerMatch: true,
+    };
+    expect(() => userscriptInstall.assertManagerDownloadPreflightReady(true, before)).not.toThrow();
+    for (const permission of [false, undefined]) {
+      expect(() =>
+        userscriptInstall.assertManagerDownloadPreflightReady(permission, before)
+      ).toThrow('permission could not be confirmed');
+    }
+    for (const status of ['api-unavailable', 'query-rejected']) {
+      expect(() =>
+        userscriptInstall.assertManagerDownloadPreflightReady(true, { status, items: [] })
+      ).toThrow('history baseline is unavailable');
+    }
+    expect(() =>
+      userscriptInstall.assertManagerDownloadPreflightReady(true, { ...before, items: [native] })
+    ).toThrow('existing fixture history');
+    expect(
+      userscriptInstall.selectCompletedManagerPreflightDownload(before, {
+        ...before,
+        items: [native],
+      })
+    ).toMatchObject({ nativeId: 71, completionSource: 'chrome.downloads.search' });
+    for (const mismatch of [
+      { managerOwnerMatch: false },
+      { requestedNameMatch: false },
+      { ownedPathMatch: false },
+      { expectedSizeMatch: false },
+      { fixtureUrlMatch: false },
+      { state: 'interrupted' },
+    ]) {
+      expect(() =>
+        userscriptInstall.selectCompletedManagerPreflightDownload(before, {
+          ...before,
+          items: [{ ...native, ...mismatch }],
+        })
+      ).toThrow();
+    }
   });
 
   function nativeObservationPath(args: string[]) {
