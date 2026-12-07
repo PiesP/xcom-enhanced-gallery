@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type {
@@ -108,6 +109,7 @@ const PHOTO_FIXTURE_MAX_NATIVE_ENTRIES = 14;
 const FIRST_MEDIA_URL = `https://pbs.twimg.com/media/${MEDIA_COHORTS.normal[0]}.jpg?format=jpg&name=orig`;
 const execFileAsync = promisify(execFile);
 const NATIVE_PERMISSION_RECEIPT = 'userscript-manager-native-permission.json';
+const MAX_NATIVE_PERMISSION_RECEIPT_BYTES = 256 * 1024;
 const NATIVE_PERMISSION_ACTION_RECEIPT = 'userscript-manager-native-permission-action.json';
 const EDGE_WARNING_RECEIPT = 'userscript-manager-edge-warning.json';
 const EDGE_WARNING_ACTION_RECEIPT = 'userscript-manager-edge-warning-action.json';
@@ -161,6 +163,35 @@ const PROMPT_SCOPE_REASONS = new Set([
   'sibling-cap',
   'node-cap',
 ]);
+const NATIVE_OBSERVER_STAGES = new Set([
+  'native-helper',
+  'browser-ownership',
+  'window-ownership',
+  'uia-initialize',
+  'uia-inspect',
+  'identity-recheck',
+]);
+const NATIVE_OBSERVER_REASONS = new Set([
+  'browser-process-unavailable',
+  'browser-executable-unverified',
+  'browser-profile-unverified',
+  'browser-session-unverified',
+  'window-enumeration-limit',
+  'owned-window-not-foreground',
+  'uia-root-unverified',
+  'uia-inspection-unavailable',
+  'uia-inspection-empty',
+  'window-identity-changed',
+  'native-capture-unavailable',
+]);
+type NativeObservationStage =
+  | 'profile-admission'
+  | 'browser-identification'
+  | 'subprocess'
+  | 'receipt-read'
+  | 'receipt-parse'
+  | 'receipt-schema'
+  | 'receipt-identity';
 
 type ProcessInfo = { processInfo?: { type: string; id: number }[] };
 type NativeControl = {
@@ -172,6 +203,8 @@ type NativeControl = {
 };
 type NativePromptReceipt = {
   status?: string;
+  stage?: string;
+  observationId?: string;
   capture?: string;
   screenshot?: string;
   permissionGrantAttempted?: boolean;
@@ -501,11 +534,47 @@ declare const chrome: {
 };
 
 export function browserProcessId(processInfo: ProcessInfo) {
-  const browsers = processInfo?.processInfo?.filter((process) => process.type === 'browser') ?? [];
+  if (!Array.isArray(processInfo?.processInfo)) {
+    return null;
+  }
+  const browsers = processInfo.processInfo.filter((process) => process?.type === 'browser');
   const browser = browsers[0];
-  return browsers.length === 1 && browser && Number.isSafeInteger(browser.id) && browser.id > 0
+  return browsers.length === 1 &&
+    browser &&
+    Number.isSafeInteger(browser.id) &&
+    browser.id > 0 &&
+    browser.id <= 2_147_483_647
     ? browser.id
     : null;
+}
+
+function nativeObserverProcessFailure(error: unknown, deadline: AbortSignal) {
+  const failure = typeof error === 'object' && error !== null ? error : {};
+  const code = 'code' in failure ? failure.code : null;
+  if (
+    code === 'ABORT_ERR' &&
+    deadline.aborted &&
+    'cause' in failure &&
+    failure.cause === deadline.reason
+  ) {
+    return { reason: 'observer-timed-out' };
+  }
+  if (typeof code === 'number' && Number.isSafeInteger(code) && code !== 0) {
+    return { reason: 'observer-exited', exitCode: code };
+  }
+  if (code === 'ENOENT') {
+    return { reason: 'observer-executable-unavailable' };
+  }
+  if (code === 'EACCES' || code === 'EPERM') {
+    return { reason: 'observer-launch-rejected' };
+  }
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return { reason: 'observer-output-limit' };
+  }
+  if ('signal' in failure && typeof failure.signal === 'string') {
+    return { reason: 'observer-terminated' };
+  }
+  return { reason: 'observer-failed' };
 }
 
 /** Read-only native UIA evidence only: no screen capture, click, or permission grant. */
@@ -517,13 +586,81 @@ export async function captureNativeManagerPermission(
   browserName: string,
   run = execFileAsync
 ) {
+  const scratch = await mkdtemp(join(output, '.native-permission-'));
+  try {
+    return await observeNativeManagerPermission(
+      cdp,
+      root,
+      output,
+      profile,
+      browserName,
+      run,
+      scratch
+    );
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+async function observeNativeManagerPermission(
+  cdp: CDPSession,
+  root: string,
+  output: string,
+  profile: string,
+  browserName: string,
+  run: typeof execFileAsync,
+  scratch: string
+) {
   const receiptPath = join(output, NATIVE_PERMISSION_RECEIPT);
-  let receipt: NativePromptReceipt;
+  async function publishReceipt(body: Buffer | string) {
+    const staged = join(scratch, 'publish.json');
+    // Rename replaces the directory entry without following a stale link.
+    await writeFile(staged, body, { flag: 'wx' });
+    await rename(staged, receiptPath);
+  }
+  async function unavailable(stage: NativeObservationStage, reason: string, exitCode?: number) {
+    const outcome = {
+      status: 'unavailable',
+      stage,
+      reason,
+      ...(exitCode === undefined ? {} : { exitCode }),
+    };
+    await publishReceipt(
+      JSON.stringify(
+        {
+          ...outcome,
+          capture: 'uia-only',
+          screenshot: 'not-captured',
+          permissionGrantAttempted: false,
+        },
+        null,
+        2
+      )
+    );
+    return outcome;
+  }
+
   try {
     assertOwned(root, profile);
-    assert(['chrome', 'msedge'].includes(browserName), 'Unsupported native browser');
-    const pid = browserProcessId(await cdp.send('SystemInfo.getProcessInfo'));
-    assert(pid, 'CDP did not identify one browser process');
+  } catch {
+    return unavailable('profile-admission', 'profile-not-owned');
+  }
+  if (browserName !== 'chrome' && browserName !== 'msedge') {
+    return unavailable('profile-admission', 'browser-not-supported');
+  }
+  let pid: number | null;
+  try {
+    pid = browserProcessId(await cdp.send('SystemInfo.getProcessInfo'));
+  } catch {
+    return unavailable('browser-identification', 'cdp-query-failed');
+  }
+  if (pid === null) {
+    return unavailable('browser-identification', 'browser-pid-not-unique');
+  }
+
+  const observationId = randomUUID();
+  const deadline = AbortSignal.timeout(12_000);
+  try {
     await run(
       'powershell.exe',
       [
@@ -538,33 +675,69 @@ export async function captureNativeManagerPermission(
         '-Profile',
         profile,
         '-Output',
-        output,
+        scratch,
+        '-ObservationId',
+        observationId,
       ],
-      { timeout: 12_000, windowsHide: true, maxBuffer: 4_096 }
-    );
-    receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
-    assert(
-      ['captured', 'skipped'].includes(receipt.status ?? ''),
-      'Invalid native diagnostic receipt'
-    );
-    assert.equal(receipt.capture, 'uia-only', 'Native diagnostic must be UIA-only');
-    assert.equal(receipt.screenshot, 'not-captured', 'Native diagnostic cannot capture the screen');
-    assert.equal(
-      receipt.permissionGrantAttempted,
-      false,
-      'Native diagnostic cannot change permission'
+      { signal: deadline, windowsHide: true, maxBuffer: 4_096 }
     );
   } catch (error) {
-    receipt = {
-      status: 'unavailable',
-      reason: error instanceof Error ? error.name : typeof error,
-      capture: 'uia-only',
-      screenshot: 'not-captured',
-      permissionGrantAttempted: false,
-    };
-    await writeFile(receiptPath, JSON.stringify(receipt, null, 2));
+    const failure = nativeObserverProcessFailure(error, deadline);
+    return unavailable('subprocess', failure.reason, failure.exitCode);
   }
-  return { status: receipt.status, reason: receipt.reason ?? null };
+
+  let body: Buffer;
+  try {
+    ({ bytes: body } = await readOwnedNativeBytes(
+      resolve(scratch),
+      resolve(scratch, NATIVE_PERMISSION_RECEIPT),
+      MAX_NATIVE_PERMISSION_RECEIPT_BYTES
+    ));
+  } catch (error) {
+    const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
+    return unavailable('receipt-read', missing ? 'receipt-missing' : 'receipt-unreadable');
+  }
+  let receipt: NativePromptReceipt | null;
+  try {
+    receipt = JSON.parse(body.toString('utf8'));
+  } catch {
+    return unavailable('receipt-parse', 'receipt-malformed');
+  }
+  if (
+    !receipt ||
+    (receipt.status !== 'captured' && receipt.status !== 'skipped') ||
+    receipt.capture !== 'uia-only' ||
+    receipt.screenshot !== 'not-captured' ||
+    receipt.permissionGrantAttempted !== false ||
+    typeof receipt.observationId !== 'string' ||
+    (receipt.status === 'captured'
+      ? typeof receipt.browserPid !== 'number'
+      : !NATIVE_OBSERVER_STAGES.has(receipt.stage ?? '') ||
+        !NATIVE_OBSERVER_REASONS.has(receipt.reason ?? ''))
+  ) {
+    return unavailable('receipt-schema', 'receipt-invalid');
+  }
+  if (receipt.observationId !== observationId) {
+    return unavailable('receipt-identity', 'receipt-stale');
+  }
+  if (
+    (receipt.status === 'captured' && receipt.browserPid !== pid) ||
+    (receipt.windowOwnership && receipt.windowOwnership.browserPid !== pid)
+  ) {
+    return unavailable('receipt-identity', 'receipt-browser-mismatch');
+  }
+  await publishReceipt(body);
+  if (receipt.status === 'skipped') {
+    return { status: receipt.status, stage: receipt.stage, reason: receipt.reason };
+  }
+  const promptScopeReason = receipt.promptScope?.reason;
+  return {
+    status: receipt.status,
+    reason: null,
+    ...(promptScopeReason && PROMPT_SCOPE_REASONS.has(promptScopeReason)
+      ? { promptScopeReason }
+      : {}),
+  };
 }
 
 /** Only a complete known Korean downloads-only prompt is eligible for native Invoke. */

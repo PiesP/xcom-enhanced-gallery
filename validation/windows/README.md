@@ -55,8 +55,13 @@ for another, and none is a required CI lane.
    through its visible **Later** control, then
    recapture the still-pending permission prompt and make one guarded retry.
    It preserves the initial permission receipts and never invokes **Disable**.
+   Read-only native observation binds its receipt to the current attempt. Its
+   status records a bounded reason for profile or process admission, observer
+   launch or timeout, receipt validation, UIA, and prompt recognition failures.
    An independent manager permission probe records whether the permission was
-   actually granted or remains pending.
+   actually granted or remains pending. A pending result does not establish
+   that the user denied a prompt. A missing history API differs from a query
+   that completed with no matching downloads.
    Native completion and saved bytes require separate evidence.
    The fresh manager profile sets General > LogLevel to Info (60) through its
    options UI, and the manager-console receipt keeps only bounded known branch counts.
