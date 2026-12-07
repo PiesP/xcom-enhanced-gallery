@@ -41,6 +41,35 @@ export function validateFinalFirefoxZip(
   const content = zipMember(zipPath, 'content.js');
   const native = inspectNativeTemplates(content);
   if (native) {
+    const nativeManifest = manifest as {
+      manifest_version?: number;
+      background?: { scripts?: string[]; type?: string };
+      content_scripts?: { js?: string[] }[];
+    };
+    const manifestFields = new Set([
+      'manifest_version',
+      'name',
+      'version',
+      'description',
+      'browser_specific_settings',
+      'permissions',
+      'host_permissions',
+      'background',
+      'content_scripts',
+      'content_security_policy',
+      'icons',
+    ]);
+    if (
+      Object.keys(manifest).some((key) => !manifestFields.has(key)) ||
+      nativeManifest.manifest_version !== 3 ||
+      nativeManifest.background?.type !== 'module' ||
+      Object.keys(nativeManifest.background).some((key) => !['type', 'scripts'].includes(key)) ||
+      JSON.stringify(nativeManifest.background.scripts) !== '["background.js"]' ||
+      nativeManifest.content_scripts?.length !== 1 ||
+      JSON.stringify(nativeManifest.content_scripts[0]?.js) !== '["content.js"]'
+    ) {
+      throw new Error('Unreviewed Firefox manifest entrypoint');
+    }
     const scripts = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' })
       .trim()
       .split('\n')
