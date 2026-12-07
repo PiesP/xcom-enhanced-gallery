@@ -3,27 +3,26 @@
 
 const PAN_THRESHOLD = 4;
 
-function canPanAxis(imageSize: number, viewportSize: number): boolean {
-  // Client sizes are integer CSS pixels. Ignore a rounding-only excess.
-  return viewportSize > 0 && imageSize - viewportSize > 1;
-}
-
-export function panImageAxis(
+export function imagePanBounds(
   scroll: number,
   imageStart: number,
   imageSize: number,
   viewportSize: number,
-  pointerDelta: number
-): number {
-  if (!canPanAxis(imageSize, viewportSize)) {
-    return scroll;
+  fitMode: string | undefined
+): { min: number; max: number } {
+  const endOverflow = imageStart + imageSize - viewportSize;
+  // Fit Width can clip an otherwise small image when row padding offsets it.
+  // Client sizes are integer CSS pixels, so ignore rounding-only overflow.
+  const clipped = imageStart < -1 || endOverflow > 1;
+  const canPan = fitMode === 'fitWidth' ? clipped : imageSize - viewportSize > 1;
+  if (viewportSize <= 0 || !canPan) {
+    return { min: scroll, max: scroll };
   }
 
-  // The existing position may include row padding or be mid-navigation.
-  // Allow movement toward the image without jumping away from the grab point.
-  const min = Math.min(scroll, scroll + imageStart);
-  const max = Math.max(scroll, scroll + imageStart + imageSize - viewportSize);
-  return Math.max(min, Math.min(max, scroll - pointerDelta));
+  return {
+    min: scroll + Math.min(0, imageStart),
+    max: scroll + Math.max(0, endOverflow),
+  };
 }
 
 interface PanGesture {
@@ -31,6 +30,7 @@ interface PanGesture {
   readonly image: HTMLImageElement;
   readonly row: HTMLElement;
   readonly source: string;
+  readonly fitMode: string | undefined;
   readonly listeners: AbortController;
   x: number;
   y: number;
@@ -51,10 +51,31 @@ export function installGalleryImagePan(
     row.parentElement === root &&
     row.contains(image) &&
     row.dataset.mediaActive === 'true' &&
-    row.dataset.fitMode === 'original' &&
+    (row.dataset.fitMode === 'original' || row.dataset.fitMode === 'fitWidth') &&
     row.dataset.mediaLoaded === 'true' &&
     image.complete &&
     image.naturalWidth > 0;
+
+  const readBounds = (row: HTMLElement, image: HTMLImageElement) => {
+    const rect = image.getBoundingClientRect();
+    const viewport = root.getBoundingClientRect();
+    return {
+      x: imagePanBounds(
+        root.scrollLeft,
+        rect.left - viewport.left - root.clientLeft,
+        rect.width,
+        root.clientWidth,
+        row.dataset.fitMode
+      ),
+      y: imagePanBounds(
+        root.scrollTop,
+        rect.top - viewport.top - root.clientTop,
+        rect.height,
+        root.clientHeight,
+        row.dataset.fitMode
+      ),
+    };
+  };
 
   const cancel = (): void => {
     const current = gesture;
@@ -81,21 +102,20 @@ export function installGalleryImagePan(
     if (
       (event.buttons & 1) === 0 ||
       !isEligible(current.row, current.image) ||
+      current.row.dataset.fitMode !== current.fitMode ||
       current.image.currentSrc !== current.source
     ) {
       cancel();
       return;
     }
 
-    const image = current.image.getBoundingClientRect();
-    const canPanX = canPanAxis(image.width, root.clientWidth);
-    const canPanY = canPanAxis(image.height, root.clientHeight);
-    if (!canPanX && !canPanY) {
+    const { x, y } = readBounds(current.row, current.image);
+    if (x.min === x.max && y.min === y.max) {
       cancel();
       return;
     }
-    const dx = canPanX ? event.clientX - current.x : 0;
-    const dy = canPanY ? event.clientY - current.y : 0;
+    const dx = x.min < x.max ? event.clientX - current.x : 0;
+    const dy = y.min < y.max ? event.clientY - current.y : 0;
 
     if (!current.moved) {
       if (Math.hypot(dx, dy) < PAN_THRESHOLD) {
@@ -109,22 +129,9 @@ export function installGalleryImagePan(
     current.x = event.clientX;
     current.y = event.clientY;
 
-    const viewport = root.getBoundingClientRect();
     root.scrollTo({
-      left: panImageAxis(
-        root.scrollLeft,
-        image.left - viewport.left - root.clientLeft,
-        image.width,
-        root.clientWidth,
-        dx
-      ),
-      top: panImageAxis(
-        root.scrollTop,
-        image.top - viewport.top - root.clientTop,
-        image.height,
-        root.clientHeight,
-        dy
-      ),
+      left: Math.max(x.min, Math.min(x.max, root.scrollLeft - dx)),
+      top: Math.max(y.min, Math.min(y.max, root.scrollTop - dy)),
       behavior: 'instant',
     });
   };
@@ -158,8 +165,8 @@ export function installGalleryImagePan(
     if (!row || !isEligible(row, image)) {
       return;
     }
-    const rect = image.getBoundingClientRect();
-    if (!canPanAxis(rect.width, root.clientWidth) && !canPanAxis(rect.height, root.clientHeight)) {
+    const { x, y } = readBounds(row, image);
+    if (x.min === x.max && y.min === y.max) {
       return;
     }
 
@@ -169,6 +176,7 @@ export function installGalleryImagePan(
       image,
       row,
       source: image.currentSrc,
+      fitMode: row.dataset.fitMode,
       listeners,
       x: event.clientX,
       y: event.clientY,
