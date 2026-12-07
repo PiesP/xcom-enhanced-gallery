@@ -599,6 +599,202 @@ test('loads the Chrome extension and scopes article-less tile recovery with tear
   }
 });
 
+test('loads the Chrome extension and pans only the active original image with a mouse', async ({
+  browserName,
+}, testInfo) => {
+  test.skip(browserName !== 'chromium', 'Chrome extension loading requires Chromium');
+  const userDataDir = mkdtempSync(join(tmpdir(), 'xeg-pan-extension-'));
+  let context: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: 'chromium',
+      headless: true,
+      viewport: { width: 900, height: 600 },
+      deviceScaleFactor: 1.25,
+      args: [
+        `--disable-extensions-except=${CHROME_EXTENSION_DIR}`,
+        `--load-extension=${CHROME_EXTENSION_DIR}`,
+      ],
+    });
+    await context.route('https://x.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'text/html', body: INSTALLED_GALLERY_HTML })
+    );
+    await context.route('https://pbs.twimg.com/**', (route) => {
+      const wide = route.request().url().includes('GkE1234ABCDEF');
+      const width = wide ? 1500 : 520;
+      const height = wide ? 1000 : 1200;
+      return route.fulfill({
+        contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+          <rect width="100%" height="100%" fill="#315986"/>
+          <rect x="8" y="8" width="${width - 16}" height="${height - 16}" fill="#c98042"/>
+        </svg>`,
+      });
+    });
+
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        errors.push(message.text());
+      }
+    });
+    await page.goto('https://x.com/testuser/status/1234567890123456789');
+    await expect(page.locator('html')).toHaveAttribute('data-xeg-gallery-ready', 'true');
+    await page.locator('[data-testid="tweetPhoto"] img').first().click();
+
+    const gallery = page.locator('[data-xeg-gallery-container]');
+    const items = gallery.locator('[data-gallery-element="items"]');
+    const first = items.locator('[data-index="0"]');
+    const firstImage = first.locator('img');
+    const setMode = async (name: string, mode: string): Promise<void> => {
+      const button = gallery.getByRole('button', { name, exact: true });
+      await button.click();
+      await expect(first).toHaveAttribute('data-fit-mode', mode);
+    };
+    const position = () => items.evaluate((root) => ({ x: root.scrollLeft, y: root.scrollTop }));
+    const edges = () =>
+      firstImage.evaluate((image) => {
+        const root = image.closest<HTMLElement>('[data-gallery-element="items"]')!;
+        const frame = root.getBoundingClientRect();
+        const media = image.getBoundingClientRect();
+        const left = frame.left + root.clientLeft;
+        const top = frame.top + root.clientTop;
+        return {
+          left: media.left - left,
+          top: media.top - top,
+          right: media.right - left - root.clientWidth,
+          bottom: media.bottom - top - root.clientHeight,
+          width: media.width,
+          height: media.height,
+        };
+      });
+    const drag = async (from: [number, number], to: [number, number]): Promise<void> => {
+      await page.mouse.move(...from);
+      await page.mouse.down();
+      await page.mouse.move(...to, { steps: 8 });
+      await page.mouse.up();
+    };
+    await expect(first).toHaveAttribute('data-media-loaded', 'true');
+    await setMode('Original', 'original');
+    await expect.poll(edges).toMatchObject({ width: 1500, height: 1000 });
+    const initial = await edges();
+    expect(initial.left).toBeGreaterThanOrEqual(-1);
+    expect(initial.top).toBeGreaterThanOrEqual(-1);
+
+    const firstAction = firstImage.locator('..');
+    await firstAction.evaluate((button) => {
+      button.addEventListener('click', (event) => {
+        button.dataset.clickDetail = String((event as MouseEvent).detail);
+      });
+    });
+    await firstImage.evaluate((image: HTMLImageElement) => {
+      image.addEventListener('gotpointercapture', (event) => {
+        image.dataset.capturedPointer = String(event.pointerId);
+      });
+      image.addEventListener('lostpointercapture', () => delete image.dataset.capturedPointer);
+    });
+
+    await drag([800, 515], [50, 100]);
+    await expect.poll(async () => (await edges()).right).toBeLessThanOrEqual(1);
+    await drag([450, 520], [450, 140]);
+    await expect.poll(async () => (await edges()).bottom).toBeLessThanOrEqual(1);
+    expect((await position()).x).toBeGreaterThan(500);
+    expect((await position()).y).toBeGreaterThan(300);
+    await expect(firstAction).not.toHaveAttribute('data-click-detail', /./u);
+    await expect(first).toHaveAttribute('data-media-active', 'true');
+    await testInfo.attach('original-image-far-edges', {
+      body: await page.screenshot(),
+      contentType: 'image/png',
+    });
+
+    await drag([100, 190], [850, 690]);
+    await expect.poll(async () => (await edges()).left).toBeGreaterThanOrEqual(-1);
+    await expect.poll(async () => (await edges()).top).toBeGreaterThanOrEqual(-1);
+    await expect(firstAction).not.toHaveAttribute('data-click-detail', /./u);
+    await expect(gallery).toBeVisible();
+
+    // Sub-threshold jitter and keyboard activation still produce native clicks.
+    await drag([240, 325], [242, 326]);
+    await expect(firstAction).toHaveAttribute('data-click-detail', '1');
+    await expect(firstAction).toBeFocused();
+    // Each activation starts a view transition that can temporarily intercept the next input.
+    await page.evaluate(() => document.activeViewTransition?.finished);
+    await page.keyboard.press('Enter');
+    await expect(firstAction).toHaveAttribute('data-click-detail', '0');
+
+    await page.evaluate(() => document.activeViewTransition?.finished);
+    await page.setViewportSize({ width: 980, height: 700 });
+    await expect(items).toHaveCSS('--xeg-viewport-w', '980px');
+    await expect
+      .poll(() => firstImage.evaluate((image) => document.elementFromPoint(790, 520) === image))
+      .toBe(true);
+    await page.mouse.move(790, 520);
+    await page.mouse.down();
+    await page.mouse.move(570, 380, { steps: 4 });
+    await expect(firstImage).toHaveAttribute('data-captured-pointer', /^\d+$/u);
+    const captured = await position();
+    expect(captured.x).toBeGreaterThan(150);
+    await firstImage.evaluate((image) =>
+      image.releasePointerCapture(Number(image.dataset.capturedPointer))
+    );
+    await page.mouse.move(390, 320);
+    await expect(firstImage).not.toHaveAttribute('data-captured-pointer', /./u);
+    expect(await position()).toEqual(captured);
+    await page.mouse.up();
+    await expect(firstAction).toHaveAttribute('data-click-detail', '0');
+
+    await page.mouse.move(790, 520);
+    await page.mouse.down();
+    await page.mouse.move(410, 250, { steps: 4 });
+    await expect(firstImage).toHaveAttribute('data-captured-pointer', /^\d+$/u);
+    await page.keyboard.press('ArrowRight');
+    const second = items.locator('[data-index="1"]');
+    await expect(second).toHaveAttribute('data-media-active', 'true');
+    await page.mouse.move(290, 190);
+    await page.mouse.up();
+    await expect(second).toHaveAttribute('data-media-active', 'true');
+    await expect(firstImage).not.toHaveAttribute('data-captured-pointer', /./u);
+    await expect(gallery).toBeVisible();
+
+    // The next image fits horizontally, even though item zero still widens the scrollport.
+    await expect(second).toHaveAttribute('data-media-loaded', 'true');
+    await expect
+      .poll(() =>
+        second.locator('img').evaluate((image) => document.elementFromPoint(450, 570) === image)
+      )
+      .toBe(true);
+    const tallAnchor = await position();
+    await drag([450, 570], [270, 300]);
+    await expect.poll(async () => (await position()).y).toBeGreaterThan(tallAnchor.y + 200);
+    expect((await position()).x).toBe(tallAnchor.x);
+
+    await page.mouse.move(490, 10);
+    await setMode('Fit Width', 'fitWidth');
+    await page.keyboard.press('ArrowLeft');
+    await expect(first).toHaveAttribute('data-media-active', 'true');
+    await expect.poll(async () => (await position()).y).toBeLessThanOrEqual(1);
+    const fitted = await position();
+    await drag([750, 490], [310, 300]);
+    expect(await position()).toEqual(fitted);
+
+    await page.keyboard.press('Escape');
+    await expect(gallery).toHaveCount(0);
+    await page.locator('[data-testid="tweetPhoto"] img').first().click();
+    await expect(first).toHaveAttribute('data-media-loaded', 'true');
+    await setMode('Original', 'original');
+    await expect.poll(edges).toMatchObject({ width: 1500, height: 1000 });
+    const reopened = await position();
+    await drag([750, 520], [310, 300]);
+    await expect.poll(async () => (await position()).x).toBeGreaterThan(reopened.x + 300);
+    expect(errors).toEqual([]);
+  } finally {
+    await context?.close();
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
 test('loads the Chrome extension and routes playing and paused inline video clicks', async ({
   browserName,
 }) => {
