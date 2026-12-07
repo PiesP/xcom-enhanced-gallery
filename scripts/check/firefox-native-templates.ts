@@ -12,10 +12,22 @@ const functions = new Map([
 const htmlApis = new Set([
   'innerHTML',
   'outerHTML',
+  'srcdoc',
   'insertAdjacentHTML',
   'createContextualFragment',
   'setHTMLUnsafe',
   'parseHTMLUnsafe',
+  'appendHTMLUnsafe',
+  'prependHTMLUnsafe',
+  'beforeHTMLUnsafe',
+  'afterHTMLUnsafe',
+  'replaceWithHTMLUnsafe',
+  'streamHTMLUnsafe',
+  'streamAppendHTMLUnsafe',
+  'streamPrependHTMLUnsafe',
+  'streamBeforeHTMLUnsafe',
+  'streamAfterHTMLUnsafe',
+  'streamReplaceWithHTMLUnsafe',
   'parseFromString',
   'write',
   'writeln',
@@ -43,25 +55,54 @@ function staticValue(node: Expression | null): unknown {
   throw new Error('Nonliteral native template descriptor');
 }
 
-function htmlMember(node: AnyNode): string | undefined {
-  if (node.type !== 'MemberExpression') {
-    return;
+function staticName(node: AnyNode | undefined, computed: boolean): string | undefined {
+  if (node?.type === 'Identifier' && !computed) {
+    return node.name;
   }
-  const property = node.property;
-  const key =
-    !node.computed && property.type === 'Identifier'
-      ? property.name
-      : property.type === 'Literal'
-        ? String(property.value)
-        : undefined;
+  if (node?.type === 'Literal' && typeof node.value === 'string') {
+    return node.value;
+  }
+  if (node?.type === 'TemplateLiteral' && !node.expressions.length) {
+    return node.quasis[0]?.value.cooked ?? undefined;
+  }
+  return undefined;
+}
+
+function htmlUse(node: AnyNode): string | undefined {
+  if (node.type === 'CallExpression') {
+    const callee = node.callee;
+    // The compiled Solid helpers take the target as their first argument.
+    const member = callee.type === 'MemberExpression';
+    const name = member ? staticName(callee.property, callee.computed) : staticName(callee, false);
+    const offset = member ? 0 : 1;
+    const key =
+      name === 'setAttribute'
+        ? node.arguments[offset]
+        : name === 'setAttributeNS'
+          ? node.arguments[offset + 1]
+          : undefined;
+    return staticName(key, true)?.toLowerCase() === 'srcdoc' ? 'srcdoc' : undefined;
+  }
+  if (node.type === 'ObjectPattern') {
+    for (const property of node.properties) {
+      if (property.type !== 'Property') {
+        continue;
+      }
+      const key = staticName(property.key, property.computed);
+      if (key && htmlApis.has(key)) {
+        return key;
+      }
+    }
+  }
+  const key = node.type === 'MemberExpression' && staticName(node.property, node.computed);
   return key && htmlApis.has(key) ? key : undefined;
 }
 
 export function inspectBackgroundScript(source: string): void {
   fullAncestor(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }), (node) => {
-    const member = htmlMember(node);
-    if (member) {
-      throw new Error('Unexpected HTML API in Firefox background: ' + member);
+    const api = htmlUse(node);
+    if (api) {
+      throw new Error('Unexpected HTML API in Firefox background: ' + api);
     }
   });
 }
@@ -77,9 +118,9 @@ export function inspectNativeTemplates(
   const writers: string[] = [];
   let body: AnyNode | undefined;
   fullAncestor(ast, (node, _state, ancestors) => {
-    const member = htmlMember(node);
-    if (member) {
-      writers.push(member);
+    const api = htmlUse(node);
+    if (api) {
+      writers.push(api);
     }
     if (node.type === 'Identifier' && functions.has(node.name)) {
       uses.push({ name: node.name, chain: [...ancestors] });

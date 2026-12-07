@@ -23,9 +23,13 @@ verifies both emitted helper bodies, their binding and every direct literal
 descriptor in the final IIFE. The sorted corpus digest covers duplicate calls
 and import flags. A new corpus requires a browser parser comparison on the
 actual stock and candidate inputs before updating its digest. Product tests
-check component placement. The native AST scan rejects the enumerated HTML API
-names when used as direct members or literal property keys on member expressions.
-Computed names, attribute writes and reflection require separate source review.
+check component placement. The native AST scan rejects the enumerated unsafe
+HTML API names in member accesses and destructuring, including literal computed
+keys, and direct calls that select the `srcdoc` attribute by a literal key in
+the DOM or compiled Solid attribute helpers. The browser's sanitizing APIs,
+including `setHTML` and `Document.parseHTML`, are outside this unsafe API list.
+Dynamic keys, unrecognized attribute helpers and reflective writes require
+separate source review.
 The manifest and executable-member checks bind the inspected background and
 content scripts. The pinned linter must report zero errors, warnings and notices.
 The protected handoff checks the build report against the ZIP, source and raw

@@ -143,8 +143,25 @@ describe('native static template proof', () => {
     ],
     ['HTML property assignment', `${call} node.innerHTML = "text";`, /HTML API/],
     ['computed HTML property assignment', `${call} node["outerHTML"] = "text";`, /HTML API/],
+    ['iframe HTML property', `${call} node.srcdoc = "text";`, /HTML API: srcdoc/],
+    ['template-literal HTML property', `${call} node[\`srcdoc\`] = "text";`, /HTML API: srcdoc/],
+    ['destructured HTML API', `${call} const { insertAdjacentHTML: insert } = node;`, /HTML API/],
+    ['HTML attribute', `${call} node.setAttribute("SRCDOC", "text");`, /HTML API: srcdoc/],
+    [
+      'namespaced attribute method',
+      `${call} node.setAttributeNS(null, "srcdoc", "text");`,
+      /HTML API: srcdoc/,
+    ],
+    ['Solid attribute helper', `${call} setAttribute(node, "srcdoc", "text");`, /HTML API: srcdoc/],
+    [
+      'Solid namespaced attribute helper',
+      `${call} setAttributeNS(node, null, "srcdoc", "text");`,
+      /HTML API: srcdoc/,
+    ],
     ['unsafe element parser', `${call} node.setHTMLUnsafe("text");`, /HTML API/],
     ['unsafe document parser', `${call} Document.parseHTMLUnsafe("text");`, /HTML API/],
+    ['unsafe adjacent HTML parser', `${call} node.appendHTMLUnsafe("text");`, /HTML API/],
+    ['unsafe streaming HTML parser', `${call} node.streamHTMLUnsafe();`, /HTML API/],
     [
       'additional DOM parser',
       `${call} new DOMParser().parseFromString("text", "text/html");`,
@@ -152,6 +169,17 @@ describe('native static template proof', () => {
     ],
   ])('rejects %s', (_name, body, message) => {
     expect(() => inspectNativeTemplates(iife(body))).toThrow(message);
+  });
+
+  it('allows browser-sanitized APIs and unrelated string arguments', () => {
+    const body = `${call}
+      node.setHTML("text");
+      Document.parseHTML("text");
+      node.appendHTML("text");
+      node.streamHTML();
+      node.setAttribute("title", "srcdoc");
+      log("innerHTML");`;
+    expect(inspectNativeTemplates(iife(body))).toEqual({ calls: 1, corpus: fixtureCorpus });
   });
 
   it('rejects changes to the reviewed packaged builder', () => {
@@ -181,6 +209,11 @@ describe('native Firefox ZIP validation', () => {
     ['unexpected JavaScript', { 'nested/extra.mjs': 'export {};' }, /Unreviewed executable member/],
     ['unexpected HTML', { 'panel.html': '<p>Panel</p>' }, /Unreviewed executable member/],
     ['background HTML API', { 'background.js': 'node.innerHTML = "text";' }, /Firefox background/],
+    [
+      'background HTML attribute',
+      { 'background.js': 'node.setAttribute("srcdoc", "text");' },
+      /Firefox background: srcdoc/,
+    ],
   ])('rejects %s before executing the linter', (_name, entries, message) => {
     const { zip, evidence } = packageFixture(entries);
     expect(() => validateFinalFirefoxZip(zip, sourceSha, extensionVersion, evidence)).toThrow(
