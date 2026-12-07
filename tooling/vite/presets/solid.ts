@@ -1,3 +1,4 @@
+import { galleryTemplateCompiler } from '../plugins/gallery-static-template.ts';
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2026 PiesP
 
@@ -38,6 +39,7 @@ export function solidPreset(options: SolidPresetOptions): UserConfig {
         const { default: solidPlugin } = await import('vite-plugin-solid');
         return [
           solidPlugin({
+            babel: { plugins: [galleryTemplateCompiler] },
             solid: {
               omitNestedClosingTags: !isDev,
             },

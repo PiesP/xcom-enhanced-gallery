@@ -1,3 +1,4 @@
+import { galleryTemplateCompiler } from './tooling/vite/plugins/gallery-static-template.ts';
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2026 PiesP
 
@@ -14,7 +15,7 @@ const repositoryProbeFiles = [
 export function createVitestConfig(excludeBoundaryProbe = false) {
   return defineConfig({
     define: { __DEV__: true },
-    plugins: [solid()],
+    plugins: [solid({ babel: { plugins: [galleryTemplateCompiler] } })],
     test: {
       // Preserve mock history and per-project plugin lifecycles.
       clearMocks: false,

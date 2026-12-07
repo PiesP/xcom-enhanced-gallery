@@ -1,3 +1,4 @@
+import { galleryTemplateCompiler } from '../plugins/gallery-static-template.ts';
 import { resolve } from 'node:path';
 import type { Plugin, UserConfig } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
@@ -38,6 +39,7 @@ const targets: Record<ExtensionBrowser, ExtensionTarget> = {
 function extensionPlugins(): Plugin[] {
   return [
     solidPlugin({
+      babel: { plugins: [galleryTemplateCompiler] },
       solid: {
         omitNestedClosingTags: true,
       },
