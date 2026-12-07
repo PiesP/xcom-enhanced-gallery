@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 PiesP
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vite-plus/test';
 import { publicInitiatorSource, publicRequestCategory } from './live-page.ts';
 
 describe('public request attribution', () => {
