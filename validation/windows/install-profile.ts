@@ -394,6 +394,7 @@ type DelayedVideoCase = {
   navigation?: unknown;
   expiry?: unknown;
   negativeInputs?: unknown;
+  recoveryNotification?: { title: string; message: string };
   failureObservation?: unknown;
   failure?: unknown;
   photo?: unknown;
@@ -9911,10 +9912,15 @@ async function runDelayedVideoFailures({
           notification.title && notification.message,
           'Native notification must retain its production title and message'
         );
-        assert.match(
-          notification.message,
-          /play\/pause controls on X, or press Alt\+Shift\+V to keep video clicks in X/iu,
-          'Failed video extraction must explain an actionable native recovery path'
+        observation.recoveryNotification = {
+          title: notification.title,
+          message: notification.message,
+        };
+        assert(
+          notification.message.endsWith(
+            'Choose “Keep video clicks in X” or press Alt+Shift+V, then use the video controls.'
+          ),
+          'Failed video extraction must identify both native recovery actions and the video controls'
         );
         assert.equal(
           await page.locator('[data-xeg-gallery-container]').count(),
@@ -10088,8 +10094,9 @@ async function runDelayedVideoFailures({
           if (openingProbe) {
             const notice = page.locator('[data-xeg-entry-failure]');
             await notice.waitFor({ state: 'visible' });
-            await notice.locator('button').focus();
-            await notice.locator('button').click();
+            const dismiss = notice.getByRole('button', { name: 'Dismiss error', exact: true });
+            await dismiss.focus();
+            await dismiss.click();
             await notice.waitFor({ state: 'detached' });
             assert.equal(
               await video.evaluate((element) => document.activeElement === element),
