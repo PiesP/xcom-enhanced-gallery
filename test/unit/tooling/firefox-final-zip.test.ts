@@ -158,6 +158,14 @@ describe('final Firefox ZIP static HTML disposition', () => {
     expect(() => inspectStaticTemplate(changed)).toThrow();
   });
 
+  it.each([
+    "shadowRoot.setHTMLUnsafe('<p>fixture</p>')",
+    "Document['parseHTMLUnsafe']('<p>fixture</p>')",
+    "new DOMParser().parseFromString('<p>fixture</p>', 'text/html')",
+  ])('requires review of the additional parser call %s', (call) => {
+    expect(() => inspectStaticTemplate(source + call)).toThrow('Unreviewed HTML-writing call');
+  });
+
   it('rejects shadowed HTML and receiver bindings for the expected structural reason', () => {
     expect(() =>
       inspectStaticTemplate(
