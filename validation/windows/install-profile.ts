@@ -348,6 +348,7 @@ type UnavailableStep = {
   notification?: { id: string; message: string };
   api?: ApiRecord[];
   recoveryClosedThroughUi?: boolean;
+  entryFailureButtons?: string[];
   entryFailureDismissed?: boolean;
   selected?: unknown;
   selection?: unknown;
@@ -433,7 +434,9 @@ async function captureOpeningFeedback(page: Page, output: string, name: string) 
       (element) => ({
         text: (element.textContent ?? '').trim(),
         visible: visible(element),
-        dismiss: element.querySelector('button')?.textContent?.trim() ?? null,
+        buttons: Array.from(element.querySelectorAll('button'), (button) =>
+          button.innerText.trim()
+        ),
         role: element.querySelector('[role="status"]')?.getAttribute('role') ?? null,
       })
     );
@@ -8967,16 +8970,17 @@ async function runUnavailableSequence({
       const content = await notice.evaluate((element) => ({
         cause: element.querySelector('p[role="status"]')?.textContent?.trim(),
         action: element.querySelector('p:nth-of-type(2)')?.textContent?.trim(),
-        dismiss: element.querySelector('button')?.textContent?.trim(),
-        buttonCount: element.querySelectorAll('button').length,
+        buttons: Array.from(element.querySelectorAll('button'), (button) =>
+          button.innerText.trim()
+        ),
       }));
+      step.entryFailureButtons = content.buttons;
       assert.equal(content.cause, created.message, `${failure.name} must show the safe cause`);
       assert(content.cause, `${failure.name} entry failure cause is missing`);
       assert.match(content.cause, /^No media was returned for this post\./u);
       assert.equal(content.action, 'Use the post on X to view this media.');
-      assert.equal(content.dismiss, 'Dismiss error');
-      assert.equal(content.buttonCount, 1);
-      const dismiss = notice.getByRole('button', { name: 'Dismiss error' });
+      assert.deepEqual(content.buttons, ['Keep video clicks in X', 'Dismiss error']);
+      const dismiss = notice.getByRole('button', { name: 'Dismiss error', exact: true });
       await dismiss.focus();
       assert.equal(
         await dismiss.evaluate((button) => document.activeElement === button),
