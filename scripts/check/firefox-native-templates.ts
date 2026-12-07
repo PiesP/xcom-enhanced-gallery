@@ -44,7 +44,7 @@ function staticValue(node: Expression | null): unknown {
 }
 
 function htmlMember(node: AnyNode): string | undefined {
-  if (node.type !== 'MemberExpression') return;
+  if (node.type !== 'MemberExpression') {return;}
   const property = node.property;
   const key =
     !node.computed && property.type === 'Identifier'
@@ -58,7 +58,7 @@ function htmlMember(node: AnyNode): string | undefined {
 export function inspectBackgroundScript(source: string): void {
   fullAncestor(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }), (node) => {
     const member = htmlMember(node);
-    if (member) throw new Error('Unexpected HTML API in Firefox background: ' + member);
+    if (member) {throw new Error('Unexpected HTML API in Firefox background: ' + member);}
   });
 }
 
