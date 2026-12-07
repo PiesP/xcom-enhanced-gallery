@@ -11,7 +11,7 @@ import {
   openGallery,
 } from '@shared/state/signals/gallery.signals';
 import type { MediaInfo } from '@shared/types/media.types';
-import { createRoot } from 'solid-js';
+import { createEffect, createRoot, createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 const items: MediaInfo[] = ['one', 'two'].map((id) => ({
@@ -55,6 +55,68 @@ afterEach(() => {
 });
 
 describe('Gallery scroll ownership', () => {
+  it('publishes the first wheel after a scrollport attaches in the same session', () => {
+    const { port } = mount();
+    openGallery(items);
+    const scrolling: boolean[] = [];
+    const times: number[] = [];
+    const { attach, dispose } = createRoot((dispose) => {
+      const [target, attach] = createSignal<HTMLElement | null>(null);
+      const tracking = useGalleryScroll({ container: target });
+      createEffect(() => {
+        scrolling.push(tracking.isScrolling());
+      });
+      createEffect(() => {
+        times.push(tracking.lastScrollTime());
+      });
+      return { attach, dispose };
+    });
+
+    try {
+      expect(scrolling).toEqual([false]);
+      expect(times).toEqual([0]);
+      attach(port);
+      wheel(port);
+      expect(scrolling.at(-1)).toBe(true);
+      expect(times.at(-1)).toBeGreaterThan(0);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('preserves wheel ownership when an automatically aligned row appears on the retry frame', async () => {
+    const { shell, port } = mount();
+    const { item, scroll } = row();
+    const callbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      callbacks.push(callback);
+      return callbacks.length;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    openGallery(items);
+    const { dispose, tracking } = createRoot((dispose) => {
+      const tracking = useGalleryScroll({ container: shell, scrollTarget: port });
+      useGalleryItemScroll(() => shell, 0, items.length, {
+        isScrolling: tracking.isScrolling,
+        onScrollStart: tracking.beginProgrammaticScroll,
+      });
+      return { dispose, tracking };
+    });
+
+    try {
+      await publish();
+      expect(callbacks).toHaveLength(1);
+      wheel(port);
+      expect(tracking.isScrolling()).toBe(true);
+      port.append(item);
+      callbacks[0]?.(performance.now());
+      expect(scroll).not.toHaveBeenCalled();
+      expect(tracking.isScrolling()).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
   it('lets the committed keyboard command supersede active wheel ownership', async () => {
     const { shell, port } = mount();
     const first = row();

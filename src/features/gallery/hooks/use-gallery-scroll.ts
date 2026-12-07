@@ -263,8 +263,14 @@ export function useGalleryScroll({
   });
 
   return {
-    isScrolling: () => isCurrentOwner() && scrolling(),
-    lastScrollTime: () => (isCurrentOwner() ? userAt() : 0),
+    isScrolling: () => {
+      const value = scrolling();
+      return isCurrentOwner() && value;
+    },
+    lastScrollTime: () => {
+      const value = userAt();
+      return isCurrentOwner() ? value : 0;
+    },
     beginProgrammaticScroll,
     claimRedirectedWheel: () => {
       if (isCurrentOwner()) {

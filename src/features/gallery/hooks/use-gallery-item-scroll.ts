@@ -32,9 +32,9 @@ interface UseGalleryItemScrollReturn {
 /**
  * Hook for programmatic scrolling to a specific gallery item.
  *
- * Smooth-scrolls the container to bring the target item into view, with
- * configurable duration and easing. Tracks programmatic scrolls to
- * distinguish them from user-initiated scrolling.
+ * Brings the target item into view with the requested browser scroll behavior
+ * and alignment. Marks programmatic scrolls so tracking can distinguish them
+ * from user input.
  *
  * @param containerRef - Container element ref or accessor
  * @param currentIndex - Reactive current index
@@ -128,7 +128,8 @@ export function useGalleryItemScroll(
   // still owns its position, including during a deferred retry.
   const realignToItem = (index: number): void => alignItem(index, () => !isScrolling());
 
-  // Auto-scroll when index changes
+  // Recheck user ownership if the requested row appears on the retry frame.
+  const autoAlignmentEligible = () => enabled() && !untrack(isScrolling);
   createEffect(() => {
     const index = currentIndexAccessor();
     const container = containerAccessor();
@@ -138,8 +139,8 @@ export function useGalleryItemScroll(
       return;
     }
 
-    if (untrack(enabled) && !untrack(isScrolling)) {
-      scrollToItem(index);
+    if (untrack(autoAlignmentEligible)) {
+      alignItem(index, autoAlignmentEligible);
     }
   });
 
