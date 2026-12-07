@@ -599,7 +599,7 @@ test('loads the Chrome extension and scopes article-less tile recovery with tear
   }
 });
 
-test('loads the Chrome extension and pans only the active original image with a mouse', async ({
+test('loads the Chrome extension and pans the active clipped image with a mouse', async ({
   browserName,
 }, testInfo) => {
   test.skip(browserName !== 'chromium', 'Chrome extension loading requires Chromium');
@@ -775,9 +775,19 @@ test('loads the Chrome extension and pans only the active original image with a 
     await page.keyboard.press('ArrowLeft');
     await expect(first).toHaveAttribute('data-media-active', 'true');
     await expect.poll(async () => (await position()).y).toBeLessThanOrEqual(1);
-    const fitted = await position();
+    // The row offset clips the bottom of this Fit Width image even though its own height fits.
+    await expect.poll(async () => (await edges()).bottom).toBeGreaterThan(1);
+    await firstAction.evaluate((button) => delete button.dataset.clickDetail);
     await drag([750, 490], [310, 300]);
+    await expect.poll(async () => Math.abs((await edges()).bottom)).toBeLessThanOrEqual(1);
+    expect((await edges()).top).toBeGreaterThanOrEqual(-1);
+    await expect(firstAction).not.toHaveAttribute('data-click-detail', /./u);
+
+    const fitted = await position();
+    await drag([240, 325], [242, 326]);
+    await expect(firstAction).toHaveAttribute('data-click-detail', '1');
     expect(await position()).toEqual(fitted);
+    await page.evaluate(() => document.activeViewTransition?.finished);
 
     await page.keyboard.press('Escape');
     await expect(gallery).toHaveCount(0);
