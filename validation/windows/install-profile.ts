@@ -348,6 +348,7 @@ type UnavailableStep = {
   notification?: { id: string; message: string };
   api?: ApiRecord[];
   recoveryClosedThroughUi?: boolean;
+  entryFailureButtons?: string[];
   entryFailureDismissed?: boolean;
   selected?: unknown;
   selection?: unknown;
@@ -394,6 +395,7 @@ type DelayedVideoCase = {
   navigation?: unknown;
   expiry?: unknown;
   negativeInputs?: unknown;
+  recoveryNotification?: { title: string; message: string };
   failureObservation?: unknown;
   failure?: unknown;
   photo?: unknown;
@@ -432,7 +434,9 @@ async function captureOpeningFeedback(page: Page, output: string, name: string) 
       (element) => ({
         text: (element.textContent ?? '').trim(),
         visible: visible(element),
-        dismiss: element.querySelector('button')?.textContent?.trim() ?? null,
+        buttons: Array.from(element.querySelectorAll('button'), (button) =>
+          button.innerText.trim()
+        ),
         role: element.querySelector('[role="status"]')?.getAttribute('role') ?? null,
       })
     );
@@ -8966,16 +8970,17 @@ async function runUnavailableSequence({
       const content = await notice.evaluate((element) => ({
         cause: element.querySelector('p[role="status"]')?.textContent?.trim(),
         action: element.querySelector('p:nth-of-type(2)')?.textContent?.trim(),
-        dismiss: element.querySelector('button')?.textContent?.trim(),
-        buttonCount: element.querySelectorAll('button').length,
+        buttons: Array.from(element.querySelectorAll('button'), (button) =>
+          button.innerText.trim()
+        ),
       }));
+      step.entryFailureButtons = content.buttons;
       assert.equal(content.cause, created.message, `${failure.name} must show the safe cause`);
       assert(content.cause, `${failure.name} entry failure cause is missing`);
       assert.match(content.cause, /^No media was returned for this post\./u);
       assert.equal(content.action, 'Use the post on X to view this media.');
-      assert.equal(content.dismiss, 'Dismiss error');
-      assert.equal(content.buttonCount, 1);
-      const dismiss = notice.getByRole('button', { name: 'Dismiss error' });
+      assert.deepEqual(content.buttons, ['Keep video clicks in X', 'Dismiss error']);
+      const dismiss = notice.getByRole('button', { name: 'Dismiss error', exact: true });
       await dismiss.focus();
       assert.equal(
         await dismiss.evaluate((button) => document.activeElement === button),
@@ -9911,10 +9916,15 @@ async function runDelayedVideoFailures({
           notification.title && notification.message,
           'Native notification must retain its production title and message'
         );
-        assert.match(
-          notification.message,
-          /play\/pause controls on X, or press Alt\+Shift\+V to keep video clicks in X/iu,
-          'Failed video extraction must explain an actionable native recovery path'
+        observation.recoveryNotification = {
+          title: notification.title,
+          message: notification.message,
+        };
+        assert(
+          notification.message.endsWith(
+            'Choose “Keep video clicks in X” or press Alt+Shift+V, then use the video controls.'
+          ),
+          'Failed video extraction must identify both native recovery actions and the video controls'
         );
         assert.equal(
           await page.locator('[data-xeg-gallery-container]').count(),
@@ -10088,8 +10098,9 @@ async function runDelayedVideoFailures({
           if (openingProbe) {
             const notice = page.locator('[data-xeg-entry-failure]');
             await notice.waitFor({ state: 'visible' });
-            await notice.locator('button').focus();
-            await notice.locator('button').click();
+            const dismiss = notice.getByRole('button', { name: 'Dismiss error', exact: true });
+            await dismiss.focus();
+            await dismiss.click();
             await notice.waitFor({ state: 'detached' });
             assert.equal(
               await video.evaluate((element) => document.activeElement === element),
