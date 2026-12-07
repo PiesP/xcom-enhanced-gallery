@@ -4,7 +4,15 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -394,6 +402,17 @@ const userscriptInstall = (await import(
     before: unknown,
     after: unknown
   ): { nativeId: number; nativeState: string; completionSource: string } | undefined;
+  assertManagerDownloadPreflightReady(permission: boolean | undefined, before: unknown): void;
+  selectCompletedManagerPreflightDownload(
+    before: unknown,
+    after: unknown
+  ): { nativeId: number; nativeState: string; completionSource: string } | undefined;
+  createManagerDownloadPreflightProbe(id: string): {
+    url: string;
+    filename: string;
+    source: string;
+    sourceSha256: string;
+  };
   runUserscriptInstallation(options: {
     browserName: string;
     chromium: unknown;
@@ -809,6 +828,167 @@ describe('Windows X live page validation', () => {
     expect(chromium.launchPersistentContext).not.toHaveBeenCalled();
   });
 
+  it('admits only the standalone Chrome manager selector and reads no Gallery package', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'xeg-manager-preflight-selector-'));
+    const inputs = join(root, 'validation', 'windows', 'inputs');
+    mkdirSync(inputs, { recursive: true });
+    const selector = join(inputs, 'manager-download-preflight.json');
+    writeFileSync(selector, JSON.stringify({ scenario: 'manager-download-preflight' }));
+    const chromium = {
+      launchPersistentContext: vi.fn(async (): Promise<never> => {
+        throw new Error('unexpected browser launch');
+      }),
+    };
+    const options = {
+      browserName: 'chrome',
+      headless: false,
+      installation: 'userscript',
+      liveUrls: [] as string[],
+      output: join(root, 'output'),
+      root,
+      chromium,
+    };
+    try {
+      for (const changed of [
+        { browserName: 'firefox' },
+        { installation: 'extension' },
+        { headless: true },
+        { liveUrls: ['https://x.com/testuser/status/123'] },
+      ]) {
+        await expect(installProfile.run({ ...options, ...changed })).rejects.toThrow(
+          /Manager preflight requires/u
+        );
+      }
+      const otherSelector = join(inputs, 'attachment-filenames.json');
+      writeFileSync(otherSelector, '{}');
+      await expect(installProfile.run(options)).rejects.toThrow('requires an exclusive selector');
+      rmSync(otherSelector);
+      writeFileSync(
+        selector,
+        JSON.stringify({ scenario: 'manager-download-preflight', weaken: true })
+      );
+      await expect(installProfile.run(options)).rejects.toThrow();
+      writeFileSync(selector, JSON.stringify({ scenario: 'manager-download-preflight' }));
+      await expect(installProfile.run(options)).rejects.toThrow('fixture-certificate-unavailable');
+      const receipt = JSON.parse(
+        readFileSync(join(options.output, 'installation-result.json'), 'utf8')
+      );
+      expect(receipt).toMatchObject({
+        status: 'failed',
+        scope:
+          'Tampermonkey Browser API download admission for one source-known HTTPS loopback JPEG',
+        sourceSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        cleanup: { profileRemoved: true, errorCount: 0 },
+      });
+      expect(existsSync(join(root, 'dist', 'xcom-enhanced-gallery.user.js'))).toBe(false);
+      expect(chromium.launchPersistentContext).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('binds the independent probe to one document, one trusted click and one known JPEG', () => {
+    const id = '52e679d6-94e8-4da8-a69d-54f0d25a6590';
+    const probe = userscriptInstall.createManagerDownloadPreflightProbe(id);
+    expect(probe.sourceSha256).toBe(createHash('sha256').update(probe.source).digest('hex'));
+    expect(probe.source).toContain(`// @match ${probe.url}\n`);
+    expect(probe.source).toContain('// @grant GM_download\n');
+    expect(probe.source).not.toMatch(/@match.*\*|@updateURL|@downloadURL/u);
+    expect(() => userscriptInstall.createManagerDownloadPreflightProbe('bad\nid')).toThrow(
+      'Invalid probe identity'
+    );
+    class Button {
+      dataset: { download?: string } = {};
+      click?: (event: { isTrusted: boolean }) => void;
+      addEventListener(_type: string, callback: (event: { isTrusted: boolean }) => void) {
+        this.click = callback;
+      }
+    }
+    const button = new Button();
+    const request = vi.fn((_options: { onload(): void }) => {});
+    const scope = {
+      document: { querySelector: () => button },
+      HTMLButtonElement: Button,
+      GM_download: request,
+    };
+    runInNewContext(probe.source, { ...scope, location: { href: 'https://x.com/another-page' } });
+    expect(button.click).toBeUndefined();
+    runInNewContext(probe.source, { ...scope, location: { href: probe.url } });
+    expect(button.dataset.download).toBe('ready');
+    button.click?.({ isTrusted: false });
+    expect(request).not.toHaveBeenCalled();
+    button.click?.({ isTrusted: true });
+    button.click?.({ isTrusted: true });
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        url: expect.stringMatching(
+          /^https:\/\/pbs\.twimg\.com\/media\/[^/?]+\.jpg\?format=jpg&name=orig$/u
+        ),
+        name: `xeg-manager-preflight-${id}.jpg`,
+      })
+    );
+    request.mock.calls[0]?.[0].onload();
+    expect(button.dataset.download).toBe('complete');
+  });
+
+  it('requires admitted permission, empty history, and exact manager-owned native completion', () => {
+    const before = { status: 'observed', items: [] };
+    const native = {
+      id: 71,
+      state: 'complete',
+      interruptReason: null,
+      fixtureUrlMatch: true,
+      requestedNameMatch: true,
+      ownedPathMatch: true,
+      expectedSizeMatch: true,
+      managerOwnerMatch: true,
+    };
+    expect(() => userscriptInstall.assertManagerDownloadPreflightReady(true, before)).not.toThrow();
+    for (const permission of [false, undefined]) {
+      expect(() =>
+        userscriptInstall.assertManagerDownloadPreflightReady(permission, before)
+      ).toThrow('permission could not be confirmed');
+    }
+    for (const status of ['api-unavailable', 'query-rejected']) {
+      expect(() =>
+        userscriptInstall.assertManagerDownloadPreflightReady(true, { status, items: [] })
+      ).toThrow('history baseline is unavailable');
+    }
+    expect(() =>
+      userscriptInstall.assertManagerDownloadPreflightReady(true, { ...before, items: [native] })
+    ).toThrow('existing fixture history');
+    expect(
+      userscriptInstall.selectCompletedManagerPreflightDownload(before, {
+        ...before,
+        items: [native],
+      })
+    ).toMatchObject({ nativeId: 71, completionSource: 'chrome.downloads.search' });
+    for (const mismatch of [
+      { managerOwnerMatch: false },
+      { requestedNameMatch: false },
+      { ownedPathMatch: false },
+      { expectedSizeMatch: false },
+      { fixtureUrlMatch: false },
+      { state: 'interrupted' },
+    ]) {
+      expect(() =>
+        userscriptInstall.selectCompletedManagerPreflightDownload(before, {
+          ...before,
+          items: [{ ...native, ...mismatch }],
+        })
+      ).toThrow();
+    }
+  });
+
+  function nativeObservationPath(args: string[]) {
+    return join(args[args.indexOf('-Output') + 1]!, 'userscript-manager-native-permission.json');
+  }
+
+  function writeNativeObservation(args: string[], receipt: object) {
+    const observationId = args[args.indexOf('-ObservationId') + 1];
+    writeFileSync(nativeObservationPath(args), JSON.stringify({ ...receipt, observationId }));
+  }
+
   const nativePrompt = () => ({
     status: 'captured',
     capture: 'uia-only',
@@ -1062,6 +1242,7 @@ describe('Windows X live page validation', () => {
 
   const ownedForegroundDrift = () => ({
     status: 'skipped',
+    stage: 'identity-recheck',
     reason: 'window-identity-changed',
     capture: 'uia-only',
     screenshot: 'not-captured',
@@ -1484,13 +1665,14 @@ describe('Windows X live page validation', () => {
         : invoke
           ? 'userscript-manager-native-permission-action.json'
           : 'userscript-manager-native-permission.json';
-      let receipt: unknown;
+      let receipt: object;
       if (warningHelper) {
         receipt = invoke
           ? { ...edgeWarning(), status: 'invoked', laterAttempted: true }
           : edgeWarning();
       } else if (!invoke) {
-        receipt = edgeNativePrompt();
+        writeNativeObservation(args, edgeNativePrompt());
+        return;
       } else {
         nativeActions++;
         receipt =
@@ -1636,10 +1818,7 @@ describe('Windows X live page validation', () => {
         );
       } else {
         nativeCaptures++;
-        writeFileSync(
-          join(output, 'userscript-manager-native-permission.json'),
-          JSON.stringify(nativeCaptures === 1 ? initial : retryPrompt)
-        );
+        writeNativeObservation(args, nativeCaptures === 1 ? initial : retryPrompt);
       }
     });
     const execute = async () => {
@@ -1670,8 +1849,10 @@ describe('Windows X live page validation', () => {
       expect(run).toHaveBeenCalledTimes(5);
       expect(nativeActions).toBe(1);
       expect(
-        readFileSync(join(output, 'userscript-manager-native-permission-initial.json'), 'utf8')
-      ).toBe(JSON.stringify(initial));
+        JSON.parse(
+          readFileSync(join(output, 'userscript-manager-native-permission-initial.json'), 'utf8')
+        )
+      ).toMatchObject(initial);
 
       askUrl = 'chrome-extension://other/ask.html?aid=opaque';
       expect((await execute()).warning?.status).toBe('skipped');
@@ -1686,7 +1867,10 @@ describe('Windows X live page validation', () => {
       expect(run).toHaveBeenCalledOnce();
       permissionGranted = false;
       currentPid = 43;
-      expect((await execute()).warning?.status).toBe('skipped');
+      expect(await execute()).toMatchObject({
+        status: 'unavailable',
+        reason: 'receipt-browser-mismatch',
+      });
       expect(run).toHaveBeenCalledOnce();
       currentPid = 42;
 
@@ -1792,10 +1976,7 @@ describe('Windows X live page validation', () => {
         );
       } else {
         nativeCaptures++;
-        writeFileSync(
-          join(output, 'userscript-manager-native-permission.json'),
-          JSON.stringify(nativeCaptures === 1 ? initial : retryPrompt)
-        );
+        writeNativeObservation(args, nativeCaptures === 1 ? initial : retryPrompt);
       }
     });
     const execute = async () => {
@@ -1828,8 +2009,10 @@ describe('Windows X live page validation', () => {
       expect(nativeActions).toBe(1);
       expect(run).toHaveBeenCalledTimes(5);
       expect(
-        readFileSync(join(output, 'userscript-manager-native-permission-initial.json'), 'utf8')
-      ).toBe(JSON.stringify(initial));
+        JSON.parse(
+          readFileSync(join(output, 'userscript-manager-native-permission-initial.json'), 'utf8')
+        )
+      ).toMatchObject(initial);
 
       askUrl = 'chrome-extension://other/ask.html?aid=opaque';
       expect((await execute()).warning?.status).toBe('skipped');
@@ -1844,7 +2027,10 @@ describe('Windows X live page validation', () => {
       expect(run).toHaveBeenCalledOnce();
       permissionGranted = false;
       currentPid = 77;
-      expect((await execute()).warning?.status).toBe('skipped');
+      expect(await execute()).toMatchObject({
+        status: 'unavailable',
+        reason: 'receipt-browser-mismatch',
+      });
       expect(run).toHaveBeenCalledOnce();
       currentPid = identity.browserPid;
       warningCapture = { ...warning, warningHandle: '7777777' };
@@ -1917,25 +2103,20 @@ describe('Windows X live page validation', () => {
     const ask = { isClosed: () => closed, context: () => context, url: () => url };
     const cdp = { send: vi.fn(async () => ({ processInfo: [{ type: 'browser', id: 42 }] })) };
     const run = vi.fn(async (_file: string, args: string[], _options: unknown) => {
+      if (!args.includes('-InvokeAllow')) {
+        writeNativeObservation(args, promptReceipt);
+        return;
+      }
       writeFileSync(
-        join(
-          output,
-          args.includes('-InvokeAllow')
-            ? 'userscript-manager-native-permission-action.json'
-            : 'userscript-manager-native-permission.json'
-        ),
-        JSON.stringify(
-          args.includes('-InvokeAllow')
-            ? {
-                status: 'invoked',
-                capture: 'uia-only',
-                screenshot: 'not-captured',
-                permissionGrantAttempted: true,
-                postProcessStable: true,
-                postForegroundOwned: true,
-              }
-            : promptReceipt
-        )
+        join(output, 'userscript-manager-native-permission-action.json'),
+        JSON.stringify({
+          status: 'invoked',
+          capture: 'uia-only',
+          screenshot: 'not-captured',
+          permissionGrantAttempted: true,
+          postProcessStable: true,
+          postForegroundOwned: true,
+        })
       );
     });
     try {
@@ -2220,17 +2401,15 @@ $stable.sameForeground = $true
     const output = join(root, 'output');
     mkdirSync(profile);
     mkdirSync(output);
-    const run = vi.fn(async (_file: string, _args: string[], _options: unknown) => {
-      writeFileSync(
-        join(output, 'userscript-manager-native-permission.json'),
-        JSON.stringify({
-          status: 'skipped',
-          reason: 'owned-window-not-foreground',
-          capture: 'uia-only',
-          screenshot: 'not-captured',
-          permissionGrantAttempted: false,
-        })
-      );
+    const run = vi.fn(async (_file: string, args: string[], _options: unknown) => {
+      writeNativeObservation(args, {
+        status: 'skipped',
+        stage: 'window-ownership',
+        reason: 'owned-window-not-foreground',
+        capture: 'uia-only',
+        screenshot: 'not-captured',
+        permissionGrantAttempted: false,
+      });
     });
     try {
       expect(
@@ -2263,7 +2442,11 @@ $stable.sameForeground = $true
       };
       await expect(
         userscriptInstall.captureNativeManagerPermission(cdp, root, output, profile, 'chrome', run)
-      ).resolves.toEqual({ status: 'skipped', reason: 'owned-window-not-foreground' });
+      ).resolves.toEqual({
+        status: 'skipped',
+        stage: 'window-ownership',
+        reason: 'owned-window-not-foreground',
+      });
       expect(cdp.send).toHaveBeenCalledWith('SystemInfo.getProcessInfo');
       expect(run).toHaveBeenCalledOnce();
       expect(run.mock.calls[0]?.[0]).toBe('powershell.exe');
@@ -2280,7 +2463,11 @@ $stable.sameForeground = $true
           'chrome',
           run
         )
-      ).resolves.toEqual({ status: 'unavailable', reason: 'AssertionError' });
+      ).resolves.toEqual({
+        status: 'unavailable',
+        stage: 'browser-identification',
+        reason: 'browser-pid-not-unique',
+      });
       expect(run).not.toHaveBeenCalled();
       await expect(
         userscriptInstall.captureNativeManagerPermission(
@@ -2291,12 +2478,279 @@ $stable.sameForeground = $true
           'chrome',
           run
         )
-      ).resolves.toEqual({ status: 'unavailable', reason: 'AssertionError' });
+      ).resolves.toEqual({
+        status: 'unavailable',
+        stage: 'profile-admission',
+        reason: 'profile-not-owned',
+      });
+      expect(run).not.toHaveBeenCalled();
+      await expect(
+        userscriptInstall.captureNativeManagerPermission(
+          {
+            send: async () => {
+              throw new Error('private browser error');
+            },
+          },
+          root,
+          output,
+          profile,
+          'chrome',
+          run
+        )
+      ).resolves.toEqual({
+        status: 'unavailable',
+        stage: 'browser-identification',
+        reason: 'cdp-query-failed',
+      });
       expect(run).not.toHaveBeenCalled();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('keeps subprocess failure evidence bounded and distinguishes a proven deadline', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'xeg-native-observer-process-'));
+    const profile = join(root, 'xeg-userscript-install-owned');
+    const output = join(root, 'output');
+    mkdirSync(profile);
+    mkdirSync(output);
+    const receiptPath = join(output, 'userscript-manager-native-permission.json');
+    const cdp = { send: async () => ({ processInfo: [{ type: 'browser', id: 42 }] }) };
+    const execute = (run: (file: string, args: string[], options: unknown) => Promise<unknown>) =>
+      userscriptInstall.captureNativeManagerPermission(cdp, root, output, profile, 'chrome', run);
+    try {
+      for (const [details, reason] of [
+        [{ code: 7 }, 'observer-exited'],
+        [{ code: 'ENOENT' }, 'observer-executable-unavailable'],
+        [{ code: 'EPERM' }, 'observer-launch-rejected'],
+        [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, 'observer-output-limit'],
+        [{ killed: true, signal: 'SIGTERM' }, 'observer-terminated'],
+        [{ code: 'ABORT_ERR', cause: new Error('unrelated abort') }, 'observer-failed'],
+      ] as const) {
+        const outcome = await execute(async () => {
+          throw Object.assign(new Error('private command text'), details, {
+            stdout: 'private output',
+            stderr: 'private error',
+          });
+        });
+        expect(outcome).toEqual({
+          status: 'unavailable',
+          stage: 'subprocess',
+          reason,
+          ...('code' in details && details.code === 7 ? { exitCode: 7 } : {}),
+        });
+        expect(readFileSync(receiptPath, 'utf8')).not.toMatch(/private|SIGTERM|unrelated/u);
+        expect(JSON.parse(readFileSync(receiptPath, 'utf8'))).toMatchObject({
+          permissionGrantAttempted: false,
+        });
+      }
+      const abortReason = new DOMException('synthetic deadline', 'TimeoutError');
+      const deadline = vi
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValueOnce(AbortSignal.abort(abortReason));
+      try {
+        await expect(
+          execute(async (_file, _args, options) => {
+            expect(options).toMatchObject({ signal: expect.any(AbortSignal) });
+            throw Object.assign(new Error('private timeout'), {
+              code: 'ABORT_ERR',
+              cause: abortReason,
+            });
+          })
+        ).resolves.toEqual({
+          status: 'unavailable',
+          stage: 'subprocess',
+          reason: 'observer-timed-out',
+        });
+        expect(deadline).toHaveBeenCalledExactlyOnceWith(12_000);
+      } finally {
+        deadline.mockRestore();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects missing, invalid, stale, and wrongly attributed native receipts before any action', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'xeg-native-observer-receipt-'));
+    const profile = join(root, 'xeg-userscript-install-owned');
+    const output = join(root, 'output');
+    mkdirSync(profile);
+    mkdirSync(output);
+    const receiptPath = join(output, 'userscript-manager-native-permission.json');
+    const cdp = { send: async () => ({ processInfo: [{ type: 'browser', id: 42 }] }) };
+    const context = {};
+    const ask = {
+      isClosed: () => false,
+      context: () => context,
+      url: () => 'chrome-extension://owned/ask.html?aid=opaque',
+    };
+    const execute = (prepare: (args: string[]) => void) => {
+      const run = vi.fn(async (_file: string, args: string[]) => {
+        expect(args).not.toContain('-InvokeAllow');
+        prepare(args);
+      });
+      return userscriptInstall.inspectAndAllowNativeManagerPermission(
+        cdp,
+        root,
+        output,
+        profile,
+        'chrome',
+        ask,
+        'owned',
+        context,
+        run
+      );
+    };
+    try {
+      writeFileSync(receiptPath, JSON.stringify(nativePrompt()));
+      const cases = [
+        { stage: 'receipt-read', reason: 'receipt-missing', prepare: () => {} },
+        {
+          stage: 'receipt-read',
+          reason: 'receipt-unreadable',
+          prepare: (args: string[]) =>
+            writeFileSync(nativeObservationPath(args), 'x'.repeat(256 * 1024 + 1)),
+        },
+        {
+          stage: 'receipt-parse',
+          reason: 'receipt-malformed',
+          prepare: (args: string[]) =>
+            writeFileSync(nativeObservationPath(args), '{private malformed text'),
+        },
+        {
+          stage: 'receipt-schema',
+          reason: 'receipt-invalid',
+          prepare: (args: string[]) =>
+            writeNativeObservation(args, {
+              ...nativePrompt(),
+              permissionGrantAttempted: true,
+            }),
+        },
+        {
+          stage: 'receipt-schema',
+          reason: 'receipt-invalid',
+          prepare: (args: string[]) =>
+            writeNativeObservation(args, {
+              ...nativePrompt(),
+              status: 'skipped',
+              stage: 'uia-initialize',
+              reason: 'private title',
+            }),
+        },
+        {
+          stage: 'receipt-identity',
+          reason: 'receipt-stale',
+          prepare: (args: string[]) =>
+            writeFileSync(
+              nativeObservationPath(args),
+              JSON.stringify({
+                ...nativePrompt(),
+                observationId: 'previous-observation',
+              })
+            ),
+        },
+        {
+          stage: 'receipt-identity',
+          reason: 'receipt-browser-mismatch',
+          prepare: (args: string[]) =>
+            writeNativeObservation(args, {
+              ...nativePrompt(),
+              browserPid: 77,
+            }),
+        },
+      ];
+      for (const { prepare, stage, reason } of cases) {
+        const result = await execute(prepare);
+        expect(result).toMatchObject({
+          status: 'unavailable',
+          stage,
+          reason,
+          action: { status: 'skipped', reason: 'prompt-not-captured' },
+        });
+        expect(readFileSync(receiptPath, 'utf8')).not.toMatch(/private|previous-observation/u);
+      }
+      await expect(
+        execute((args) =>
+          writeNativeObservation(args, {
+            ...nativePrompt(),
+            status: 'skipped',
+            stage: 'uia-initialize',
+            reason: 'native-capture-unavailable',
+          })
+        )
+      ).resolves.toMatchObject({
+        status: 'skipped',
+        stage: 'uia-initialize',
+        reason: 'native-capture-unavailable',
+        action: { status: 'skipped', reason: 'prompt-not-captured' },
+      });
+      await expect(
+        execute((args) => {
+          const prompt = nativePrompt();
+          prompt.promptScope.complete = false;
+          prompt.promptScope.reason = 'provider-error';
+          writeNativeObservation(args, prompt);
+        })
+      ).resolves.toMatchObject({
+        status: 'captured',
+        promptScopeReason: 'provider-error',
+        action: { status: 'skipped', reason: 'prompt-scope-provider-error' },
+      });
+      await expect(
+        execute((args) => {
+          const prompt = nativePrompt();
+          prompt.promptScope.controls[0]!.name = 'Unrecognized localized prompt';
+          writeNativeObservation(args, prompt);
+        })
+      ).resolves.toMatchObject({
+        status: 'captured',
+        action: { status: 'skipped', reason: 'prompt-not-exact' },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'publishes a failure without following either a native or a canonical receipt symlink',
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'xeg-native-observer-link-'));
+      const profile = join(root, 'xeg-userscript-install-owned');
+      const output = join(root, 'output');
+      mkdirSync(profile);
+      mkdirSync(output);
+      const outside = join(root, 'outside.json');
+      const sentinel = 'outside receipt';
+      writeFileSync(outside, sentinel);
+      const receiptPath = join(output, 'userscript-manager-native-permission.json');
+      symlinkSync(outside, receiptPath);
+      try {
+        await expect(
+          userscriptInstall.captureNativeManagerPermission(
+            { send: async () => ({ processInfo: [{ type: 'browser', id: 42 }] }) },
+            root,
+            output,
+            profile,
+            'chrome',
+            async (_file, args) => {
+              symlinkSync(outside, nativeObservationPath(args));
+            }
+          )
+        ).resolves.toMatchObject({
+          status: 'unavailable',
+          stage: 'receipt-read',
+          reason: 'receipt-unreadable',
+        });
+        expect(readFileSync(outside, 'utf8')).toBe(sentinel);
+        expect(JSON.parse(readFileSync(receiptPath, 'utf8'))).toMatchObject({
+          permissionGrantAttempted: false,
+        });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
 
   it('checks the actual manager userScripts API and uses the browser-specific details URL', async () => {
     expect(userscriptInstall.managerDetailsUrl('msedge', 'manager-id')).toBe(
