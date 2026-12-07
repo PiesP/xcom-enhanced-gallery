@@ -21,7 +21,11 @@ import {
   setBulkDownloadOutcome,
   setSingleDownloadOutcome,
 } from './gallery-download-signals';
-import { resolveAdjacentNavigationTarget, resolveDisplayedIndex } from './gallery-navigation';
+import {
+  type NavigationDirection,
+  resolveAdjacentNavigationTarget,
+  resolveDisplayedIndex,
+} from './gallery-navigation';
 import {
   INITIAL_NAV_SOURCE,
   type NavigationSource,
@@ -45,13 +49,12 @@ export interface GalleryState {
 type GalleryErrorOwner = 'bulkDownload' | null;
 const [errorOwnerSig, setErrorOwner] = createSignal<GalleryErrorOwner>(null);
 
-interface GallerySessionState {
+interface GalleryNavigationSnapshot {
+  readonly sessionRevision: number;
   readonly isOpen: boolean;
   readonly mediaItems: readonly MediaInfo[];
   readonly currentIndex: number;
   readonly focusedIndex: number | null;
-  readonly currentVideoElement: HTMLVideoElement | null;
-  readonly error: string | null;
   readonly recoveryScope: 'visible-tile' | 'visible-article' | 'api-supported-subset' | null;
 }
 
@@ -69,7 +72,10 @@ const INITIAL_STATE: GalleryState = {
 
 let _galleryIndexEvents: ReturnType<
   typeof createEventEmitter<{
-    'navigate:complete': GalleryNavigateCompletePayload;
+    'navigate:complete': {
+      readonly sessionRevision: number;
+      readonly payload: GalleryNavigateCompletePayload;
+    };
   }>
 > | null = null;
 
@@ -81,15 +87,15 @@ function getGalleryIndexEvents() {
 }
 
 export const galleryIndexEvents = {
-  get on() {
-    return getGalleryIndexEvents().on.bind(getGalleryIndexEvents());
-  },
-  get emit() {
-    return getGalleryIndexEvents().emit.bind(getGalleryIndexEvents());
-  },
-  dispose() {
-    _galleryIndexEvents?.dispose();
-    _galleryIndexEvents = null;
+  on(
+    event: 'navigate:complete',
+    listener: (payload: GalleryNavigateCompletePayload) => void
+  ): VoidFunction {
+    return getGalleryIndexEvents().on(event, ({ sessionRevision, payload }) => {
+      if (sessionRevision === navigationSnapshot.sessionRevision) {
+        listener(payload);
+      }
+    });
   },
 };
 
@@ -102,44 +108,72 @@ const [recoveryScopeSig, setRecoveryScope] = createSignal<
 const [currentIndexSig, setCurrentIndex] = createSignal<number>(INITIAL_STATE.currentIndex);
 const [focusedIndexSig, _setFocusedIndex] = createSignal<number | null>(null);
 
-/**
- * Set the focused index directly without triggering navigation events.
- * Used for UI-only focus tracking updates based on the displayed item,
- * where scroll-to-item behavior is undesirable.
- */
-export function setFocusedIndexOnly(index: number | null): void {
-  _setFocusedIndex(index);
+// Commands commit one snapshot before publishing to field-specific Solid subscribers.
+const initialNavigationSnapshot: GalleryNavigationSnapshot = {
+  sessionRevision: 0,
+  isOpen: INITIAL_STATE.isOpen,
+  mediaItems: INITIAL_STATE.mediaItems,
+  currentIndex: INITIAL_STATE.currentIndex,
+  focusedIndex: null,
+  recoveryScope: null,
+};
+let navigationSnapshot = initialNavigationSnapshot;
+
+function commitNavigationSnapshot(next: GalleryNavigationSnapshot): void {
+  const previous = navigationSnapshot;
+  navigationSnapshot = next;
+  batch(() => {
+    if (next.sessionRevision !== previous.sessionRevision) {
+      setSessionRevision(next.sessionRevision);
+    }
+    if (next.isOpen !== previous.isOpen) {
+      setIsOpenSig(next.isOpen);
+    }
+    if (next.mediaItems !== previous.mediaItems) {
+      setMediaItems(next.mediaItems);
+    }
+    if (next.currentIndex !== previous.currentIndex) {
+      setCurrentIndex(next.currentIndex);
+    }
+    if (next.focusedIndex !== previous.focusedIndex) {
+      _setFocusedIndex(next.focusedIndex);
+    }
+    if (next.recoveryScope !== previous.recoveryScope) {
+      setRecoveryScope(next.recoveryScope);
+    }
+  });
 }
+
 export const [currentVideoElementSig, setCurrentVideoElement] =
   createSignal<HTMLVideoElement | null>(null);
 
 const [_errorSig, _setErrorSig] = createSignal<string | null>(INITIAL_STATE.error);
 
 /**
- * Gallery state proxy object.
- *
- * ⚠️ IMPORTANT: This object's getters read signals and are ONLY reactive
- * inside Solid.js tracking scopes (createEffect, createMemo, JSX).
- * Reading these properties outside a tracking scope returns stale values.
- *
- * For direct signal access, use the exported signal accessors instead.
+ * Gallery state view. Navigation reads the committed snapshot and retains
+ * field-specific subscriptions for reactive consumers.
  */
 export const gallerySignals = {
   get isOpen() {
-    return isOpenSig();
+    isOpenSig();
+    return navigationSnapshot.isOpen;
   },
   get mediaItems() {
-    return mediaItemsSig();
+    mediaItemsSig();
+    return navigationSnapshot.mediaItems;
   },
   /** Changes on every open, close, or disposal, even when media IDs repeat. */
   get sessionRevision() {
-    return sessionRevisionSig();
+    sessionRevisionSig();
+    return navigationSnapshot.sessionRevision;
   },
   get recoveryScope() {
-    return recoveryScopeSig();
+    recoveryScopeSig();
+    return navigationSnapshot.recoveryScope;
   },
   get currentIndex() {
-    return currentIndexSig();
+    currentIndexSig();
+    return navigationSnapshot.currentIndex;
   },
   get error() {
     return _errorSig();
@@ -148,7 +182,8 @@ export const gallerySignals = {
     return errorOwnerSig();
   },
   get focusedIndex() {
-    return focusedIndexSig();
+    focusedIndexSig();
+    return navigationSnapshot.focusedIndex;
   },
   get currentVideoElement() {
     return currentVideoElementSig();
@@ -162,13 +197,13 @@ export function applyObservedDownloadSources(
   sessionRevision: number
 ): void {
   if (
-    !isOpenSig() ||
-    sessionRevisionSig() !== sessionRevision ||
+    !navigationSnapshot.isOpen ||
+    navigationSnapshot.sessionRevision !== sessionRevision ||
     original.length !== resolved.length
   ) {
     return;
   }
-  const current = mediaItemsSig();
+  const current = navigationSnapshot.mediaItems;
   if (
     current.length !== original.length ||
     current.some((media, index) => media !== original[index])
@@ -189,7 +224,7 @@ export function applyObservedDownloadSources(
     return media;
   });
   if (changed) {
-    setMediaItems(next);
+    commitNavigationSnapshot({ ...navigationSnapshot, mediaItems: next });
   }
 }
 
@@ -206,25 +241,26 @@ export function setError(error: string | null, owner: GalleryErrorOwner = null):
   });
 }
 
-function applyGallerySessionUpdate(state: GallerySessionState): void {
-  setSingleDownloadOutcome(null);
+function applyGallerySessionUpdate(
+  state: Omit<GalleryNavigationSnapshot, 'sessionRevision'>
+): void {
   batch(() => {
-    setSessionRevision((revision) => revision + 1);
+    setSingleDownloadOutcome(null);
     setErrorOwner(null);
-    setRecoveryScope(state.recoveryScope);
-    setMediaItems(state.mediaItems);
-    setCurrentIndex(state.currentIndex);
-    _setFocusedIndex(state.focusedIndex);
-    setCurrentVideoElement(state.currentVideoElement);
-    _setErrorSig(state.error);
-    setIsOpenSig(state.isOpen);
+    setCurrentVideoElement(null);
+    _setErrorSig(null);
+    commitNavigationSnapshot({
+      ...state,
+      sessionRevision: navigationSnapshot.sessionRevision + 1,
+    });
   });
+  drainNavigation();
 }
 
 /**
  * Opens the gallery with the given media items.
  * Resets navigation state and clears any previous error.
- * All state updates are batched so subscribers receive a single snapshot.
+ * A new session commits a fresh navigation snapshot and retires prior commands.
  *
  * @param items - Media items to display in the gallery
  * @param startIndex - Initial focused item index (default: 0, clamped to valid range)
@@ -240,8 +276,6 @@ export function openGallery(
     mediaItems: items,
     currentIndex: validIndex,
     focusedIndex: validIndex,
-    currentVideoElement: null,
-    error: null,
     recoveryScope,
   });
   resetNavigation();
@@ -260,8 +294,6 @@ export function closeGallery(): void {
     currentIndex: 0,
     mediaItems: [],
     focusedIndex: null,
-    currentVideoElement: null,
-    error: null,
     recoveryScope: null,
   });
   resetNavigation();
@@ -270,97 +302,149 @@ export function closeGallery(): void {
   }
 }
 
-/**
- * Resolves the anchor index for prev/next navigation.
- * Prefers focusedIndexSig (what the user is actually looking at after
- * manual scrolling) over currentIndexSig (last explicitly navigated to).
- * Only uses focusedIndex when it is a valid in-bounds value.
- */
-function _resolveNavAnchor(): number {
-  return resolveDisplayedIndex(currentIndexSig(), focusedIndexSig(), mediaItemsSig().length) ?? 0;
-}
-
 /** The media item described by the toolbar and used for current-item actions. */
 export function getDisplayedMediaIndex(): number | null {
-  return resolveDisplayedIndex(currentIndexSig(), focusedIndexSig(), mediaItemsSig().length);
+  return resolveDisplayedIndex(
+    gallerySignals.currentIndex,
+    gallerySignals.focusedIndex,
+    gallerySignals.mediaItems.length
+  );
 }
 
-function commitNavigation(targetIndex: number, source: NavigationSource): void {
-  batch(() => {
-    setCurrentIndex(targetIndex);
-    _setFocusedIndex(targetIndex);
-  });
-  recordNavigation(targetIndex, source);
-  galleryIndexEvents.emit('navigate:complete', { index: targetIndex, trigger: source });
-}
+type GalleryNavigationCommand =
+  | { readonly kind: 'adjacent'; direction: NavigationDirection; trigger: NavigationSource }
+  | { readonly kind: 'target'; index: number; trigger: NavigationSource }
+  | { readonly kind: 'focus'; index: number | null };
 
-/**
- * Navigates to the next item in the gallery.
- * Uses focusedIndex as anchor when available (what the user is looking at),
- * falling back to currentIndex. No-op when at the last item or ≤1 items.
- * Emits `navigate:complete` event on success.
- *
- * @param trigger - How the navigation was triggered (default: `'click'`)
- */
-export function navigateNext(trigger: NavigationSource = 'click'): void {
-  const items = mediaItemsSig();
-  const targetIndex = resolveAdjacentNavigationTarget(_resolveNavAnchor(), 1, items.length);
-  if (targetIndex === null) {
+type ScheduleNavigation = (commit: VoidFunction) => void;
+
+const navigationCommands: {
+  readonly sessionRevision: number;
+  readonly command: GalleryNavigationCommand;
+  ready: boolean;
+}[] = [];
+let drainingNavigation = false;
+
+function applyNavigationCommand(command: GalleryNavigationCommand): void {
+  const snapshot = navigationSnapshot;
+  if (command.kind === 'focus') {
+    commitNavigationSnapshot({ ...snapshot, focusedIndex: command.index });
     return;
   }
 
-  commitNavigation(targetIndex, trigger);
-}
-
-/**
- * Navigates to the previous item in the gallery.
- * Uses focusedIndex as anchor when available (what the user is looking at),
- * falling back to currentIndex. No-op when at the first item or ≤1 items.
- * Emits `navigate:complete` event on success.
- *
- * @param trigger - How the navigation was triggered (default: `'click'`)
- */
-export function navigatePrevious(trigger: NavigationSource = 'click'): void {
-  const items = mediaItemsSig();
-  const targetIndex = resolveAdjacentNavigationTarget(_resolveNavAnchor(), -1, items.length);
-  if (targetIndex === null) {
+  const itemCount = snapshot.mediaItems.length;
+  const displayed = resolveDisplayedIndex(snapshot.currentIndex, snapshot.focusedIndex, itemCount);
+  if (displayed === null) {
     return;
   }
 
-  commitNavigation(targetIndex, trigger);
-}
-
-/**
- * Navigates directly to a specific item index.
- * The target index is clamped to the valid range. No-op only when both the
- * displayed item and last requested destination already match the target.
- * Emits `navigate:complete` event on success.
- *
- * @param targetIndex - Desired item index (clamped to `[0, items.length)`)
- * @param source - How the navigation was triggered
- */
-export function navigateToItem(targetIndex: number, source: NavigationSource): void {
-  const items = mediaItemsSig();
-  if (items.length === 0) {
+  const index =
+    command.kind === 'adjacent'
+      ? resolveAdjacentNavigationTarget(displayed, command.direction, itemCount)
+      : clampIndex(command.index, itemCount);
+  if (index === null || (index === snapshot.currentIndex && index === displayed)) {
     return;
   }
-  const clampedIndex = clampIndex(targetIndex, items.length);
-  const current = currentIndexSig();
-  const displayed = getDisplayedMediaIndex();
 
-  if (__DEV__ && clampedIndex !== targetIndex) {
+  if (__DEV__ && command.kind === 'target' && index !== command.index) {
     logger.debug('gallery.navigate-clamped', {
-      targetIndex,
-      clampedIndex,
-      itemCount: items.length,
+      targetIndex: command.index,
+      clampedIndex: index,
+      itemCount,
     });
   }
 
-  if (clampedIndex === current && clampedIndex === displayed) {
+  commitNavigationSnapshot({ ...snapshot, currentIndex: index, focusedIndex: index });
+  if (navigationSnapshot.sessionRevision !== snapshot.sessionRevision) {
+    return;
+  }
+  recordNavigation(index, command.trigger);
+  getGalleryIndexEvents().emit('navigate:complete', {
+    sessionRevision: snapshot.sessionRevision,
+    payload: { index, trigger: command.trigger },
+  });
+}
+
+function drainNavigation(): void {
+  if (drainingNavigation) {
     return;
   }
 
-  commitNavigation(clampedIndex, source);
+  // Reentrant commands wait for the current observers. A deferred command
+  // reserves its position before the browser starts a View Transition.
+  drainingNavigation = true;
+  let consumed = 0;
+  try {
+    for (const queued of navigationCommands) {
+      const current = queued.sessionRevision === navigationSnapshot.sessionRevision;
+      if (current && !queued.ready) {
+        break;
+      }
+      consumed++;
+      if (current) {
+        applyNavigationCommand(queued.command);
+      }
+    }
+  } finally {
+    if (consumed === navigationCommands.length) {
+      navigationCommands.length = 0;
+    } else {
+      navigationCommands.splice(0, consumed);
+    }
+    drainingNavigation = false;
+  }
+}
+
+function dispatchNavigation(
+  command: GalleryNavigationCommand,
+  schedule?: ScheduleNavigation
+): void {
+  const queued = {
+    sessionRevision: navigationSnapshot.sessionRevision,
+    command,
+    ready: !schedule,
+  };
+  navigationCommands.push(queued);
+
+  if (schedule) {
+    schedule(() => {
+      if (queued.sessionRevision === navigationSnapshot.sessionRevision) {
+        queued.ready = true;
+        drainNavigation();
+      }
+    });
+  } else {
+    drainNavigation();
+  }
+}
+
+/** Update measured scroll focus without requesting a scroll or a completion event. */
+export function setFocusedIndexOnly(index: number | null): void {
+  dispatchNavigation({ kind: 'focus', index });
+}
+
+/** Navigate relative to the displayed item. A boundary request leaves the snapshot unchanged. */
+export function navigateNext(
+  trigger: NavigationSource = 'click',
+  schedule?: ScheduleNavigation
+): void {
+  dispatchNavigation({ kind: 'adjacent', direction: 1, trigger }, schedule);
+}
+
+export function navigatePrevious(
+  trigger: NavigationSource = 'click',
+  schedule?: ScheduleNavigation
+): void {
+  dispatchNavigation({ kind: 'adjacent', direction: -1, trigger }, schedule);
+}
+
+/** Select a clamped index, including an explicit return from measured scroll focus. */
+export function navigateToItem(
+  index: number,
+  trigger: NavigationSource,
+  schedule?: ScheduleNavigation
+): void {
+  dispatchNavigation({ kind: 'target', index, trigger }, schedule);
 }
 
 /**
@@ -368,22 +452,13 @@ export function navigateToItem(targetIndex: number, source: NavigationSource): v
  * Called during cleanup to prevent stale state across sessions.
  */
 export function disposeGallerySignals(): void {
-  galleryIndexEvents.dispose();
-  batch(() => {
-    setSessionRevision((revision) => revision + 1);
-    setErrorOwner(null);
-    setRecoveryScope(null);
-    setIsOpenSig(INITIAL_STATE.isOpen);
-    setMediaItems(INITIAL_STATE.mediaItems);
-    setCurrentIndex(INITIAL_STATE.currentIndex);
-    _setFocusedIndex(null);
-    setCurrentVideoElement(null);
-    setNavIndex(null);
-    setNavSource(INITIAL_NAV_SOURCE);
-    setNavTimestamp(0);
-  });
+  _galleryIndexEvents?.dispose();
+  _galleryIndexEvents = null;
+  applyGallerySessionUpdate(initialNavigationSnapshot);
+  setNavIndex(null);
+  setNavSource(INITIAL_NAV_SOURCE);
+  setNavTimestamp(0);
 
   _setDownloadStatus('idle');
   setBulkDownloadOutcome(null);
-  setSingleDownloadOutcome(null);
 }

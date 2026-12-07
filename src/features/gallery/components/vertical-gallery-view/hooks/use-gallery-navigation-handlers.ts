@@ -23,12 +23,16 @@ import type { JSX } from 'solid-js';
  */
 function withViewTransition(update: () => void): void {
   if (typeof document !== 'undefined' && typeof document.startViewTransition === 'function') {
-    void document.startViewTransition(() => {
-      update();
-    });
-  } else {
-    update();
+    try {
+      const transition = document.startViewTransition(update);
+      // A newer transition can skip this animation while its update still runs.
+      void transition.ready.catch(() => {});
+      return;
+    } catch {
+      // Preserve the command if the browser declines to start the animation.
+    }
   }
+  update();
 }
 
 /**
@@ -69,11 +73,11 @@ export function useGalleryNavigationHandlers(
   const { mediaItems, onClose } = options;
 
   const handlePrevious = () => {
-    withViewTransition(() => navigatePrevious('button'));
+    navigatePrevious('button', withViewTransition);
   };
 
   const handleNext = () => {
-    withViewTransition(() => navigateNext('button'));
+    navigateNext('button', withViewTransition);
   };
 
   const handleBackgroundClick: JSX.EventHandlerUnion<HTMLDivElement, MouseEvent> = withTrustedEvent(
@@ -99,7 +103,7 @@ export function useGalleryNavigationHandlers(
     const items = mediaItems();
 
     if (index >= 0 && index < items.length) {
-      withViewTransition(() => navigateToItem(index, 'scroll'));
+      navigateToItem(index, 'scroll', withViewTransition);
     }
   };
 
