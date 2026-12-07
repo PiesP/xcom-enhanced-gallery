@@ -341,6 +341,7 @@ type LiveObservation = {
   pageErrors: Diagnostic[];
   pageErrorOverflow: number;
   hostDiagnostics: Diagnostic[];
+  publicRequests?: { active: boolean; dropped: number; samples: PublicRequestSample[] };
   hostDiagnosticOverflow: number;
   screenshots: { before?: string; open?: string; after?: string; error?: string };
   missingAssertions: string[];
@@ -3013,6 +3014,47 @@ export async function finishObservedLivePage(
   }
 }
 
+/** Bounded CDP metadata for the two host diagnostics in the public image workflow. */
+export function publicRequestCategory(raw: string) {
+  const url = URL.parse(raw);
+  if (
+    url?.origin === 'https://x.com' &&
+    url.pathname.startsWith('/i/api/graphql/') &&
+    url.pathname.endsWith('/TweetResultByRestId')
+  ) {
+    return 'tweet-result';
+  }
+  if (url?.origin === 'https://api.x.com' && url.pathname === '/2/guide.json') {
+    return 'guide';
+  }
+  return null;
+}
+
+export function publicInitiatorSource(raw: string, extensionId: string) {
+  const url = URL.parse(raw);
+  if (url?.protocol === 'chrome-extension:') {
+    return url.hostname === extensionId ? 'installed-extension' : 'other-extension';
+  }
+  if (url?.protocol !== 'https:') {
+    return 'unknown';
+  }
+  if (['x.com', 'api.x.com', 'abs.twimg.com'].includes(url.hostname)) {
+    return url.hostname;
+  }
+  return 'other-https';
+}
+
+type PublicRequestSample = {
+  category: NonNullable<ReturnType<typeof publicRequestCategory>>;
+  document: 'requested-status' | 'other';
+  phase: string;
+  atMs: number;
+  type: string;
+  initiator: string;
+  sources: string[];
+  status?: number;
+};
+
 async function observeOne(
   context: BrowserContext,
   extensionId: string,
@@ -3061,6 +3103,9 @@ async function observeOne(
     evidenceStatus: 'unverified',
     status: 'pending',
   };
+  let publicSession: CDPSession | undefined;
+  let requestPhase = 'navigation';
+  const startedAt = performance.now();
   let borrowedMode: BorrowedVideoClickMode | null = null;
   const identities: DiagnosticIdentities | null = expectedCsp
     ? {
@@ -3135,10 +3180,59 @@ async function observeOne(
       );
       await documentSession.send('Page.enable');
     }
+    if (!borrowedExtensionPage) {
+      const capture = { active: false, dropped: 0, samples: [] as PublicRequestSample[] };
+      observation.publicRequests = capture;
+      const requests = new Map<string, PublicRequestSample>();
+      try {
+        publicSession = await context.newCDPSession(page);
+        publicSession.on('Network.requestWillBeSent', (event) => {
+          requests.delete(event.requestId);
+          const category = publicRequestCategory(event.request.url);
+          if (!category) {
+            return;
+          }
+          if (capture.samples.length >= 24) {
+            capture.dropped++;
+            return;
+          }
+          const frames = event.initiator.stack?.callFrames.slice(0, 8) ?? [];
+          const sources = [event.initiator.url, ...frames.map((frame) => frame.url)]
+            .filter((value): value is string => Boolean(value))
+            .map((value) => publicInitiatorSource(value, extensionId));
+          const sample: PublicRequestSample = {
+            category,
+            document:
+              sanitizedUrl(event.documentURL) === sanitizedUrl(targetUrl)
+                ? 'requested-status'
+                : 'other',
+            phase: requestPhase,
+            atMs: Math.round(performance.now() - startedAt),
+            type: event.type ?? 'unknown',
+            initiator: event.initiator.type,
+            sources: [...new Set(sources)],
+          };
+          requests.set(event.requestId, sample);
+          capture.samples.push(sample);
+        });
+        publicSession.on('Network.responseReceived', (event) => {
+          const sample = requests.get(event.requestId);
+          if (sample) {
+            sample.status = event.response.status;
+          }
+        });
+        await publicSession.send('Network.enable', { maxPostDataSize: 0 });
+        capture.active = true;
+      } catch {
+        await publicSession?.detach().catch(() => {});
+        publicSession = undefined;
+      }
+    }
     const response = await page.goto(targetUrl, {
       waitUntil: 'domcontentloaded',
       timeout: NAVIGATION_TIMEOUT_MS,
     });
+    requestPhase = 'before-activation';
     observation.responseStatus = response?.status() ?? null;
     observation.finalUrl = sanitizedUrl(page.url());
     await verifyBorrowedMode?.();
@@ -3473,6 +3567,7 @@ async function observeOne(
         }
       );
     }
+    requestPhase = 'activation';
     await actionHandle.click({ timeout: ACTION_TIMEOUT_MS });
     if (imageActivationHandle) {
       const activation = await imageActivationHandle.evaluate((capture) => ({
@@ -3619,6 +3714,7 @@ async function observeOne(
           : { status: 'no-direct-owner-variant', ownerId: null, mediaId: null };
     }
 
+    requestPhase = 'close-and-restore';
     await recordHostGeometry('before-Escape');
     await page.keyboard.press('Escape');
     const detached = await gallery.waitFor({ state: 'detached', timeout: ACTION_TIMEOUT_MS }).then(
@@ -3895,6 +3991,7 @@ async function observeOne(
         try {
           await receiptHandle?.close();
         } finally {
+          await publicSession?.detach().catch(() => {});
           await documentSession?.detach().catch(() => {});
           if (identities) {
             identities.selectedVideo = null;
