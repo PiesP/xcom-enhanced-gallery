@@ -6,7 +6,7 @@ The accepted warning is `UNSAFE_VAR_ASSIGNMENT` for `content.js`'s `innerHTML` a
 
 The build artifact retains `release-bundle/validation/addons-linter.json` and `release-bundle/validation/firefox-final-zip.json`; the workflow also uploads these as a short-lived validation artifact when available. The latter records the command, linter version, ZIP hash, source SHA, extension version, static call count, and warning disposition. On a failed linter run, the raw JSON is retained when the linter emits it, and publication stops.
 
-When Solid, the compiler, bundler, linter, or extension source changes, inspect the final ZIP and both reports. Errors and notices are rejected; only the exact reviewed warning is accepted. Review every new linter finding, the factory binding, its direct calls, and all HTML-writing paths. Update the narrow structural check and this disposition only after establishing the new data flow and adding negative coverage. Do not suppress the linter rule or accept a warning solely because its location resembles v2.3.10.
+When Solid, the compiler, bundler, linter, or extension source changes, inspect the final ZIP and both reports. The legacy route rejects errors and notices and accepts the single reviewed warning. The native route requires a clean linter result. Review every new linter finding, the factory binding, its direct calls, and all HTML-writing paths. Update the narrow structural check and this disposition only after establishing the new data flow and adding negative coverage. Do not suppress the linter rule or accept a warning solely because its location resembles v2.3.10.
 
 This local validation is separate from Mozilla Add-ons review, signing, and any live-site or installed-browser acceptance. Mozilla's [addons-linter](https://github.com/mozilla/addons-linter) documents the ZIP CLI and JSON report; its [extension security guidance](https://extensionworkshop.com/documentation/develop/build-a-secure-extension/) explains the broader trust boundary.
 
@@ -22,8 +22,12 @@ The final Firefox ZIP has a second admission path for these distributions. It
 verifies both emitted helper bodies, their binding and every direct literal
 descriptor in the final IIFE. The sorted corpus digest covers duplicate calls
 and import flags. A new corpus requires a browser parser comparison on the
-actual stock and candidate inputs before updating its digest. HTML writer
-references fail this path. The pinned linter must report zero errors, warnings
-and notices. The protected handoff binds the ZIP, source, report and linter
-output. The reviewed legacy one-warning path remains available for its own
+actual stock and candidate inputs before updating its digest. Product tests
+check component placement. The native AST scan rejects the enumerated HTML API
+names when used as direct members or literal property keys on member expressions.
+Computed names, attribute writes and reflection require separate source review.
+The manifest and executable-member checks bind the inspected background and
+content scripts. The pinned linter must report zero errors, warnings and notices.
+The protected handoff checks the build report against the ZIP, source and raw
+linter output. The reviewed legacy one-warning path remains available for its own
 factory shape.
