@@ -719,10 +719,17 @@ test('loads the Chrome extension and pans only the active original image with a 
     await drag([240, 325], [242, 326]);
     await expect(firstAction).toHaveAttribute('data-click-detail', '1');
     await expect(firstAction).toBeFocused();
+    // Each activation starts a view transition that can temporarily intercept the next input.
+    await page.evaluate(() => document.activeViewTransition?.finished);
     await page.keyboard.press('Enter');
     await expect(firstAction).toHaveAttribute('data-click-detail', '0');
 
+    await page.evaluate(() => document.activeViewTransition?.finished);
     await page.setViewportSize({ width: 980, height: 700 });
+    await expect(items).toHaveCSS('--xeg-viewport-w', '980px');
+    await expect
+      .poll(() => firstImage.evaluate((image) => document.elementFromPoint(790, 520) === image))
+      .toBe(true);
     await page.mouse.move(790, 520);
     await page.mouse.down();
     await page.mouse.move(570, 380, { steps: 4 });
