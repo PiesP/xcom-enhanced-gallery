@@ -16,6 +16,7 @@ import type { MaybeAccessor } from '@shared/utils/solid/accessor-utils';
 import { toAccessor } from '@shared/utils/solid/accessor-utils';
 import type { Accessor } from 'solid-js';
 import { createEffect, createSignal, onCleanup } from 'solid-js';
+import { installGalleryImagePan } from './gallery-image-pan';
 
 /** Configuration for scroll tracking. */
 interface UseGalleryScrollOptions {
@@ -81,6 +82,8 @@ export function useGalleryScroll({
   let inputAwaitingMovement = false;
   let userScrollObserved = false;
   let programmaticScrollActive = false;
+  let imagePanning = false;
+  let cancelImagePan: (() => void) | undefined;
 
   const markScrolling = (): void => {
     setIsScrolling(true);
@@ -132,7 +135,7 @@ export function useGalleryScroll({
     }
     inputAwaitingMovement = true;
     inputIdleTimer.set(() => {
-      if (isCurrentOwner() && inputAwaitingMovement) {
+      if (isCurrentOwner() && inputAwaitingMovement && !imagePanning) {
         settleScroll();
       }
     }, INPUT_IDLE_TIMEOUT);
@@ -180,6 +183,7 @@ export function useGalleryScroll({
   };
 
   const beginProgrammaticScroll = (): void => {
+    cancelImagePan?.();
     inputIdleTimer.clear();
     inputAwaitingMovement = false;
     userScrollObserved = false;
@@ -212,6 +216,10 @@ export function useGalleryScroll({
       programmaticScrollActive = false;
       return;
     }
+    if (imagePanning) {
+      userScrollObserved = false;
+      return;
+    }
     if (isCurrentOwner() && userScrollObserved) {
       settleScroll();
     }
@@ -238,6 +246,21 @@ export function useGalleryScroll({
     registerListener('scroll', handleScroll as EventListener);
     registerListener('scrollend', handleScrollEnd as EventListener);
 
+    const imagePan = installGalleryImagePan(
+      eventTarget,
+      () => {
+        imagePanning = true;
+        claimScrollInput();
+      },
+      () => {
+        imagePanning = false;
+        if (isCurrentOwner() && !userScrollObserved) {
+          claimScrollInput();
+        }
+      }
+    );
+    cancelImagePan = imagePan.cancel;
+
     if (__DEV__) {
       logger.debug('useGalleryScroll: Listeners registered', { context: listenerContext });
     }
@@ -245,6 +268,8 @@ export function useGalleryScroll({
     return () => {
       eventManager.removeByContext(listenerContext);
       ownerSession = null;
+      imagePan.dispose();
+      cancelImagePan = undefined;
       beginProgrammaticScroll();
       setLastScrollTime(0);
     };
