@@ -15,7 +15,7 @@ import { createPrefixedId } from '@shared/utils/id';
 import type { MaybeAccessor } from '@shared/utils/solid/accessor-utils';
 import { toAccessor } from '@shared/utils/solid/accessor-utils';
 import type { Accessor } from 'solid-js';
-import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import { createEffect, createSignal, onCleanup } from 'solid-js';
 
 /** Configuration for scroll tracking. */
 interface UseGalleryScrollOptions {
@@ -71,11 +71,12 @@ export function useGalleryScroll({
   const enabledAccessor = toAccessor(enabled);
   const programmaticTimestampAccessor = toAccessor(programmaticScrollTimestamp ?? 0);
 
-  // Access gallery open state via gallerySignals
-  const isGalleryOpen = createMemo(() => gallerySignals.isOpen);
+  const [scrolling, setIsScrolling] = createSignal(false);
+  const [userAt, setLastScrollTime] = createSignal(0);
+  let ownerSession: number | null = null;
+  const isCurrentOwner = () =>
+    gallerySignals.isOpen && ownerSession === gallerySignals.sessionRevision;
 
-  const [isScrolling, setIsScrolling] = createSignal(false);
-  const [lastScrollTime, setLastScrollTime] = createSignal(0);
   const inputIdleTimer = createTimeout();
   let inputAwaitingMovement = false;
   let userScrollObserved = false;
@@ -131,14 +132,14 @@ export function useGalleryScroll({
     }
     inputAwaitingMovement = true;
     inputIdleTimer.set(() => {
-      if (inputAwaitingMovement) {
+      if (isCurrentOwner() && inputAwaitingMovement) {
         settleScroll();
       }
     }, INPUT_IDLE_TIMEOUT);
   };
 
   const handleWheel = (event: WheelEvent): void => {
-    if (!isGalleryOpen()) {
+    if (!isCurrentOwner()) {
       return;
     }
 
@@ -156,7 +157,7 @@ export function useGalleryScroll({
 
   const handlePointerDown = (event: PointerEvent, scrollElement: HTMLElement): void => {
     if (
-      !isGalleryOpen() ||
+      !isCurrentOwner() ||
       event.target !== scrollElement ||
       !event.isPrimary ||
       event.pointerType !== 'mouse' ||
@@ -187,7 +188,7 @@ export function useGalleryScroll({
   };
 
   const handleScroll = (): void => {
-    if (!isGalleryOpen()) {
+    if (!isCurrentOwner()) {
       return;
     }
     if (
@@ -211,29 +212,19 @@ export function useGalleryScroll({
       programmaticScrollActive = false;
       return;
     }
-    if (isGalleryOpen() && userScrollObserved) {
+    if (isCurrentOwner() && userScrollObserved) {
       settleScroll();
     }
   };
 
-  createEffect(() => {
-    const isEnabled = enabledAccessor();
-    const containerElement = containerAccessor();
-    const scrollElement = scrollTargetAccessor();
-    const eventTarget = scrollElement ?? containerElement;
-
-    if (!isEnabled || !eventTarget) {
-      setIsScrolling(false);
-      inputIdleTimer.clear();
-      inputAwaitingMovement = false;
-      userScrollObserved = false;
-      programmaticScrollActive = false;
+  const installScrollOwner = (eventTarget: HTMLElement | null, session: number) => {
+    if (!eventTarget) {
       return;
     }
 
+    ownerSession = session;
     const eventManager = getEventManager();
     const listenerContext = createPrefixedId(LISTENER_CONTEXT_PREFIX, ':');
-
     const registerListener = (type: string, handler: EventListener): void => {
       eventManager.addEventListener(eventTarget, type, handler, {
         passive: true,
@@ -251,24 +242,32 @@ export function useGalleryScroll({
       logger.debug('useGalleryScroll: Listeners registered', { context: listenerContext });
     }
 
-    onCleanup(() => {
+    return () => {
       eventManager.removeByContext(listenerContext);
-      inputIdleTimer.clear();
-      inputAwaitingMovement = false;
-      userScrollObserved = false;
-      programmaticScrollActive = false;
-      setIsScrolling(false);
-    });
+      ownerSession = null;
+      beginProgrammaticScroll();
+      setLastScrollTime(0);
+    };
+  };
 
-    // inputIdleTimer auto-cleans up via createTimeout's onCleanup.
+  createEffect(() => {
+    const session = gallerySignals.sessionRevision;
+    const eventTarget =
+      enabledAccessor() && gallerySignals.isOpen
+        ? (scrollTargetAccessor() ?? containerAccessor())
+        : null;
+    const uninstall = installScrollOwner(eventTarget, session);
+    if (uninstall) {
+      onCleanup(uninstall);
+    }
   });
 
   return {
-    isScrolling,
-    lastScrollTime,
+    isScrolling: () => isCurrentOwner() && scrolling(),
+    lastScrollTime: () => (isCurrentOwner() ? userAt() : 0),
     beginProgrammaticScroll,
     claimRedirectedWheel: () => {
-      if (isGalleryOpen()) {
+      if (isCurrentOwner()) {
         claimScrollInput();
       }
     },
