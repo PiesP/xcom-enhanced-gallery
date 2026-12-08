@@ -20,7 +20,8 @@ function readError(value: ChromeDownloadDelta['error'] | string | undefined): st
  */
 export function waitForDownloadComplete(
   downloads: DownloadCompletionSource,
-  downloadId: number
+  downloadId: number,
+  expectedUrl?: string
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let settled = false;
@@ -59,36 +60,44 @@ export function waitForDownloadComplete(
       }
     };
 
+    const inspectCurrent = (): void => {
+      void downloads.search({ id: downloadId }).then(
+        ([item]) => {
+          if (
+            !settled &&
+            item?.id === downloadId &&
+            (expectedUrl === undefined || item.url === expectedUrl)
+          ) {
+            inspectState(item.state, item.error);
+          }
+        },
+        (error: unknown) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          const message = error instanceof Error ? error.message : String(error);
+          reject(new Error(`Failed to inspect download ${downloadId}: ${message}`));
+        }
+      );
+    };
+
     const listener = (delta: ChromeDownloadDelta): void => {
       if (delta.id !== downloadId) {
         return;
       }
-      inspectState(readState(delta.state), readError(delta.error));
+      const state = readState(delta.state);
+      if (expectedUrl !== undefined && (state === 'complete' || state === 'interrupted')) {
+        // A terminal delta identifies only a numeric ID. Read the current native item.
+        inspectCurrent();
+      } else if (expectedUrl === undefined) {
+        inspectState(state, readError(delta.error));
+      }
     };
 
     downloads.onChanged.addListener(listener);
-
-    // The event listener closes the normal race window. The state lookup
-    // covers downloads that completed between downloads.download() resolving
-    // and the listener registration above.
-    void downloads.search({ id: downloadId }).then(
-      (items) => {
-        const item = items[0];
-        if (!item || settled) {
-          return;
-        }
-        inspectState(item.state, item.error);
-      },
-      (error: unknown) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        const message = error instanceof Error ? error.message : String(error);
-        reject(new Error(`Failed to inspect download ${downloadId}: ${message}`));
-      }
-    );
+    inspectCurrent(); // The native item may already have settled before listener registration.
 
     timerId = setTimeout(() => {
       if (settled) {

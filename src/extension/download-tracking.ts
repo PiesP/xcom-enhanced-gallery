@@ -16,6 +16,7 @@ export type DirectTerminalState = 'never-started' | 'complete' | 'interrupted';
 export interface FirefoxZipTrackingOwner {
   readonly tabId: number;
   readonly frameId: number;
+  readonly documentId?: string;
   readonly origin: string;
   readonly objectUrl: string;
   readonly createdAt: number;
@@ -77,6 +78,9 @@ function parseFirefoxZipOwner(value: unknown): FirefoxZipTrackingOwner | undefin
   return {
     tabId,
     frameId,
+    ...(typeof value.documentId === 'string' && value.documentId
+      ? { documentId: value.documentId }
+      : {}),
     origin,
     objectUrl,
     createdAt,

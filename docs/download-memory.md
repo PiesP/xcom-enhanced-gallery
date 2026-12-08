@@ -20,7 +20,7 @@ A response chunk rejected on arrival is not accepted into retained storage.
 | ZIP entry | Admit filename/header/directory scratch, body storage and future final-Blob copy capacity before fetching or copying. Unknown responses use serialized worker admission. Committed entry data stays charged after the worker finishes. |
 | ZIP finalization | Directory/EOCD and Blob-copy capacity were reserved before reading entries. `createBlob()` transfers ownership and clears writer/part arrays. `dispose()` drops an untransferred result. Source part/scratch leases are released after the snapshot and array clear. Only the final Blob size remains charged through its URL lifetime. |
 | Content-owned MV3 Blob URL | The adapter owns the URL and release callback independently of the caller Promise. Release after native `complete`/`interrupted` or a proven never-started outcome, plus the cleanup delay. Exact-URL status queries recover the relationship after a worker restart. Empty, failed or mismatched searches remain unknown. |
-| Firefox MV3 ZIP | The background document owns the URL. The adapter holds the page reservation until native termination or a known never-started outcome, then releases it without a URL cleanup delay. If the request reply is lost, the original tab and frame can recover verified completion through the exact native ID and URL. |
+| Firefox MV3 ZIP | The background document owns the URL. The adapter holds the page reservation until native termination or a known never-started outcome, then releases it without a URL cleanup delay. If the request reply is lost, the originating document, tab, frame and origin must match to recover verified completion through the exact native ID and URL. Older reservations without a document identity remain available for passive native reconciliation; a page receives an unknown status. |
 | MV3 direct single | A validated media URL is handed once to the browser downloads API. The page does not fetch or reserve a whole binary response. The worker waits for `complete` or `interrupted`; an allocated ID alone is not success. A bounded request record keeps the originating tab, URL digest, native ID, cancellation intent and a short terminal result, without storing the media URL or request headers. |
 | Userscript anchor | An anchor click has no native completion observer. Its Blob URL and owner remain until genuine page teardown; synthetic lifecycle events and entering the back/forward cache do not release them. This preserves the existing filename behavior. |
 
@@ -29,6 +29,15 @@ admission budget. Persisted byte reservations survive a background restart.
 An unresolved native lookup retains its charge. A terminal native result
 releases it. This budget counts admitted archive bytes. It does not measure
 process memory or cover temporary copies made while delivering Blob messages.
+
+Firefox 161.0 and 161.0.1 allocate increasing download IDs in the browser
+parent. Removing an item drops its mapping. A new parent rebuilds the map,
+so recovery checks the original background Blob URL against the current
+native item before accepting a terminal notification or attempting cancellation.
+An ambiguous URL lookup holds the reservation. The lookup and `downloads.cancel(id)`
+are separate calls. Within the live parent, the ID identifies the same download
+or becomes invalid when erased. A parent restart ends the calling context.
+[Mozilla tracks cross-session ID persistence](https://bugzilla.mozilla.org/show_bug.cgi?id=1247794).
 
 `OwnedBlob` input promises and providers must reserve storage before starting
 their producer. A cached input keeps its own lease. For a standard Blob from

@@ -102,6 +102,7 @@ describe('DownloadTrackingStore', () => {
     const replacement = {
       ...original,
       tabId: 8,
+      documentId: 'new-document',
       objectUrl: 'blob:moz-extension://test/replacement',
       createdAt: now,
     };

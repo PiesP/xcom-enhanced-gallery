@@ -9,6 +9,18 @@ type MessageListener = (
 
 type StartupListener = () => void | Promise<void>;
 
+const documentId = '82a42e38-1eaf-41f5-bd13-4a5617518565';
+
+function firefoxSender(tabId: number) {
+  return {
+    id: 'extension-id',
+    tab: { id: tabId },
+    frameId: 0,
+    documentId,
+    url: 'https://x.com/test',
+  };
+}
+
 type DownloadChangedListener = (delta: {
   id: number;
   state?: string | { current: string };
@@ -109,7 +121,13 @@ import '@extension/background';
 
 function sendMessage(
   message: unknown,
-  sender: { id: string; tab?: { id: number }; url?: string; frameId?: number } = {
+  sender: {
+    id: string;
+    tab?: { id: number };
+    url?: string;
+    frameId?: number;
+    documentId?: string;
+  } = {
     id: 'extension-id',
   }
 ): Promise<unknown> {
@@ -157,7 +175,7 @@ it.each(['persisted', 'write failed'] as const)(
       .spyOn(URL, 'createObjectURL')
       .mockReturnValueOnce('blob:moz-extension://test/zip');
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-    const sender = { id: 'extension-id', tab: { id: 50 }, frameId: 0, url: 'https://x.com/test' };
+    const sender = firefoxSender(50);
     const requestId = `firefox-zip-1-${receiptWrite.replace(' ', '-')}`;
     try {
       const download = sendMessage(
@@ -224,7 +242,7 @@ it('keeps a Firefox ZIP URL after an unconfirmed native abort until the terminal
   state.searchDownload.mockResolvedValue([{ id: 926, url, state: 'in_progress' }]);
   const create = vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce(url);
   const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-  const sender = { id: 'extension-id', tab: { id: 51 }, frameId: 0, url: 'https://x.com/test' };
+  const sender = firefoxSender(51);
   const requestId = 'firefox-zip-2';
   try {
     const download = sendMessage(
@@ -245,6 +263,11 @@ it('keeps a Firefox ZIP URL after an unconfirmed native abort until the terminal
     });
     expect(revoke).not.toHaveBeenCalled();
     state.downloadChangedListener?.({ id: 926, state: { current: 'interrupted' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(revoke).not.toHaveBeenCalled();
+    state.searchDownload.mockResolvedValue([{ id: 926, url, state: 'interrupted' }]);
+    state.downloadChangedListener?.({ id: 926, state: { current: 'interrupted' } });
+    await vi.advanceTimersByTimeAsync(0);
     expect(revoke).toHaveBeenCalledExactlyOnceWith(url);
     state.downloadChangedListener?.({ id: 926, state: { current: 'interrupted' } });
     expect(revoke).toHaveBeenCalledTimes(1);
@@ -262,7 +285,7 @@ it('reconciles a restarted Firefox ZIP only for the original tab and frame', asy
   const previous = state.storageValues[key];
   const requestId = 'restarted-firefox-zip';
   const url = 'blob:moz-extension://test/restart';
-  const sender = { id: 'extension-id', tab: { id: 52 }, frameId: 0, url: 'https://x.com/test' };
+  const sender = firefoxSender(52);
   let nativeState = 'in_progress';
   state.searchDownload.mockImplementation(async () => [{ id: 927, url, state: nativeState }]);
   state.cancelDownload.mockImplementation(async () => {
@@ -274,6 +297,7 @@ it('reconciles a restarted Firefox ZIP only for the original tab and frame', asy
       downloadId: 927,
       firefoxZip: {
         tabId: 52,
+        documentId,
         frameId: 0,
         origin: 'https://x.com',
         objectUrl: url,
@@ -291,6 +315,11 @@ it('reconciles a restarted Firefox ZIP only for the original tab and frame', asy
     await expect(sendMessage(scoped(), sender)).resolves.toMatchObject({
       success: true,
       data: { status: 'active' },
+    });
+    await expect(
+      sendMessage(scoped(true), { ...sender, documentId: 'replacement-document' })
+    ).resolves.toMatchObject({
+      success: false,
     });
     await expect(sendMessage(scoped(true), { ...sender, frameId: 1 })).resolves.toMatchObject({
       success: false,
@@ -324,7 +353,7 @@ it.each(['empty lookup', 'failed expiry lookup'] as const)(
     const previous = state.storageValues[key];
     const requestId = 'cancel-unbound-firefox-zip';
     const url = 'blob:moz-extension://test/old-unbound';
-    const owner = { id: 'extension-id', tab: { id: 52 }, frameId: 0, url: 'https://x.com/test' };
+    const owner = firefoxSender(52);
     const nativeId = 927;
     const replacementUrl = 'blob:moz-extension://test/replacement';
     let visible = false;
@@ -343,6 +372,7 @@ it.each(['empty lookup', 'failed expiry lookup'] as const)(
         cancellationRequested: false,
         firefoxZip: {
           tabId: 52,
+          documentId,
           frameId: 0,
           origin: 'https://x.com',
           objectUrl: url,
@@ -408,7 +438,7 @@ it.each(['empty lookup', 'failed expiry lookup'] as const)(
   }
 );
 
-it.each(['assigned', 'unassigned', 'different ID'] as const)(
+it.each(['assigned', 'unassigned', 'different ID', 'ambiguous URL'] as const)(
   'recovers only an exact native completion from a restarted Firefox ZIP with %s',
   async (binding) => {
     vi.stubGlobal('__FIREFOX_EXTENSION__', true);
@@ -416,18 +446,26 @@ it.each(['assigned', 'unassigned', 'different ID'] as const)(
     const previous = state.storageValues[key];
     const requestId = 'restart-completed-firefox-zip';
     const url = 'blob:moz-extension://test/completed';
-    const sender = { id: 'extension-id', tab: { id: 52 }, frameId: 0, url: 'https://x.com/test' };
-    state.searchDownload.mockImplementation(async (query: { id?: number }) =>
-      binding === 'different ID' && query.id !== undefined
-        ? []
-        : [{ id: 928, url, state: 'complete' }]
-    );
+    const sender = firefoxSender(52);
+    const candidate = { id: 928, url, state: 'complete' };
+    state.searchDownload.mockImplementation(async (query: { id?: number }) => {
+      if (binding === 'different ID' && query.id !== undefined) {
+        return [];
+      }
+      if (binding === 'ambiguous URL') {
+        return [candidate, { ...candidate, id: 929 }];
+      }
+      return [candidate];
+    });
     state.storageValues[key] = {
       [requestId]: {
-        ...(binding === 'unassigned' ? {} : { downloadId: binding === 'assigned' ? 928 : 929 }),
+        ...(binding === 'assigned' || binding === 'different ID'
+          ? { downloadId: binding === 'assigned' ? 928 : 929 }
+          : {}),
         cancellationRequested: false,
         firefoxZip: {
           tabId: 52,
+          documentId,
           frameId: 0,
           origin: 'https://x.com',
           objectUrl: url,
@@ -442,7 +480,7 @@ it.each(['assigned', 'unassigned', 'different ID'] as const)(
       await expect(sendMessage(message, { ...sender, frameId: 1 })).resolves.toMatchObject({
         success: false,
       });
-      if (binding === 'different ID') {
+      if (binding === 'different ID' || binding === 'ambiguous URL') {
         await expect(sendMessage(message, sender)).resolves.toEqual({
           success: true,
           data: { requestId, status: 'unknown' },
@@ -484,7 +522,7 @@ it.each([
   const sessionId = '00000000-0000-0000-0000-000000000001';
   state.sessionValues[sessionKey] = sessionId;
   const archiveBytes = 68_626_925;
-  const sender = { id: 'extension-id', tab: { id: 61 }, frameId: 0, url: 'https://x.com/test' };
+  const sender = firefoxSender(61);
   const url = 'blob:moz-extension://test/capacity';
   const recovered = { id: 930, url, state: 'in_progress' };
   state.searchDownload.mockImplementation(async (query: { id?: number; url?: string }) =>
@@ -562,6 +600,54 @@ it.each([
   }
 });
 
+it('preserves a legacy reservation without assigning it to the current document', async () => {
+  vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+  const key = 'xeg.download-tracking.v1';
+  const previous = state.storageValues[key];
+  const requestId = 'legacy-document';
+  const owner = {
+    tabId: 3,
+    frameId: 0,
+    origin: 'https://x.com',
+    objectUrl: 'blob:moz-extension://test/legacy',
+    createdAt: Date.now(),
+  };
+  state.storageValues[key] = { [requestId]: { firefoxZip: owner, cancellationRequested: false } };
+  try {
+    vi.resetModules();
+    await import('@extension/background');
+    const sender = {
+      id: 'extension-id',
+      tab: { id: owner.tabId },
+      frameId: owner.frameId,
+      documentId,
+      url: owner.origin,
+    };
+    const message = {
+      type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST',
+      payload: { requestId, cancelRequested: true },
+    };
+    await expect(sendMessage(message, sender)).resolves.toEqual({
+      success: true,
+      data: { requestId, status: 'unknown' },
+    });
+    expect(state.storageValues[key]).toEqual({
+      [requestId]: { firefoxZip: owner, cancellationRequested: false },
+    });
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+    expect(state.download).not.toHaveBeenCalled();
+  } finally {
+    if (previous === undefined) {
+      delete state.storageValues[key];
+    } else {
+      state.storageValues[key] = previous;
+    }
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    await import('@extension/background');
+  }
+});
+
 it('cancels the pending Firefox admission before a restored lookup can start a native save', async () => {
   vi.stubGlobal('__FIREFOX_EXTENSION__', true);
   const key = 'xeg.download-tracking.v1';
@@ -583,7 +669,7 @@ it('cancels the pending Firefox admission before a restored lookup can start a n
     },
   };
   const requestId = 'cancel-admission';
-  const sender = { id: 'extension-id', tab: { id: 81 }, frameId: 0, url: 'https://x.com/test' };
+  const sender = firefoxSender(81);
   try {
     vi.resetModules();
     await import('@extension/background');
@@ -637,12 +723,13 @@ it('expires a restarted unassigned Firefox ZIP only after a successful empty nat
   const previous = state.storageValues[key];
   const requestId = 'orphaned-firefox-zip';
   const url = 'blob:moz-extension://test/orphan';
-  const sender = { id: 'extension-id', tab: { id: 53 }, frameId: 0, url: 'https://x.com/test' };
+  const sender = firefoxSender(53);
   state.storageValues[key] = {
     [requestId]: {
       cancellationRequested: false,
       firefoxZip: {
         tabId: 53,
+        documentId,
         frameId: 0,
         origin: 'https://x.com',
         objectUrl: url,
