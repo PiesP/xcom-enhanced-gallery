@@ -1020,33 +1020,31 @@ export function isObservedEdgeWarning(
   mode: 'after-permission' | 'warning-first' = 'after-permission'
 ) {
   const scope = receipt?.warningScope;
-  if (
-    !(
-      receipt?.status === 'captured' &&
-      receipt.mode === mode &&
-      receipt.capture === 'uia-only' &&
-      receipt.screenshot === 'not-captured' &&
-      receipt.laterAttempted === false &&
-      receipt.browserPid === original.browserPid &&
-      receipt.creationUtcTicks === original.creationUtcTicks &&
-      receipt.browserSessionId === original.browserSessionId &&
-      receipt.originalPermissionHandle ===
-        (mode === 'after-permission' ? original.foregroundHandle : null) &&
-      typeof receipt.warningHandle === 'string' &&
-      /^[1-9]\d{0,19}$/u.test(receipt.warningHandle) &&
-      (mode === 'after-permission'
-        ? receipt.warningHandle !== original.foregroundHandle
-        : receipt.warningHandle === original.foregroundHandle) &&
-      scope?.complete === true &&
-      scope.reason === null &&
-      typeof scope.visitedControls === 'number' &&
-      scope.visitedControls >= 8 &&
-      scope.visitedControls <= 128 &&
-      scope.attemptedNodes === scope.visitedControls &&
-      Array.isArray(scope.controls) &&
-      scope.controls.length === scope.visitedControls
-    )
-  ) {
+  if (!(
+    receipt?.status === 'captured' &&
+    receipt.mode === mode &&
+    receipt.capture === 'uia-only' &&
+    receipt.screenshot === 'not-captured' &&
+    receipt.laterAttempted === false &&
+    receipt.browserPid === original.browserPid &&
+    receipt.creationUtcTicks === original.creationUtcTicks &&
+    receipt.browserSessionId === original.browserSessionId &&
+    receipt.originalPermissionHandle ===
+      (mode === 'after-permission' ? original.foregroundHandle : null) &&
+    typeof receipt.warningHandle === 'string' &&
+    /^[1-9]\d{0,19}$/u.test(receipt.warningHandle) &&
+    (mode === 'after-permission'
+      ? receipt.warningHandle !== original.foregroundHandle
+      : receipt.warningHandle === original.foregroundHandle) &&
+    scope?.complete === true &&
+    scope.reason === null &&
+    typeof scope.visitedControls === 'number' &&
+    scope.visitedControls >= 8 &&
+    scope.visitedControls <= 128 &&
+    scope.attemptedNodes === scope.visitedControls &&
+    Array.isArray(scope.controls) &&
+    scope.controls.length === scope.visitedControls
+  )) {
     return false;
   }
   const counts = new Map<string, number>();
