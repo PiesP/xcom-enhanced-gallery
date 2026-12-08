@@ -332,6 +332,71 @@ it.each(['persisted', 'write failed'] as const)(
   }
 );
 
+it('persists a verified Firefox ZIP terminal event while the response owner is pending', async () => {
+  vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+  const key = 'xeg.download-tracking.v1';
+  const previous = state.storageValues[key];
+  const pending = deferred<void>();
+  const id = 925;
+  const url = 'blob:moz-extension://test/zip-pending-owner';
+  const owner = firefoxSender(81);
+  state.waitForDownloadComplete.mockReturnValueOnce(pending.promise);
+  state.download.mockResolvedValueOnce(id);
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce(url);
+  const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  let original: Promise<unknown> | undefined;
+  try {
+    const requestId = await prepareFirefoxZip(owner);
+    original = sendMessage(
+      {
+        type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+        payload: {
+          requestId,
+          filename: 'test.zip',
+          blob: new Blob(['zip'], { type: 'application/zip' }),
+        },
+      },
+      owner
+    );
+    await expect.poll(() => state.waitForDownloadComplete.mock.calls.length).toBe(1);
+    state.searchDownload.mockResolvedValueOnce([{ id, url: url + '-other', state: 'complete' }]);
+    state.downloadChangedListener?.({ id, state: 'complete' });
+    await expect.poll(() => state.searchDownload.mock.calls.length).toBe(1);
+    expect(state.storageValues[key]).not.toHaveProperty(requestId + '.terminalState');
+
+    state.searchDownload.mockResolvedValueOnce([{ id, url, state: 'complete' }]);
+    state.downloadChangedListener?.({ id, state: 'complete' });
+    await expect
+      .poll(() => state.storageValues[key])
+      .toHaveProperty(requestId + '.terminalState', 'complete');
+    expect(revoke).not.toHaveBeenCalled();
+
+    state.searchDownload.mockResolvedValue([]);
+    vi.resetModules();
+    await import('@extension/background');
+    await expect(
+      sendMessage({ type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST', payload: { requestId } }, owner)
+    ).resolves.toEqual({ success: true, data: { requestId, status: 'terminal', completed: true } });
+    pending.reject(new Error('Native history disappeared before the owner lookup'));
+    await expect(original).resolves.toEqual({ success: true });
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(url);
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+  } finally {
+    pending.resolve();
+    await original;
+    create.mockRestore();
+    revoke.mockRestore();
+    if (previous === undefined) {
+      delete state.storageValues[key];
+    } else {
+      state.storageValues[key] = previous;
+    }
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    await import('@extension/background');
+  }
+});
+
 it('keeps a Firefox ZIP URL after an unconfirmed native abort until the terminal event', async () => {
   vi.stubGlobal('__FIREFOX_EXTENSION__', true);
   vi.useFakeTimers();
@@ -530,6 +595,79 @@ it.each(['empty lookup', 'failed expiry lookup'] as const)(
       expect(state.storageValues[key]).toHaveProperty(requestId + '.terminalState', 'settled');
     } finally {
       create.mockRestore();
+      if (previous === undefined) {
+        delete state.storageValues[key];
+      } else {
+        state.storageValues[key] = previous;
+      }
+      vi.unstubAllGlobals();
+      vi.resetModules();
+      await import('@extension/background');
+    }
+  }
+);
+
+it.each(['bound', 'unbound', 'restore cancellation'] as const)(
+  'retains a Firefox ZIP completion that wins a cancellation race (%s)',
+  async (binding) => {
+    vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+    const key = 'xeg.download-tracking.v1';
+    const previous = state.storageValues[key];
+    const requestId = 'completed-during-firefox-zip-cancel';
+    const url = 'blob:moz-extension://test/completed-during-cancel';
+    const sender = firefoxSender(52);
+    const nativeId = 928;
+    const alreadyCancelling = binding === 'restore cancellation';
+    const activeLookups = binding === 'bound' ? 3 : 2;
+    let idLookups = 0;
+    state.searchDownload.mockImplementation(async (query: { id?: number; url?: string }) => {
+      if (query.url === url) {
+        return [{ id: nativeId, url, state: 'in_progress' }];
+      }
+      if (query.id !== nativeId) {
+        return [];
+      }
+      idLookups += 1;
+      const active = binding !== 'unbound' && idLookups <= activeLookups;
+      return [{ id: nativeId, url, state: active ? 'in_progress' : 'complete' }];
+    });
+    state.storageValues[key] = {
+      [requestId]: {
+        ...(binding === 'unbound' ? {} : { downloadId: nativeId }),
+        cancellationRequested: alreadyCancelling,
+        firefoxZip: {
+          tabId: 52,
+          documentId,
+          frameId: 0,
+          origin: 'https://x.com',
+          objectUrl: url,
+          createdAt: Date.now(),
+          bytes: 3,
+        },
+      },
+    };
+    try {
+      vi.resetModules();
+      await import('@extension/background');
+      const query = (cancelRequested: boolean) => ({
+        type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST',
+        payload: { requestId, cancelRequested },
+      });
+      const receipt = { success: true, data: { requestId, status: 'terminal', completed: true } };
+      await expect(sendMessage(query(!alreadyCancelling), sender)).resolves.toEqual(receipt);
+      expect(state.storageValues[key]).toHaveProperty(requestId + '.terminalState', 'complete');
+      expect(state.cancelDownload).not.toHaveBeenCalled();
+      expect(state.download).not.toHaveBeenCalled();
+
+      // Recover the positive receipt when the original response and native history are gone.
+      state.searchDownload.mockResolvedValue([]);
+      vi.resetModules();
+      await import('@extension/background');
+      await expect(sendMessage(query(false), sender)).resolves.toEqual(receipt);
+      await expect(sendMessage(query(false), { ...sender, frameId: 1 })).resolves.toMatchObject({
+        success: false,
+      });
+    } finally {
       if (previous === undefined) {
         delete state.storageValues[key];
       } else {

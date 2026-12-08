@@ -97,9 +97,14 @@ type TrackedDownload = {
   terminalObserved: boolean;
   direct?: boolean;
   readonly firefoxZipUrl?: string;
+  firefoxZipCompleted?: true;
 };
 
-type DownloadCancellationStatus = 'terminal' | 'pending' | 'unknown';
+type DownloadCancellationStatus = 'complete' | 'terminal' | 'pending' | 'unknown';
+
+function isTerminalCancellation(status: DownloadCancellationStatus): boolean {
+  return status === 'complete' || status === 'terminal';
+}
 
 class DownloadOperationError extends Error {
   readonly lifecycle: DownloadLifecycleResponse;
@@ -255,6 +260,9 @@ async function observeTrackedTerminal(
     }
   }
   tracked.terminalObserved = true;
+  if (state === 'complete' && zipUrl !== undefined) {
+    tracked.firefoxZipCompleted = true;
+  }
   if (tracked.direct) {
     void downloadTracking
       .markDirectTerminal(requestId, state === 'complete' ? 'complete' : 'interrupted')
@@ -267,17 +275,20 @@ async function observeTrackedTerminal(
     activeDownloadIds.delete(requestId);
     return;
   }
+  const completedId = tracked.firefoxZipCompleted ? tracked.downloadId : undefined;
   if (tracked.retainUntilTerminal && tracked.ownerSettled) {
     activeDownloadIds.delete(requestId);
     releaseFirefoxZip(requestId);
-    const completedId = state === 'complete' && zipUrl ? tracked.downloadId : undefined;
-    void finishTrackedBlob(requestId, completedId).catch((error: unknown) => {
-      log.warn('download-tracking-terminal-cleanup-failed', {
-        requestId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
+  } else if (completedId === undefined) {
+    return;
   }
+  // Persist exact Firefox completion even if the original owner still holds the Blob URL.
+  void finishTrackedBlob(requestId, completedId).catch((error: unknown) => {
+    log.warn('download-tracking-terminal-cleanup-failed', {
+      requestId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }
 
 browserApi.downloads.onChanged.addListener(handleTrackedDownloadChange);
@@ -377,7 +388,10 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
     }
 
     if (tracked.terminalObserved) {
-      await finishTrackedBlob(requestId);
+      await finishTrackedBlob(
+        requestId,
+        tracked.firefoxZipCompleted ? tracked.downloadId : undefined
+      );
       continue;
     }
 
@@ -424,11 +438,12 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
         () => tracked.terminalObserved,
         record.firefoxZip?.objectUrl
       );
-      if (cancellationStatus === 'terminal' || tracked.terminalObserved) {
+      if (isTerminalCancellation(cancellationStatus) || tracked.terminalObserved) {
         if (activeDownloadIds.get(requestId) === tracked) {
           activeDownloadIds.delete(requestId);
         }
-        await finishTrackedBlob(requestId);
+        const completed = cancellationStatus === 'complete' || tracked.firefoxZipCompleted === true;
+        await finishTrackedBlob(requestId, completed ? record.downloadId : undefined);
         continue;
       }
     }
@@ -437,7 +452,10 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
       if (activeDownloadIds.get(requestId) === tracked) {
         activeDownloadIds.delete(requestId);
       }
-      await finishTrackedBlob(requestId);
+      await finishTrackedBlob(
+        requestId,
+        tracked.firefoxZipCompleted ? tracked.downloadId : undefined
+      );
     }
   }
 }
@@ -929,6 +947,9 @@ async function settleObservedDownload(requestId: string, completedId?: number): 
     if (completedId === undefined) {
       return;
     }
+    if (tracked.downloadId === completedId && tracked.firefoxZipUrl !== undefined) {
+      tracked.firefoxZipCompleted = true;
+    }
   } else {
     activeDownloadIds.delete(requestId);
   }
@@ -982,9 +1003,14 @@ async function handleDownloadBlobStatusRequest(
             () => tracked?.terminalObserved === true,
             firefoxZip ? objectUrl : undefined
           );
-          if (cancellationStatus === 'terminal' || tracked?.terminalObserved) {
-            await settleObservedDownload(requestId);
-            return result('terminal');
+          if (isTerminalCancellation(cancellationStatus) || tracked?.terminalObserved) {
+            const completed =
+              cancellationStatus === 'complete' || tracked?.firefoxZipCompleted === true;
+            await settleObservedDownload(requestId, completed ? downloadId : undefined);
+            return result('terminal', completed);
+          }
+          if (firefoxZip && cancellationStatus === 'unknown') {
+            return result('unknown');
           }
         }
         if (isTerminalDownloadState(item.state)) {
@@ -1052,9 +1078,14 @@ async function handleDownloadBlobStatusRequest(
             () => tracked.terminalObserved,
             firefoxZip ? objectUrl : undefined
           );
-          if (cancellationStatus === 'terminal' || tracked.terminalObserved) {
-            await settleObservedDownload(requestId);
-            return result('terminal');
+          if (isTerminalCancellation(cancellationStatus) || tracked.terminalObserved) {
+            const completed =
+              cancellationStatus === 'complete' || tracked.firefoxZipCompleted === true;
+            await settleObservedDownload(requestId, completed ? active.id : undefined);
+            return result('terminal', completed);
+          }
+          if (firefoxZip && cancellationStatus === 'unknown') {
+            return result('unknown');
           }
         }
       }
@@ -1392,6 +1423,9 @@ async function runTrackedDownload(
           () => tracked.terminalObserved,
           ownedZip?.objectUrl
         );
+        if (cancellationStatus === 'complete' || tracked.firefoxZipCompleted) {
+          return;
+        }
         cancellationAlreadyTerminal = cancellationStatus === 'terminal' || tracked.terminalObserved;
         tracked.retainUntilTerminal = !cancellationAlreadyTerminal;
       }
@@ -1401,6 +1435,9 @@ async function runTrackedDownload(
     let terminal = !retainTrackingAfterFailure;
     if (downloadId !== undefined) {
       const tracked = requestId ? activeDownloadIds.get(requestId) : undefined;
+      if (tracked?.downloadId === downloadId && tracked.firefoxZipCompleted) {
+        return;
+      }
       const terminalObserved =
         cancellationAlreadyTerminal ||
         (tracked?.downloadId === downloadId && tracked.terminalObserved);
@@ -1418,6 +1455,12 @@ async function runTrackedDownload(
           () => tracked?.downloadId === downloadId && tracked?.terminalObserved === true,
           ownedZip?.objectUrl
         );
+        if (
+          cancellationStatus === 'complete' ||
+          (tracked?.downloadId === downloadId && tracked.firefoxZipCompleted)
+        ) {
+          return;
+        }
         terminal = cancellationStatus === 'terminal';
         retainTrackingAfterFailure = !terminal;
       }
@@ -1486,7 +1529,7 @@ async function cancelAndInspectDownload(
         return 'unknown';
       }
       if (isTerminalDownloadState(item.state)) {
-        return 'terminal';
+        return item.state === 'complete' ? 'complete' : 'terminal';
       }
       if (item.state !== 'in_progress') {
         return 'unknown';
@@ -1510,7 +1553,7 @@ async function cancelAndInspectDownload(
       return 'unknown';
     }
     if (isTerminalDownloadState(item?.state)) {
-      return 'terminal';
+      return expectedUrl !== undefined && item?.state === 'complete' ? 'complete' : 'terminal';
     }
     if (item?.state === 'in_progress') {
       log.warn(`download.${reason}-cancellation-unconfirmed`, { downloadId });
@@ -1548,7 +1591,10 @@ async function cancelDownloadWithRetry(
       }
     }
     status = await cancelAndInspectDownload(downloadId, reason, expectedUrl);
-    if (status === 'terminal' || terminalObserved()) {
+    if (isTerminalCancellation(status)) {
+      return status;
+    }
+    if (terminalObserved()) {
       return 'terminal';
     }
   }
