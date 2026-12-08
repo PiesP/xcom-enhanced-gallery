@@ -24,7 +24,7 @@ const pins = JSON.parse(metadata.toString('utf8')) as {
   osv: { version: string; image: string };
   semgrep: { version: string; image: string };
 };
-const consumerSha = '9a490607ae8413da203e4fef0712cc24c31e5a14';
+const consumerSha = 'a80b3ea7a5a11a5bc6bfdbd48cd675baedd7c182';
 const setupProjectAction =
   'uses: PiesP/browser-core/automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc';
 const providerSha = '4a5b22d012896fda0541b54104288da8d4a1bd75';
@@ -150,7 +150,7 @@ afterEach(() => {
 describe('scanner pin consumer contract', () => {
   it('binds test snapshots and consumer metadata to the reviewed bytes', () => {
     expect(createHash('sha256').update(metadata).digest('hex')).toBe(
-      '35670310e3ed1487ec2a9c680653b764a5e4de7782333e81a5a88b2640f5f3f1'
+      '5931f303bf1ef63129d10b0d1f0c24d7f2299218010697b9fdf55b762af40cba'
     );
     for (const [, snapshot, hash] of files) {
       expect(

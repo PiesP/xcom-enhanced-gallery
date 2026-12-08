@@ -5,6 +5,7 @@
  * Scrolls gallery item into view using Solid.js reactivity and scrollIntoView.
  */
 
+import { gallerySignals } from '@shared/state/signals/gallery.signals';
 import type { MaybeAccessor } from '@shared/utils/solid/accessor-utils';
 import { toAccessor } from '@shared/utils/solid/accessor-utils';
 import type { Accessor } from 'solid-js';
@@ -31,9 +32,9 @@ interface UseGalleryItemScrollReturn {
 /**
  * Hook for programmatic scrolling to a specific gallery item.
  *
- * Smooth-scrolls the container to bring the target item into view, with
- * configurable duration and easing. Tracks programmatic scrolls to
- * distinguish them from user-initiated scrolling.
+ * Brings the target item into view with the requested browser scroll behavior
+ * and alignment. Marks programmatic scrolls so tracking can distinguish them
+ * from user input.
  *
  * @param containerRef - Container element ref or accessor
  * @param currentIndex - Reactive current index
@@ -57,52 +58,33 @@ export function useGalleryItemScroll(
   const currentIndexAccessor = toAccessor(currentIndex);
   const totalItemsAccessor = toAccessor(totalItems);
 
-  // DOM query cache using WeakRef to prevent memory leaks
-  const itemsCache = new Map<number, WeakRef<HTMLElement>>();
-  // Track pending rAF IDs for cancellation on cleanup
-  const pendingRafIds = new Set<number>();
-
-  onCleanup(() => {
-    itemsCache.clear();
-    for (const id of pendingRafIds) {
-      cancelAnimationFrame(id);
+  let pendingFrame: number | null = null;
+  const cancelPendingAlignment = (): void => {
+    if (pendingFrame !== null) {
+      cancelAnimationFrame(pendingFrame);
+      pendingFrame = null;
     }
-    pendingRafIds.clear();
-  });
-
-  const getCachedItem = (index: number, itemsRoot: Element): HTMLElement | null => {
-    // 1. Check cache
-    const cached = itemsCache.get(index)?.deref();
-    if (cached?.isConnected) {
-      return cached;
-    }
-
-    // 2. Cache miss: query DOM
-    const items = itemsRoot.querySelectorAll('[data-gallery-element="item"]');
-    const element = items[index] as HTMLElement | undefined;
-
-    // 3. Store in cache using WeakRef
-    if (element) {
-      itemsCache.set(index, new WeakRef(element));
-    }
-
-    return element ?? null;
   };
+  onCleanup(cancelPendingAlignment);
 
-  const alignItem = (index: number): void => {
-    const container = containerAccessor();
-    if (!container || index < 0 || index >= totalItemsAccessor()) {
+  const itemsRoot = () => containerAccessor()?.querySelector('[data-gallery-element="items"]');
+
+  const alignItem = (index: number, eligible: () => boolean): void => {
+    const root = itemsRoot();
+    if (!root || !eligible() || index < 0 || index >= totalItemsAccessor()) {
       return;
     }
 
-    const itemsRoot = container.querySelector('[data-gallery-element="items"]');
-    if (!itemsRoot) {
-      return;
-    }
-
-    const target = getCachedItem(index, itemsRoot);
-
-    if (target) {
+    cancelPendingAlignment();
+    const findItem = () => {
+      // The gallery renders one direct element per keyed row. Reading the
+      // current child order also covers rows that move without disconnecting.
+      const item = root.children.item(index);
+      return item instanceof HTMLElement && item.matches('[data-gallery-element="item"]')
+        ? item
+        : null;
+    };
+    const scroll = (target: HTMLElement): void => {
       options.onScrollStart?.();
       target.scrollIntoView({
         behavior: behavior(),
@@ -110,45 +92,44 @@ export function useGalleryItemScroll(
         inline: 'nearest',
       });
       traceItemAlignment(index);
-    } else {
-      // Retry once if not found (e.g. virtual scrolling or render delay)
-      const rafId = requestAnimationFrame(() => {
-        pendingRafIds.delete(rafId);
-        if (!itemsRoot.isConnected) {
-          return;
-        }
-        const retryTarget = getCachedItem(index, itemsRoot);
-        if (retryTarget) {
-          options.onScrollStart?.();
-          retryTarget.scrollIntoView({
-            behavior: behavior(),
-            block: alignToCenter() ? 'center' : block(),
-            inline: 'nearest',
-          });
-          traceItemAlignment(index);
-        }
-      });
-      pendingRafIds.add(rafId);
-    }
-  };
-
-  const scrollToItem = (index: number): void => {
-    if (!enabled()) {
+    };
+    const target = findItem();
+    if (target) {
+      scroll(target);
       return;
     }
-    alignItem(index);
+
+    const session = gallerySignals.sessionRevision;
+    const frame = requestAnimationFrame(() => {
+      if (pendingFrame !== frame) {
+        return;
+      }
+      pendingFrame = null;
+      if (
+        session !== gallerySignals.sessionRevision ||
+        root !== itemsRoot() ||
+        !root.isConnected ||
+        !eligible() ||
+        index >= totalItemsAccessor()
+      ) {
+        return;
+      }
+      const retryTarget = findItem();
+      if (retryTarget) {
+        scroll(retryTarget);
+      }
+    });
+    pendingFrame = frame;
   };
 
-  // Layout changes need to preserve the viewed item even when the last
-  // navigation source was scroll. Active user scrolling still owns position.
-  const realignToItem = (index: number): void => {
-    if (isScrolling()) {
-      return;
-    }
-    alignItem(index);
-  };
+  const scrollToItem = (index: number): void => alignItem(index, enabled);
 
-  // Auto-scroll when index changes
+  // Layout changes may align after scroll navigation. Active user scrolling
+  // still owns its position, including during a deferred retry.
+  const realignToItem = (index: number): void => alignItem(index, () => !isScrolling());
+
+  // Recheck user ownership if the requested row appears on the retry frame.
+  const autoAlignmentEligible = () => enabled() && !untrack(isScrolling);
   createEffect(() => {
     const index = currentIndexAccessor();
     const container = containerAccessor();
@@ -158,8 +139,8 @@ export function useGalleryItemScroll(
       return;
     }
 
-    if (untrack(enabled) && !untrack(isScrolling)) {
-      scrollToItem(index);
+    if (untrack(autoAlignmentEligible)) {
+      alignItem(index, autoAlignmentEligible);
     }
   });
 

@@ -17,10 +17,11 @@ BiDi pointer/keyboard input. It records native modal and host inertness,
 Tab/Shift+Tab, anchored tooltips on a scrolled host and resized viewport,
 Arabic selection through the native select, narrow RTL tooltip layout,
 Settings/help/gallery Escape ownership, host state and opener restoration, and
-reopen. It retains `firefox-native-ui-observations.json`, screenshots, and the
-common `firefox-installation.json` receipt on success or failure. The filename
-download scenarios do not run in this focused route. Remove only this task-owned
-selector after the attempt; retain failed receipts and screenshots.
+reopen. Once the UI probe starts, it writes
+`firefox-native-ui-observations.json` and saves any screenshots it reaches.
+Keep those artifacts with the common `firefox-installation.json` receipt when
+available. This focused route runs the UI probe only. Remove only the
+task-owned selector after the attempt and retain any failure evidence.
 
 For Chrome/Edge:
 
@@ -220,11 +221,11 @@ For the focused #482 installed filename scenario, create ignored
 
 With `--installation extension`, this runs the owned A/B/C quote, DOM, ZIP,
 conflict and failed-only recovery cycle in Chrome/Edge. Firefox uses its separate
-focused installed filename, collision and notice fixture. With `--installation userscript`, it
-runs a smaller manager-backed visible `/photo/2` save and checks the native
-filename, source and bytes. Remove the selector after the attempt. The filename
-cycle uses controlled fixtures. Extension runs may append separate public-status
-observations with `--live-url`; the live observer does not save files.
+focused installed filename, collision and notice fixture. In Chrome/Edge,
+`--installation userscript` runs a smaller manager-backed visible `/photo/2`
+save and checks the native filename, source and bytes. Chrome/Edge extension
+runs may append a separate read-only public-status observation with
+`--live-url`. Remove the selector after the attempt.
 
 The Chrome/Edge extension cycle also opens one owner with four distinct
 JPG/PNG/PNG/JPG sources whose API navigation links all end in `/photo/1`. It
@@ -238,8 +239,9 @@ observation records at most twelve API media entities, their original list
 positions, validated same-owner navigation hints, and bounded source fields if
 the public post is accessible; it does not issue a native save.
 
-For a diagnosis that must retain nonconforming native names and continue to the
-public observation, add `"diagnosticOnly": true` to this selector. Only that
+For a Chrome/Edge extension diagnosis that must retain nonconforming native
+names and continue to the public observation, add `"diagnosticOnly": true` to
+this selector. Only that
 explicit mode records known CDN/active-control basenames without accepting
 filename conformance. Default qualification requires intended XEG-only names and visible actual-name
 reporting for browser filename overrides. Active controls use a distinct literal
