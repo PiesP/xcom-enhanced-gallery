@@ -46,10 +46,15 @@ describe('MV3DownloadAdapter', () => {
     const released = vi.fn();
     const blob = new Blob(['zip'], { type: 'application/zip' });
     try {
+      sendMessage.mockResolvedValueOnce({ success: true, data: 'issued-ticket' });
       await new MV3DownloadAdapter().downloadBlob(blob, 'fixture.zip', undefined, released);
-      expect(sendMessage).toHaveBeenCalledExactlyOnceWith({
+      expect(sendMessage).toHaveBeenNthCalledWith(1, {
+        type: 'PREPARE_FIREFOX_ZIP_REQUEST',
+        payload: {},
+      });
+      expect(sendMessage).toHaveBeenNthCalledWith(2, {
         type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
-        payload: { blob, filename: 'fixture.zip', requestId: expect.any(String) },
+        payload: { blob, filename: 'fixture.zip', requestId: 'issued-ticket' },
       });
       expect(create).not.toHaveBeenCalled();
       expect(released).toHaveBeenCalledOnce();
@@ -67,6 +72,7 @@ describe('MV3DownloadAdapter', () => {
       const released = vi.fn();
       let state: 'active' | 'terminal' = 'active';
       sendMessage
+        .mockResolvedValueOnce({ success: true, data: 'issued-ticket' })
         .mockRejectedValueOnce(new Error('Background closed'))
         .mockImplementation(async (message: { payload: { requestId: string } }) => ({
           success: true,

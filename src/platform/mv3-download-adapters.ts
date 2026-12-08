@@ -137,13 +137,33 @@ export class MV3DownloadAdapter implements DownloadAdapter {
     let objectUrl: string | undefined;
     let requestId: string;
     try {
-      requestId = crypto.randomUUID();
       if (
         typeof __FIREFOX_EXTENSION__ === 'undefined' ||
         !__FIREFOX_EXTENSION__ ||
         blob.type !== 'application/zip'
       ) {
+        requestId = crypto.randomUUID();
         objectUrl = URL.createObjectURL(blob);
+      } else {
+        const reply = await browserApi.runtime.sendMessage({
+          type: 'PREPARE_FIREFOX_ZIP_REQUEST',
+          payload: {},
+        });
+        if (
+          !reply ||
+          typeof reply !== 'object' ||
+          !('success' in reply) ||
+          reply.success !== true ||
+          !('data' in reply) ||
+          typeof reply.data !== 'string' ||
+          !reply.data
+        ) {
+          throw new Error(unwrapResponse(reply) ?? 'Firefox ZIP admission unavailable');
+        }
+        requestId = reply.data;
+        if (signal?.aborted) {
+          throw getUserCancelledAbortErrorFromSignal(signal);
+        }
       }
     } catch (error: unknown) {
       onObjectUrlReleased?.();

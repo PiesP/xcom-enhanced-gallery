@@ -26,8 +26,23 @@ A response chunk rejected on arrival is not accepted into retained storage.
 
 Firefox counts live ZIP archive sizes across tabs against a shared 512 MiB
 admission budget. Persisted byte reservations survive a background restart.
-An unresolved native lookup retains its charge. A terminal native result
-releases it. This budget counts admitted archive bytes. It does not measure
+An unresolved native lookup retains its charge, including after a background
+or browser restart. A time limit, empty search or changed session cannot prove
+a dispatched native call never started. A terminal native result releases the
+charge. The background refuses a fresh save from the same document until its prior
+operation settles. Older reservations with unknown document identity cover
+the same tab, frame and origin. If native evidence is permanently unavailable the reservation
+can stay charged.
+
+The background issues a single-use, document-bound start ID before the page
+sends its ZIP. Unused IDs expire after one minute or a background restart and
+the background accepts up to 200 outstanding IDs. A consumed ID cannot start
+another download. A new explicit save obtains a new ID. Completion or settled
+receipts may be recovered for ten minutes, up to 200 receipts. Missing or
+evicted receipts report unknown. Older pages can still query retained
+operations. Refresh an older page before starting a new ZIP.
+
+This budget counts admitted archive bytes. It does not measure
 process memory or cover temporary copies made while delivering Blob messages.
 
 Firefox 161.0 and 161.0.1 allocate increasing download IDs in the browser

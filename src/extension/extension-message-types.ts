@@ -112,6 +112,7 @@ export type IncomingMessage =
   | DownloadRequestMessage
   | DownloadBlobUrlRequestMessage
   | DownloadBlobStatusRequestMessage
+  | { readonly type: 'PREPARE_FIREFOX_ZIP_REQUEST'; readonly payload: Record<string, never> }
   | DownloadFirefoxZipRequestMessage
   | DownloadFirefoxZipStatusRequestMessage
   | DownloadDirectStatusRequestMessage

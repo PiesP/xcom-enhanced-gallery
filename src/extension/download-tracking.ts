@@ -13,6 +13,8 @@ const MAX_FIREFOX_ZIP_RECEIPTS = 200;
 
 export type DirectTerminalState = 'never-started' | 'complete' | 'interrupted';
 
+type FirefoxZipTerminalState = 'complete' | 'settled';
+
 export interface FirefoxZipTrackingOwner {
   readonly tabId: number;
   readonly frameId: number;
@@ -21,7 +23,6 @@ export interface FirefoxZipTrackingOwner {
   readonly objectUrl: string;
   readonly createdAt: number;
   readonly bytes?: number;
-  readonly sessionId?: string;
 }
 
 export interface PersistedDownloadRecord {
@@ -34,7 +35,7 @@ export interface PersistedDownloadRecord {
   readonly ownerTabId?: number;
   readonly urlHash?: string;
   readonly createdAt?: number;
-  readonly terminalState?: DirectTerminalState;
+  readonly terminalState?: DirectTerminalState | FirefoxZipTerminalState;
   readonly terminalAt?: number;
 }
 
@@ -74,7 +75,7 @@ function parseFirefoxZipOwner(value: unknown): FirefoxZipTrackingOwner | undefin
   ) {
     return undefined;
   }
-  const { tabId, frameId, origin, objectUrl, createdAt, bytes, sessionId } = value;
+  const { tabId, frameId, origin, objectUrl, createdAt, bytes } = value;
   return {
     tabId,
     frameId,
@@ -90,7 +91,6 @@ function parseFirefoxZipOwner(value: unknown): FirefoxZipTrackingOwner | undefin
     bytes <= ZIP_MAX_ARCHIVE_BYTES
       ? { bytes }
       : {}),
-    ...(typeof sessionId === 'string' && /^[a-f0-9-]{36}$/u.test(sessionId) ? { sessionId } : {}),
   };
 }
 
@@ -175,16 +175,16 @@ function parseStoredRecords(
       needsPersistence = true;
       continue;
     }
-    const firefoxCompletedAt =
+    const firefoxTerminalAt =
       firefoxZip &&
       downloadId !== undefined &&
-      rawRecord.terminalState === 'complete' &&
+      (rawRecord.terminalState === 'complete' || rawRecord.terminalState === 'settled') &&
       typeof rawRecord.terminalAt === 'number' &&
       Number.isSafeInteger(rawRecord.terminalAt) &&
       rawRecord.terminalAt >= 0
         ? rawRecord.terminalAt
         : undefined;
-    if (firefoxCompletedAt !== undefined && nowMs - firefoxCompletedAt >= TERMINAL_RECEIPT_TTL_MS) {
+    if (firefoxTerminalAt !== undefined && nowMs - firefoxTerminalAt >= TERMINAL_RECEIPT_TTL_MS) {
       needsPersistence = true;
       continue;
     }
@@ -226,9 +226,12 @@ function parseStoredRecords(
     records.set(requestId, {
       ...(typeof downloadId === 'number' ? { downloadId } : {}),
       ...(firefoxZip ? { firefoxZip } : {}),
-      ...(firefoxCompletedAt === undefined
+      ...(firefoxTerminalAt === undefined
         ? {}
-        : { terminalState: 'complete', terminalAt: firefoxCompletedAt }),
+        : {
+            terminalState: rawRecord.terminalState as FirefoxZipTerminalState,
+            terminalAt: firefoxTerminalAt,
+          }),
       ...(route === 'direct' &&
       typeof downloadId === 'number' &&
       isSafeFilename(rawRecord.requestedFilename)
@@ -344,24 +347,11 @@ export class DownloadTrackingStore {
       if (
         !current?.firefoxZip ||
         current.downloadId !== downloadId ||
-        current.terminalState === 'complete'
+        current.terminalState !== undefined
       ) {
         return;
       }
-      const now = this.now();
-      const receipts = [...this.records].filter(
-        ([, record]) => record.firefoxZip && record.terminalAt !== undefined
-      );
-      receipts.sort(([, left], [, right]) => (left.terminalAt ?? 0) - (right.terminalAt ?? 0));
-      for (const [index, [id, record]] of receipts.entries()) {
-        if (
-          index <= receipts.length - MAX_FIREFOX_ZIP_RECEIPTS ||
-          now - (record.terminalAt ?? now) >= TERMINAL_RECEIPT_TTL_MS
-        ) {
-          this.records.delete(id);
-        }
-      }
-      this.records.set(requestId, { ...current, terminalState: 'complete', terminalAt: now });
+      this.setFirefoxZipTerminal(requestId, current, 'complete');
       await this.persist();
     });
   }
@@ -552,34 +542,50 @@ export class DownloadTrackingStore {
     });
   }
 
-  async remove(requestId: string, preserveFirefoxReceipt = false): Promise<void> {
+  async finishBlobWithoutCompletion(requestId: string): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded();
       const current = this.records.get(requestId);
-      if (preserveFirefoxReceipt && current?.firefoxZip && current.terminalState === 'complete') {
+      if (!current || current.terminalState !== undefined) {
         return;
       }
-      if (!this.records.delete(requestId)) {
-        return;
+      if (current.firefoxZip && current.downloadId !== undefined) {
+        this.setFirefoxZipTerminal(requestId, current, 'settled');
+      } else {
+        this.records.delete(requestId);
       }
       await this.persist();
     });
   }
 
-  async removeUnboundFirefoxZip(
-    requestId: string,
-    expected: PersistedDownloadRecord
-  ): Promise<boolean> {
-    return this.enqueue(async () => {
+  async remove(requestId: string): Promise<void> {
+    await this.enqueue(async () => {
       await this.ensureLoaded();
-      const current = this.records.get(requestId);
-      if (current !== expected || !current.firefoxZip || current.downloadId !== undefined) {
-        return false;
+      if (this.records.delete(requestId)) {
+        await this.persist();
       }
-      this.records.delete(requestId);
-      await this.persist();
-      return true;
     });
+  }
+
+  private setFirefoxZipTerminal(
+    requestId: string,
+    current: PersistedDownloadRecord,
+    terminalState: FirefoxZipTerminalState
+  ): void {
+    const now = this.now();
+    const receipts = [...this.records].filter(
+      ([, record]) => record.firefoxZip && record.terminalAt !== undefined
+    );
+    receipts.sort(([, left], [, right]) => (left.terminalAt ?? 0) - (right.terminalAt ?? 0));
+    for (const [index, [id, record]] of receipts.entries()) {
+      if (
+        index <= receipts.length - MAX_FIREFOX_ZIP_RECEIPTS ||
+        now - (record.terminalAt ?? now) >= TERMINAL_RECEIPT_TTL_MS
+      ) {
+        this.records.delete(id);
+      }
+    }
+    this.records.set(requestId, { ...current, terminalState, terminalAt: now });
   }
 
   private pruneDirectRecords(): void {

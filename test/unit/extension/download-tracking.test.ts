@@ -94,7 +94,7 @@ describe('DownloadTrackingStore', () => {
     await store.registerRequest('zip-1', original);
     await store.bindDownload('zip-1', 41);
     await store.markFirefoxZipComplete('zip-1', 41);
-    await store.remove('zip-1', true);
+    await store.finishBlobWithoutCompletion('zip-1');
     expect(store.get('zip-1')).toMatchObject({ terminalState: 'complete' });
 
     now += 10 * 60_000;

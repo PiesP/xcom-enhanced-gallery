@@ -108,6 +108,8 @@ export function isValidIncomingMessage(message: unknown): message is IncomingMes
         (payload.requestId === undefined || isSafeText(payload.requestId, 128))
       );
     }
+    case 'PREPARE_FIREFOX_ZIP_REQUEST':
+      return Object.keys(message.payload).length === 0;
     case 'DOWNLOAD_FIREFOX_ZIP_REQUEST': {
       const payload = message.payload;
       return (
