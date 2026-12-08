@@ -25,7 +25,7 @@ A response chunk rejected on arrival is not accepted into retained storage.
 | Userscript anchor | An anchor click has no native completion observer. Its Blob URL and owner remain until genuine page teardown; synthetic lifecycle events and entering the back/forward cache do not release them. This preserves the existing filename behavior. |
 
 Firefox counts live ZIP archive sizes across tabs against a shared 512 MiB
-admission budget. Persisted byte reservations survive a background restart.
+admission budget and a limit of 200 unresolved operations. Persisted byte reservations survive a background restart.
 An unresolved native lookup retains its charge, including after a background
 or browser restart. A time limit, empty search or changed session cannot prove
 a dispatched native call never started. A terminal native result releases the

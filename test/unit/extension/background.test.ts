@@ -210,6 +210,61 @@ it('requires a current one-use ticket from the originating Firefox document', as
   }
 });
 
+it.each(['native start rejected', 'fulfilled without a native ID'] as const)(
+  'separates Firefox ZIP refusal from an unconfirmed acknowledgement for %s',
+  async (outcome) => {
+    vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+    const owner = firefoxSender(98);
+    const requestId = await prepareFirefoxZip(owner);
+    const status = { type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST', payload: { requestId } };
+    const url = 'blob:moz-extension://test/native-ack';
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue(url);
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    state.searchDownload.mockResolvedValue([]);
+    if (outcome === 'native start rejected') {
+      state.download.mockRejectedValueOnce(new Error('Download canceled by the user'));
+    } else {
+      state.download.mockResolvedValueOnce(undefined);
+    }
+    try {
+      await expect(
+        sendMessage(
+          {
+            type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+            payload: {
+              requestId,
+              filename: 'test.zip',
+              blob: new Blob(['z'], { type: 'application/zip' }),
+            },
+          },
+          owner
+        )
+      ).resolves.toMatchObject({
+        success: false,
+        data: { requestId, terminal: outcome === 'native start rejected' },
+      });
+      if (outcome === 'fulfilled without a native ID') {
+        expect(revoke).not.toHaveBeenCalled();
+        await expect(sendMessage(status, owner)).resolves.toMatchObject({
+          success: true,
+          data: { status: 'unknown' },
+        });
+        state.searchDownload.mockResolvedValue([{ id: 943, url, state: 'complete' }]);
+        await expect(sendMessage(status, owner)).resolves.toMatchObject({
+          success: true,
+          data: { status: 'terminal', completed: true },
+        });
+      }
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(url);
+      expect(state.download).toHaveBeenCalledOnce();
+    } finally {
+      create.mockRestore();
+      revoke.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  }
+);
+
 it.each(['persisted', 'write failed'] as const)(
   'keeps the Firefox ZIP receiver-owned and reports completion when the receipt is %s',
   async (receiptWrite) => {

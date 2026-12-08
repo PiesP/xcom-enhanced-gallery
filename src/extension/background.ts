@@ -124,17 +124,18 @@ type FirefoxZipDownload = FirefoxZipTrackingOwner &
   FirefoxZipOwner & {
     readonly bytes: number;
     cancellationRequested: boolean;
+    missingNativeId?: boolean;
   };
 
 const firefoxZipDownloads = new Map<string, FirefoxZipDownload>();
 const pendingFirefoxZipAdmissions = new Map<
   string,
-  FirefoxZipOwner & { cancellationRequested: boolean }
+  FirefoxZipOwner & { bytes: number; cancellationRequested: boolean }
 >();
 // An unused ticket is valid only in the issuing background and for one document.
 // No Blob or native resource is acquired until the start message consumes it.
 const firefoxZipTickets = new Map<string, { owner: FirefoxZipOwner; expiresAt: number }>();
-const MAX_FIREFOX_ZIP_TICKETS = 200;
+const MAX_FIREFOX_ZIP_OPERATIONS = 200;
 const FIREFOX_ZIP_TICKET_TTL_MS = 60_000;
 
 function issueFirefoxZipTicket(sender: MessageSender): string {
@@ -145,7 +146,7 @@ function issueFirefoxZipTicket(sender: MessageSender): string {
       firefoxZipTickets.delete(id);
     }
   }
-  if (firefoxZipTickets.size >= MAX_FIREFOX_ZIP_TICKETS) {
+  if (firefoxZipTickets.size >= MAX_FIREFOX_ZIP_OPERATIONS) {
     throw new Error('Too many pending Firefox ZIP requests');
   }
   const id = `zip:${crypto.randomUUID()}`;
@@ -719,7 +720,13 @@ async function handleFirefoxZipRequest(
   }
   assertFirefoxZipOwner(ticket.owner, owner);
   firefoxZipTickets.delete(requestId);
-  const pending = { ...owner, cancellationRequested: false };
+  // Bound in-flight admissions before the first await, including tiny ZIPs.
+  try {
+    checkFirefoxZipCapacity(blob.size, 1, false);
+  } catch (error: unknown) {
+    throw new DownloadOperationError(error, requestId, true);
+  }
+  const pending = { ...owner, bytes: blob.size, cancellationRequested: false };
   pendingFirefoxZipAdmissions.set(requestId, pending);
   try {
     await restoreTrackedDownloads();
@@ -750,9 +757,9 @@ async function handleFirefoxZipRequest(
     ) {
       throw new Error('Previous Firefox ZIP has not settled in this document');
     }
-    if (blob.size > ZIP_MAX_ARCHIVE_BYTES - firefoxZipReservedBytes()) {
-      throw new Error('Firefox ZIP downloads exceed the active byte limit');
-    }
+    // Storage restoration may have discovered more reservations. This request
+    // is already included in the pending map.
+    checkFirefoxZipCapacity(0, 0, true);
     // Install the live owner before any suspension so concurrent admissions
     // see its charge even while the tracking write is pending.
     const objectUrl = URL.createObjectURL(blob);
@@ -778,38 +785,60 @@ async function handleFirefoxZipRequest(
   }
 }
 
-function firefoxZipReservedBytes(): number {
-  // A persisted record and this context's live URL describe the same owner.
-  let bytes = 0;
-  for (const current of firefoxZipDownloads.values()) {
-    bytes += current.bytes;
+function checkFirefoxZipCapacity(
+  extraBytes: number,
+  extraOperations: number,
+  includeStored: boolean
+): void {
+  let bytes = extraBytes;
+  let operations = extraOperations;
+  for (const pending of pendingFirefoxZipAdmissions.values()) {
+    bytes += pending.bytes;
+    operations++;
   }
-  for (const [id, record] of downloadTracking.entries()) {
-    if (record.firefoxZip && record.terminalState === undefined && !firefoxZipDownloads.has(id)) {
-      bytes += record.firefoxZip.bytes ?? ZIP_MAX_ARCHIVE_BYTES;
+  if (includeStored) {
+    for (const live of firefoxZipDownloads.values()) {
+      bytes += live.bytes;
+      operations++;
+    }
+    // A persisted record and this context's live URL describe the same owner.
+    for (const [id, record] of downloadTracking.entries()) {
+      if (record.firefoxZip && record.terminalState === undefined && !firefoxZipDownloads.has(id)) {
+        bytes += record.firefoxZip.bytes ?? ZIP_MAX_ARCHIVE_BYTES;
+        operations++;
+      }
     }
   }
-  return bytes;
+  if (bytes > ZIP_MAX_ARCHIVE_BYTES) {
+    throw new Error('Firefox ZIP downloads exceed the active byte limit');
+  }
+  if (operations > MAX_FIREFOX_ZIP_OPERATIONS) {
+    throw new Error('Too many unresolved Firefox ZIP downloads');
+  }
 }
 
 async function reconcileDetachedFirefoxZipReservations(): Promise<void> {
   for (const [requestId, record] of downloadTracking.entries()) {
     const owner = record.firefoxZip;
+    const live = firefoxZipDownloads.get(requestId);
     if (
       !owner ||
       record.terminalState !== undefined ||
-      firefoxZipDownloads.has(requestId) ||
+      (live && !live.missingNativeId) ||
       activeDownloadIds.has(requestId)
     ) {
       continue;
     }
-    await handleDownloadBlobStatusRequest(
+    const result = await handleDownloadBlobStatusRequest(
       {
         type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
         payload: { requestId, objectUrl: owner.objectUrl },
       },
       true
     );
+    if (live && result.status === 'terminal') {
+      releaseFirefoxZip(requestId, live);
+    }
   }
 }
 
@@ -1336,7 +1365,16 @@ async function runTrackedDownload(
         throw new DOMException('Download cancelled', 'AbortError');
       }
     }
-    downloadId = await browserApi.downloads.download(downloadOptions);
+    // A rejection from this native API means the start failed. Losing the
+    // separate runtime message reply does not reject this native call.
+    const assignedId = await browserApi.downloads.download(downloadOptions);
+    if (ownedZip && !isValidDownloadId(assignedId)) {
+      // A fulfilled but malformed acknowledgement gives no settlement proof.
+      ownedZip.missingNativeId = true;
+      retainTrackingAfterFailure = true;
+      throw new Error('Firefox did not return a valid native download ID');
+    }
+    downloadId = assignedId;
     if (requestId) {
       const tracked: TrackedDownload = {
         downloadId,
@@ -1360,7 +1398,7 @@ async function runTrackedDownload(
     }
     await waitForDownloadComplete(browserApi.downloads, downloadId, ownedZip?.objectUrl);
   } catch (error: unknown) {
-    let terminal = true;
+    let terminal = !retainTrackingAfterFailure;
     if (downloadId !== undefined) {
       const tracked = requestId ? activeDownloadIds.get(requestId) : undefined;
       const terminalObserved =
@@ -1415,10 +1453,8 @@ async function runTrackedDownload(
             }
           }
         }
-      } else {
-        // A request that never received a Chrome download ID cannot be
-        // recovered after this operation ends. Do not retain its cancellation
-        // marker for a later request that happens to reuse the ID.
+      } else if (!retainTrackingAfterFailure) {
+        // The operation stopped before dispatch, or the native API rejected startup.
         try {
           await downloadTracking.remove(requestId);
         } catch (cleanupError: unknown) {
