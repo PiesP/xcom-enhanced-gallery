@@ -59,7 +59,7 @@ jobs:
           submodules: false
 
       - name: 📦 Setup reviewed pin runtime
-        uses: PiesP/browser-core/automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc
+        uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
         with:
           install-dependencies: 'false'
 
@@ -99,7 +99,7 @@ jobs:
           submodules: false
 
       - name: 📦 Setup classifier runtime
-        uses: PiesP/browser-core/automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc
+        uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
         with:
           install-dependencies: 'false'
 
@@ -147,7 +147,7 @@ jobs:
           submodules: false
 
       - name: 📦 Setup reviewed pin runtime
-        uses: PiesP/browser-core/automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc
+        uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
         with:
           install-dependencies: 'false'
 
@@ -213,7 +213,7 @@ jobs:
 
       - name: 📦 Setup trusted OSV runtime
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.osv != 'false' }}
-        uses: PiesP/browser-core/automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc
+        uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
         with:
           install-dependencies: 'false'
 
@@ -313,7 +313,7 @@ jobs:
 
       - name: 📦 Setup trusted OSV runtime
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.osv != 'false' }}
-        uses: PiesP/browser-core/automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc
+        uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
         with:
           install-dependencies: 'false'
 

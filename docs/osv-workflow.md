@@ -51,7 +51,7 @@ a real-container run.
 
 Use `git rev-parse HEAD:packages/core` to read the runtime gitlink for
 a source revision. The security workflow pins
-`setup-project` to `38cd1cb18c9c37e57e8b53a98e811450bb1a18fc` and
+`setup-project` to `5cbbf208035f4e771725d37f43bfdc73c3d7043e` and
 `prepare-osv` to `9a9471ad301e439bcd1ebc52334cf6b4399510e7`.
 Both reviewed tool-metadata checkouts use the merged consumer source
 `4dd0f98f49d0347ac8bc68737e9d4867146da903`. Its `.node-version` selects
