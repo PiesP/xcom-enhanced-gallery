@@ -24,7 +24,7 @@ const pins = JSON.parse(metadata.toString('utf8')) as {
   osv: { version: string; image: string };
   semgrep: { version: string; image: string };
 };
-const consumerSha = '4dd0f98f49d0347ac8bc68737e9d4867146da903';
+const consumerSha = '5b088e39b52435363d2b6d957a86e95d25f8a7f7';
 const setupProjectAction =
   'uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e';
 const providerSha = '4a5b22d012896fda0541b54104288da8d4a1bd75';
