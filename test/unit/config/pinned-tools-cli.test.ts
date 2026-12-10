@@ -26,7 +26,7 @@ const pins = JSON.parse(metadata.toString('utf8')) as {
 };
 const consumerSha = '4dd0f98f49d0347ac8bc68737e9d4867146da903';
 const setupProjectAction =
-  'uses: PiesP/browser-core/automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc';
+  'uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e';
 const providerSha = '4a5b22d012896fda0541b54104288da8d4a1bd75';
 const action = 'uses: PiesP/browser-core/automation/actions/prepare-scanner-pins@' + providerSha;
 const files = [

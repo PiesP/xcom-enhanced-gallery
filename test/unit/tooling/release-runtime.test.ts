@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vite-plus/test';
 
 const root = resolve(import.meta.dirname, '../../..');
 const setupProject =
-  'PiesP/browser-core/automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc';
+  'PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e';
 const release = readFileSync(resolve(root, '.github/workflows/release.yaml'), 'utf8');
 
 describe('release runtime selection', () => {
