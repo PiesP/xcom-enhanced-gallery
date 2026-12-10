@@ -54,8 +54,8 @@ a source revision. The security workflow pins
 `setup-project` to `38cd1cb18c9c37e57e8b53a98e811450bb1a18fc` and
 `prepare-osv` to `9a9471ad301e439bcd1ebc52334cf6b4399510e7`.
 Both reviewed tool-metadata checkouts use the merged consumer source
-`a2e314077fc81c15effc24ae53e70ccffedf8dec`. Its `.node-version` selects
-Node 26.15.0, `packageManager` selects pnpm 12.25.1, and the workspace catalog
+`4dd0f98f49d0347ac8bc68737e9d4867146da903`. Its `.node-version` selects
+Node 26.15.0, `packageManager` selects pnpm 12.28.0, and the workspace catalog
 selects Vite+ 1.9.0 for the setup Action's global CLI. Its reviewed scanner
 metadata selects OSV 2.7.1 and Semgrep 1.188.0. The checkout pin remains
 independent of the provider Action and runtime gitlink pins.
