@@ -49,14 +49,14 @@ a real-container run.
 
 ## Independent pins and rollback
 
-At this revision the runtime gitlink is
-`9d3d2237c9129fe31d3d204f305f31ddb286fe12`. The security workflow pins
+Use `git rev-parse HEAD:packages/core` to read the runtime gitlink for
+a source revision. The security workflow pins
 `setup-project` to `38cd1cb18c9c37e57e8b53a98e811450bb1a18fc` and
 `prepare-osv` to `9a9471ad301e439bcd1ebc52334cf6b4399510e7`.
 Both reviewed tool-metadata checkouts use the merged consumer source
-`a80b3ea7a5a11a5bc6bfdbd48cd675baedd7c182`. Its `.node-version` selects
-Node 26.13.1, `packageManager` selects pnpm 12.25.1, and the workspace catalog
-selects Vite+ 1.6.0 for the setup Action's global CLI. Its reviewed scanner
+`a2e314077fc81c15effc24ae53e70ccffedf8dec`. Its `.node-version` selects
+Node 26.15.0, `packageManager` selects pnpm 12.25.1, and the workspace catalog
+selects Vite+ 1.9.0 for the setup Action's global CLI. Its reviewed scanner
 metadata selects OSV 2.7.1 and Semgrep 1.188.0. The checkout pin remains
 independent of the provider Action and runtime gitlink pins.
 The original provider adoption replaced a base-checkout Python validator and
