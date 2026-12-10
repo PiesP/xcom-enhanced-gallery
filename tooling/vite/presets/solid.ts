@@ -47,13 +47,13 @@ export function solidPreset(options: SolidPresetOptions): UserConfig {
         ];
       }) ?? [],
 
+    dev: { sourcemap: { css: isDev } },
     css: {
       modules: {
         generateScopedName: cssClassNamePattern,
         localsConvention: 'camelCaseOnly',
         scopeBehaviour: 'local',
       },
-      devSourcemap: isDev,
     },
   };
 }
