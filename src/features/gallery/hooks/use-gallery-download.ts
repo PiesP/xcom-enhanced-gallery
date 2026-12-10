@@ -156,6 +156,13 @@ function nextRecoveryJob(
     : null;
 }
 
+interface GalleryDownloadHandler {
+  handleDownload(type: 'current' | 'all'): Promise<void>;
+  recoverFailedEntries(): Promise<void>;
+  dismissOutcome(): void;
+  cancelDownloads(): void;
+}
+
 /**
  * Hook providing gallery download functionality.
  * Handles single and bulk downloads with progress tracking, error handling,
@@ -163,7 +170,7 @@ function nextRecoveryJob(
  *
  * @returns Download handler functions and reactive state
  */
-export function createDownloadHandler() {
+export function createDownloadHandler(): GalleryDownloadHandler {
   const notify = getNotificationAdapter();
   let abortController = new AbortController();
   let operationGeneration = 0;
