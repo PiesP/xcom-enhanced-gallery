@@ -59,6 +59,7 @@ export function useGalleryFocusTracker(
     isEnabled: shouldTrack,
     container,
     activeIndex: () => gallerySignals.currentIndex,
+    sessionRevision: () => gallerySignals.sessionRevision,
     onFocusChange: (index, source) => {
       if (source === 'auto' && index !== null) {
         // Update focused index for UI tracking only — do NOT trigger
