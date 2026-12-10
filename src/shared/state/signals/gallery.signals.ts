@@ -154,38 +154,38 @@ const [_errorSig, _setErrorSig] = createSignal<string | null>(INITIAL_STATE.erro
  * field-specific subscriptions for reactive consumers.
  */
 export const gallerySignals = {
-  get isOpen() {
+  get isOpen(): boolean {
     isOpenSig();
     return navigationSnapshot.isOpen;
   },
-  get mediaItems() {
+  get mediaItems(): readonly MediaInfo[] {
     mediaItemsSig();
     return navigationSnapshot.mediaItems;
   },
   /** Changes on every open, close, or disposal, even when media IDs repeat. */
-  get sessionRevision() {
+  get sessionRevision(): number {
     sessionRevisionSig();
     return navigationSnapshot.sessionRevision;
   },
-  get recoveryScope() {
+  get recoveryScope(): GalleryNavigationSnapshot['recoveryScope'] {
     recoveryScopeSig();
     return navigationSnapshot.recoveryScope;
   },
-  get currentIndex() {
+  get currentIndex(): number {
     currentIndexSig();
     return navigationSnapshot.currentIndex;
   },
-  get error() {
+  get error(): string | null {
     return _errorSig();
   },
   get errorOwner(): GalleryErrorOwner {
     return errorOwnerSig();
   },
-  get focusedIndex() {
+  get focusedIndex(): number | null {
     focusedIndexSig();
     return navigationSnapshot.focusedIndex;
   },
-  get currentVideoElement() {
+  get currentVideoElement(): HTMLVideoElement | null {
     return currentVideoElementSig();
   },
 };
