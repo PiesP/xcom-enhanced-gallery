@@ -13,6 +13,7 @@ interface FocusCoordinatorOptions {
   readonly isEnabled: Accessor<boolean>;
   readonly container: Accessor<HTMLElement | null>;
   readonly activeIndex: Accessor<number>;
+  readonly sessionRevision: Accessor<number>;
   readonly onFocusChange: (index: number | null, source: 'auto' | 'manual') => void;
 }
 
@@ -20,9 +21,14 @@ interface TrackedItem {
   readonly element: HTMLElement;
 }
 
+interface PendingFocusFrame {
+  readonly id: number;
+  readonly sessionRevision: number;
+}
+
 export class FocusCoordinator {
   private readonly items = new Map<number, TrackedItem>();
-  private _rafId: number | null = null;
+  private pendingFrame: PendingFocusFrame | null = null;
 
   constructor(private readonly options: FocusCoordinatorOptions) {}
 
@@ -36,45 +42,60 @@ export class FocusCoordinator {
   }
 
   /**
-   * Request a focus update. Throttled via requestAnimationFrame —
-   * multiple calls within the same frame are coalesced into one.
-   * NOT idempotent across frames (by design).
+   * Request a focus update for the current gallery session.
+   * Requests within one session share a pending animation frame.
    */
   updateFocus(force: boolean = false): void {
     if (!force && !this.options.isEnabled()) {
       return;
     }
-    if (this._rafId !== null) {
+    const sessionRevision = this.options.sessionRevision();
+    if (this.pendingFrame?.sessionRevision === sessionRevision) {
       return;
-    } // already throttled
-    this._rafId = requestAnimationFrame(() => {
-      this._rafId = null;
-      const container = this.options.container();
-      if (!container) {
-        return;
-      }
-      const containerRect = container.getBoundingClientRect();
-      const selection = selectBestFocusCandidate(
-        { top: containerRect.top, height: containerRect.height },
-        this.collectItemRects(),
-        this.options.activeIndex()
-      );
-      if (!selection) {
-        return;
-      }
-      // currentIndex and focusedIndex intentionally diverge after user scroll.
-      // Always publish the measured choice: comparing only with currentIndex
-      // leaves a stale focusedIndex unchanged when navigation returns to it.
-      this.options.onFocusChange(selection.index, 'auto');
-    });
+    }
+    this.cancelPendingFrame();
+    const frame: PendingFocusFrame = {
+      id: requestAnimationFrame(() => {
+        if (this.pendingFrame !== frame) {
+          return;
+        }
+        this.pendingFrame = null;
+        if (this.options.sessionRevision() !== sessionRevision) {
+          return;
+        }
+        const container = this.options.container();
+        if (!container) {
+          return;
+        }
+        const containerRect = container.getBoundingClientRect();
+        const selection = selectBestFocusCandidate(
+          { top: containerRect.top, height: containerRect.height },
+          this.collectItemRects(),
+          this.options.activeIndex()
+        );
+        if (!selection) {
+          return;
+        }
+        // currentIndex and focusedIndex intentionally diverge after user scroll.
+        // Always publish the measured choice: comparing only with currentIndex
+        // leaves a stale focusedIndex unchanged when navigation returns to it.
+        this.options.onFocusChange(selection.index, 'auto');
+      }),
+      sessionRevision,
+    };
+    this.pendingFrame = frame;
   }
 
   cleanup(): void {
-    if (this._rafId !== null) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
+    this.cancelPendingFrame();
     this.items.clear();
+  }
+
+  private cancelPendingFrame(): void {
+    if (this.pendingFrame) {
+      cancelAnimationFrame(this.pendingFrame.id);
+      this.pendingFrame = null;
+    }
   }
 
   /** Batch DOM reads before passing immutable measurements to the pure ranker. */

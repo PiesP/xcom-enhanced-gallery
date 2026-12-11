@@ -1,6 +1,8 @@
 overrides:
   vite@*: "catalog:"
   vitest@*: "catalog:"
+  cheerio-select@2.1.0>css-what: 8.1.0
+  css-select@5.2.2>css-what: 8.1.0
 
 strictDepBuilds: true
 
