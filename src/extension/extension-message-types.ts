@@ -26,6 +26,8 @@
  *   failures.
  */
 
+export const ARCHIVE_ADMISSION_WINDOW_MS = 60_000;
+
 // ── Message types ────────────────────────────────────────────────────────────
 
 export interface DownloadRequestMessage {

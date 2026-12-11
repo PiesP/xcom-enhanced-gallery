@@ -172,7 +172,8 @@ export class MV3DownloadAdapter implements DownloadAdapter {
     let objectUrl: string;
     let requestId: string;
     try {
-      requestId = crypto.randomUUID();
+      const nonce = crypto.randomUUID();
+      requestId = archiveKey === undefined ? nonce : `${Date.now()}:${nonce}`;
       objectUrl = URL.createObjectURL(blob);
     } catch (error: unknown) {
       onObjectUrlReleased?.();

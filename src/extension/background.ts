@@ -38,6 +38,7 @@ import { isAllowedUrl } from '@shared/utils/url/url-safety';
 import { waitForDownloadComplete } from './download-completion';
 import { observeDownloadFilename } from './download-filename';
 import { DownloadTrackingStore, type PersistedDownloadRecord } from './download-tracking';
+import { ARCHIVE_ADMISSION_WINDOW_MS } from './extension-message-types';
 import type {
   DownloadArchiveStatusResponse,
   DownloadBlobStatusRequestMessage,
@@ -102,6 +103,7 @@ class DownloadOperationError extends Error {
 }
 
 const activeDownloadIds = new Map<string, TrackedDownload>();
+const archiveCancellations = new Map<number, Promise<DownloadCancellationStatus>>();
 const downloadTracking = new DownloadTrackingStore(new MV3StorageAdapter(), (operation, error) => {
   log.warn(`download-tracking-${operation}-failed`, {
     error: error instanceof Error ? error.message : String(error),
@@ -520,8 +522,6 @@ function archiveTerminalState(
   return undefined;
 }
 
-const archiveCancellations = new Map<number, Promise<DownloadCancellationStatus>>();
-
 function cancelArchiveDownload(downloadId: number): Promise<DownloadCancellationStatus> {
   const existing = archiveCancellations.get(downloadId);
   if (existing !== undefined) {
@@ -670,6 +670,63 @@ async function inspectArchiveDownload(
   }
 }
 
+function isOpenArchiveAdmission(requestId: string, now: number): boolean {
+  const issued = /^(\d{1,15}):[a-f0-9-]{36}$/.exec(requestId)?.[1];
+  const age = issued === undefined ? Number.NaN : now - Number(issued);
+  return age >= 0 && age < ARCHIVE_ADMISSION_WINDOW_MS;
+}
+
+async function reclaimOrphanedArchives(activeOwner: number): Promise<void> {
+  // The expiration is fixed by the request ID. After eviction of a closed
+  // tab's record, delayed replays remain ineligible for native allocation.
+  const now = Date.now();
+  const candidates = downloadTracking
+    .entries()
+    .filter(
+      ([requestId, record]) =>
+        record.route === 'blob' &&
+        record.ownerTabId !== undefined &&
+        record.createdAt !== undefined &&
+        now - record.createdAt >= ARCHIVE_ADMISSION_WINDOW_MS &&
+        !isOpenArchiveAdmission(requestId, now) &&
+        !downloadTracking.hasLiveAllocation(requestId)
+    );
+  if (candidates.length === 0) {
+    return;
+  }
+  try {
+    const tabs = await browserApi.tabs.query({});
+    const liveTabs = new Set(tabs.map(({ id }) => id));
+    if (!liveTabs.has(activeOwner) || liveTabs.has(undefined)) {
+      return;
+    }
+    const orphaned = [];
+    for (const candidate of candidates) {
+      const [, record] = candidate;
+      if (liveTabs.has(record.ownerTabId)) {
+        continue;
+      }
+      if (
+        record.cancellationRequested &&
+        record.downloadId !== undefined &&
+        !record.terminalState
+      ) {
+        // A native download can still own an outstanding Stop after the tab
+        // closes. Keep it unless the browser independently has no such item.
+        if ((await browserApi.downloads.search({ id: record.downloadId })).length > 0) {
+          continue;
+        }
+      }
+      orphaned.push(candidate);
+    }
+    await downloadTracking.retireOrphanedArchives(orphaned);
+  } catch (error: unknown) {
+    log.warn('download-archive-orphan-check-failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 async function runArchiveDownload(
   identity: ArchiveIdentity,
   filename: string,
@@ -682,7 +739,17 @@ async function runArchiveDownload(
   }
   await restoreTrackedDownloads();
   const urlHash = await hashDownloadUrl(objectUrl);
-  const registered = await downloadTracking.registerOwnedRequest(requestId, owner, urlHash, 'blob');
+  if (!isOpenArchiveAdmission(requestId, Date.now())) {
+    return inspectArchiveDownload(identity, sender);
+  }
+  let registered = await downloadTracking.registerOwnedRequest(requestId, owner, urlHash, 'blob');
+  if (registered === 'capacity') {
+    await reclaimOrphanedArchives(owner);
+    if (!isOpenArchiveAdmission(requestId, Date.now())) {
+      return archiveStatus(identity, 'never-started');
+    }
+    registered = await downloadTracking.registerOwnedRequest(requestId, owner, urlHash, 'blob');
+  }
   if (registered === 'capacity') {
     return archiveStatus(identity, 'never-started');
   }

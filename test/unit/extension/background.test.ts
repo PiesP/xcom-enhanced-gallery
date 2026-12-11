@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   download: vi.fn(),
   searchDownload: vi.fn(),
   waitForDownloadComplete: vi.fn(),
+  queryTabs: vi.fn(),
   downloadChangedListener: null as DownloadChangedListener | null,
   startupListener: null as StartupListener | null,
   storageValues: {} as Record<string, unknown>,
@@ -47,6 +48,7 @@ vi.mock('@platform/chrome-runtime', () => ({
       },
       onSuspend: { addListener: vi.fn(), removeListener: vi.fn() },
     },
+    tabs: { query: state.queryTabs },
     storage: {
       local: {
         get: vi.fn(async (keys: string | string[] | null) => {
@@ -131,6 +133,7 @@ beforeEach(() => {
   state.cancelDownload.mockReset().mockResolvedValue(undefined);
   state.createNotification.mockReset();
   state.download.mockReset();
+  state.queryTabs.mockReset().mockResolvedValue([]);
   state.searchDownload.mockReset().mockResolvedValue([{ id: 101, state: 'interrupted' }]);
   state.waitForDownloadComplete.mockReset().mockResolvedValue(undefined);
   state.storageSetError = null;
@@ -1026,9 +1029,10 @@ describe('background native archive handoff', () => {
   const owner = { id: 'extension-id', tab: { id: 3 }, url: 'https://x.com/home' };
   const peer = { ...owner, tab: { id: 4 } };
   const objectUrl = 'blob:https://x.com/owned-archive';
-  const request = (requestId: string) => ({
+  const freshRequestId = () => `${Date.now()}:${crypto.randomUUID()}`;
+  const request = (requestId: string, url = objectUrl) => ({
     type: 'DOWNLOAD_BLOB_URL_REQUEST',
-    payload: { requestId, objectUrl, filename: 'archive.zip', archive: true },
+    payload: { requestId, objectUrl: url, filename: 'archive.zip', archive: true },
   });
   const status = (requestId: string, cancelRequested = false, url = objectUrl) => ({
     type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
@@ -1042,7 +1046,7 @@ describe('background native archive handoff', () => {
   });
 
   it('recovers the exact native ID after restart before binding without allocating again', async () => {
-    const requestId = crypto.randomUUID();
+    const requestId = freshRequestId();
     const allocation = deferred<number>();
     state.download.mockReturnValueOnce(allocation.promise);
     const oldWorker = sendMessage(request(requestId), owner);
@@ -1071,7 +1075,7 @@ describe('background native archive handoff', () => {
   });
 
   it('preserves indeterminate custody and cancels only the original allocation', async () => {
-    const requestId = crypto.randomUUID();
+    const requestId = freshRequestId();
     const allocation = deferred<number>();
     const completion = deferred<void>();
     state.download.mockReturnValueOnce(allocation.promise);
@@ -1100,7 +1104,7 @@ describe('background native archive handoff', () => {
         payload: { requestId: crypto.randomUUID(), objectUrl, cancelRequested: true },
       })
     ).toMatchObject({ data: unknown });
-    expect(await sendMessage(request(crypto.randomUUID()), peer)).toMatchObject({
+    expect(await sendMessage(request(freshRequestId()), peer)).toMatchObject({
       success: false,
       data: unknown,
     });
@@ -1126,5 +1130,66 @@ describe('background native archive handoff', () => {
     await expect(original).resolves.toEqual({ success: false, data: cancelled });
     expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(candidate.id);
     expect(state.download).toHaveBeenCalledOnce();
+  });
+
+  it('reclaims only proven closed-tab records at capacity and refuses their expired allocation IDs', async () => {
+    const issuedAt = Date.now() - 120_000;
+    const staleId = `${issuedAt}:${crypto.randomUUID()}`;
+    const oldUrl = objectUrl + '-old';
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(oldUrl));
+    const oldHash = Buffer.from(bytes).toString('hex');
+    const rows = Object.fromEntries(
+      Array.from({ length: 199 }, (_, index) => [
+        `${issuedAt}:${crypto.randomUUID()}`,
+        {
+          route: 'blob',
+          ownerTabId: owner.tab.id,
+          urlHash: index.toString(16).padStart(64, '0'),
+          createdAt: issuedAt,
+          cancellationRequested: false,
+        },
+      ])
+    );
+    const storageKey = 'xeg.download-tracking.v1';
+    state.storageValues[storageKey] = {
+      ...rows,
+      [staleId]: {
+        route: 'blob',
+        ownerTabId: peer.tab.id,
+        urlHash: oldHash,
+        createdAt: issuedAt,
+        cancellationRequested: true,
+        downloadId: 1303,
+      },
+    };
+    state.searchDownload.mockResolvedValue([]);
+    state.queryTabs.mockResolvedValueOnce([{ id: owner.tab.id }, { id: peer.tab.id }]);
+    vi.resetModules();
+    await import('@extension/background');
+
+    expect(await sendMessage(request(freshRequestId()), owner)).toMatchObject({
+      data: { status: 'never-started' },
+    });
+    expect(state.download).not.toHaveBeenCalled();
+    expect(state.storageValues[storageKey]).toHaveProperty(staleId);
+
+    state.queryTabs.mockResolvedValueOnce([{ id: owner.tab.id }]);
+    state.download.mockResolvedValue(1304);
+    state.searchDownload.mockImplementation(async (query: { id: number }) =>
+      query.id === 1304
+        ? [{ ...query, url: objectUrl, byExtensionId: 'extension-id', state: 'complete' }]
+        : []
+    );
+    expect(await sendMessage(request(freshRequestId()), owner)).toMatchObject({
+      success: true,
+      data: { status: 'complete', downloadId: 1304 },
+    });
+    expect(state.storageValues[storageKey]).not.toHaveProperty(staleId);
+    expect(state.storageValues[storageKey]).toMatchObject(rows);
+    expect(await sendMessage(request(staleId, oldUrl), owner)).toMatchObject({
+      data: { status: 'unknown' },
+    });
+    expect(state.download).toHaveBeenCalledOnce();
+    expect(state.cancelDownload).not.toHaveBeenCalled();
   });
 });

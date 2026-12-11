@@ -22,6 +22,7 @@ export interface ChromeRuntime {
   storage: ChromeStorageModule;
   alarms: ChromeAlarmsModule;
   downloads: ChromeDownloadsModule;
+  tabs: ChromeTabsModule;
   notifications: ChromeNotificationsModule;
 }
 
@@ -59,6 +60,10 @@ export interface ChromeStorageArea {
   set(items: Record<string, unknown>, ...rest: unknown[]): Promise<void>;
   remove(keys: string | string[], ...rest: unknown[]): Promise<void>;
   getKeys(...rest: unknown[]): Promise<string[]>;
+}
+
+export interface ChromeTabsModule {
+  query(query: Record<string, never>): Promise<Array<{ id?: number }>>;
 }
 
 export interface ChromeDownloadsModule {

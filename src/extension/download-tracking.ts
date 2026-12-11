@@ -466,6 +466,27 @@ export class DownloadTrackingStore {
     });
   }
 
+  async retireOrphanedArchives(
+    candidates: ReadonlyArray<readonly [string, PersistedDownloadRecord]>
+  ): Promise<void> {
+    await this.enqueue(async () => {
+      await this.ensureLoaded();
+      let changed = false;
+      for (const [requestId, observed] of candidates) {
+        if (
+          observed.route === 'blob' &&
+          this.records.get(requestId) === observed &&
+          !this.liveOwnedAllocations.has(requestId)
+        ) {
+          changed = this.records.delete(requestId) || changed;
+        }
+      }
+      if (changed) {
+        await this.persist();
+      }
+    });
+  }
+
   private pruneOwnedRecords(): void {
     const now = this.now();
     for (const [requestId, record] of this.records) {
