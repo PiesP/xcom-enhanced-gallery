@@ -13,17 +13,20 @@ import {
 const ZIP32_LIMIT = 0xfffffffe;
 
 /** A pending read owns the supplied slab view until it settles. Zero means EOF. */
-interface Source {
+export interface Source {
   readInto(view: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<number>;
   release(): Promise<void>;
 }
+
+/** Acquisition rejected without proof that its owned input had settled. */
+export class UnsettledSourceAcquisition extends Error {}
 
 interface Member {
   readonly id: string;
   readonly name: string;
   readonly maxBytes: number;
   readonly expectedBytes?: number;
-  /** On rejection the adapter has settled acquisition. */
+  /** Use UnsettledSourceAcquisition when rejection cannot prove settlement. */
   open(signal: AbortSignal): Promise<Source>;
 }
 
@@ -185,7 +188,13 @@ export class SeekableStoreHandoff<T extends Artifact> {
             requireInteger(payloadCap, 0, ZIP32_LIMIT, 'No archive capacity for member');
             await write(offset, header);
             signal.throwIfAborted();
-            const source = await open(signal);
+            let source: Source;
+            try {
+              source = await open(signal);
+            } catch (error) {
+              if (error instanceof UnsettledSourceAcquisition) this.unsettled = true;
+              throw error;
+            }
             const { size, crc32 } = await this.withRelease(
               async () => {
                 let size = 0;
