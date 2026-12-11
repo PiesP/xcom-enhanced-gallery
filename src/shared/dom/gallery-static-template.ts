@@ -32,7 +32,10 @@ function buildGalleryNode(doc: Document, spec: StaticNode): Node {
   return element;
 }
 
-export function galleryStaticTemplate(spec: StaticNode, importNode: boolean) {
+export function galleryStaticTemplate(
+  spec: StaticNode,
+  importNode: boolean
+): (() => Node) & { cloneNode: () => Node } {
   let copy: (() => Node) | undefined;
   const clone = () => {
     if (!copy) {
