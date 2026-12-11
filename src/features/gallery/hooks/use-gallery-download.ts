@@ -495,7 +495,8 @@ export function createDownloadHandler(): GalleryDownloadHandler {
     }
     const controller = new AbortController();
     activeRecoveryController = controller;
-    const signal = controller.signal;
+    // The session can still stop a native archive once the recovery UI returns.
+    const signal = AbortSignal.any([abortController.signal, controller.signal]);
     const operationId = ++operationGeneration;
     recoveryJob = null;
     const previousOutcome = downloadState.bulkOutcome;

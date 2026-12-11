@@ -158,13 +158,19 @@ export class MV3DownloadAdapter implements DownloadAdapter {
     blob: Blob,
     filename: string,
     signal?: AbortSignal,
-    onObjectUrlReleased?: () => void
+    onObjectUrlReleased?: () => void,
+    archiveOperationKey?: string
   ): Promise<void> {
     if (signal?.aborted) {
       onObjectUrlReleased?.();
       throw getUserCancelledAbortErrorFromSignal(signal);
     }
-    const archiveKey = blob.type === 'application/zip' ? filename.toLowerCase() : undefined;
+    const archiveKey =
+      blob.type === 'application/zip'
+        ? archiveOperationKey === undefined
+          ? `filename:${filename.toLowerCase()}`
+          : `operation:${archiveOperationKey}`
+        : undefined;
     if (archiveKey !== undefined && this.pendingArchives.has(archiveKey)) {
       onObjectUrlReleased?.();
       throw new Error('A native download for this archive is still being reconciled');
@@ -222,19 +228,16 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       setTimeout(release, BLOB_URL_REVOKE_DELAY_MS);
     };
     const observeArchiveTerminal = (response: unknown): void => {
+      if (terminalObserved) {
+        return;
+      }
       const status = readArchiveTerminal(response, requestId, objectUrl);
       if (status !== undefined) {
         scheduleRelease();
         resolveArchiveTerminal(status);
       }
     };
-    const inspectStatus = async (): Promise<void> => {
-      if (terminalObserved || polling) {
-        return;
-      }
-      polling = true;
-      pollTimer = undefined;
-      const cancelRequested = signal?.aborted === true;
+    const lookupStatus = async (cancelRequested: boolean): Promise<void> => {
       let statusTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         const statusReply = browserApi.runtime.sendMessage({
@@ -272,12 +275,21 @@ export class MV3DownloadAdapter implements DownloadAdapter {
         // An unavailable worker or failed lookup cannot prove native completion.
       } finally {
         clearTimeout(statusTimer);
-        polling = false;
-        if (!terminalObserved) {
-          const delay = !cancelRequested && signal?.aborted ? 0 : pollDelayMs;
-          pollTimer = setTimeout(() => void inspectStatus(), delay);
-          pollDelayMs = Math.min(pollDelayMs * 2, 5_000);
-        }
+      }
+    };
+    const inspectStatus = async (): Promise<void> => {
+      if (terminalObserved || polling) {
+        return;
+      }
+      polling = true;
+      pollTimer = undefined;
+      const cancelRequested = signal?.aborted === true;
+      await lookupStatus(cancelRequested);
+      polling = false;
+      if (!terminalObserved) {
+        const delay = !cancelRequested && signal?.aborted ? 0 : pollDelayMs;
+        pollTimer = setTimeout(() => void inspectStatus(), delay);
+        pollDelayMs = Math.min(pollDelayMs * 2, 5_000);
       }
     };
     const startInspection = (): void => {
@@ -291,6 +303,11 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       } else {
         clearTimeout(pollTimer);
         pollTimer = undefined;
+        if (polling) {
+          // The outstanding status request sampled the signal before Stop.
+          // Send cancellation on the owned archive route while that lookup is pending.
+          void lookupStatus(true);
+        }
       }
       startInspection();
       if (!requestSettled) {

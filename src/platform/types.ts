@@ -40,7 +40,9 @@ export interface DownloadAdapter {
     blob: Blob,
     filename: string,
     signal?: AbortSignal,
-    onObjectUrlReleased?: () => void
+    onObjectUrlReleased?: () => void,
+    /** Stable selection identity for adapters that reconcile an unresolved ZIP. */
+    archiveOperationKey?: string
   ): Promise<void>;
   /**
    * Whether this runtime requires page-owned Blob handoff for a URL download.

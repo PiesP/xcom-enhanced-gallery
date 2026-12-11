@@ -160,8 +160,25 @@ function handleTrackedDownloadChange(delta: ChromeDownloadDelta): void {
 
 browserApi.downloads.onChanged.addListener(handleTrackedDownloadChange);
 
+let downloadStorageHydration: Promise<void> | undefined;
+
+/** Load persisted ownership before inspecting any native download. */
+function hydrateDownloadTracking(): Promise<void> {
+  if (downloadStorageHydration === undefined) {
+    const hydration = downloadTracking.reload().then(() => undefined);
+    downloadStorageHydration = hydration;
+    void hydration.catch(() => {
+      if (downloadStorageHydration === hydration) {
+        downloadStorageHydration = undefined;
+      }
+    });
+  }
+  return downloadStorageHydration;
+}
+
 async function restoreTrackedDownloadsFromStorage(): Promise<void> {
-  const records = await downloadTracking.reload();
+  await hydrateDownloadTracking();
+  const records = downloadTracking.entries();
   const restored = new Map<string, TrackedDownload>();
   activeDownloadIds.clear();
 
@@ -550,11 +567,26 @@ async function restoreArchiveDownload(
   };
   try {
     let item = await lookup();
-    if (item?.state === 'in_progress' && record.cancellationRequested) {
+    const getCurrent = () => {
+      const current = downloadTracking.get(requestId);
+      return current?.route === 'blob' &&
+        current.ownerTabId === record.ownerTabId &&
+        current.urlHash === record.urlHash &&
+        current.downloadId === downloadId &&
+        current.terminalState === undefined
+        ? current
+        : undefined;
+    };
+    let current = getCurrent();
+    if (current === undefined) {
+      return;
+    }
+    if (item?.state === 'in_progress' && current.cancellationRequested) {
       await cancelArchiveDownload(downloadId);
       item = await lookup();
+      current = getCurrent();
     }
-    const terminal = item && archiveTerminalState(item, record.cancellationRequested);
+    const terminal = current && item && archiveTerminalState(item, current.cancellationRequested);
     if (terminal) {
       await downloadTracking.markOwnedTerminal(requestId, terminal, 'blob');
     }
@@ -582,7 +614,9 @@ async function inspectArchiveDownload(
   }
 
   try {
-    await restoreTrackedDownloads();
+    // Archive messages validate their exact owner below. A native lookup
+    // for a different restored download must not delay this request.
+    await hydrateDownloadTracking();
     const urlHash = await hashDownloadUrl(objectUrl);
     let record = downloadTracking.get(requestId);
     if (record?.route !== 'blob' || record.ownerTabId !== owner || record.urlHash !== urlHash) {
@@ -736,7 +770,7 @@ async function runArchiveDownload(
   if (owner === undefined) {
     return archiveStatus(identity, 'unknown');
   }
-  await restoreTrackedDownloads();
+  await hydrateDownloadTracking();
   const urlHash = await hashDownloadUrl(objectUrl);
   if (!isOpenArchiveAdmission(requestId, Date.now())) {
     return inspectArchiveDownload(identity, sender);

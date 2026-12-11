@@ -1131,6 +1131,62 @@ describe('createDownloadHandler bulk resource limits', () => {
     expect(state.downloadFailedEntries).toHaveBeenCalledOnce();
   });
 
+  it.each(['close', 'session replacement'] as const)(
+    'propagates %s to a supplementary archive after its UI wait times out',
+    async (sessionEnd) => {
+      state.downloadBulk.mockResolvedValueOnce({
+        success: true,
+        status: 'partial',
+        filesProcessed: 2,
+        filesSuccessful: 1,
+        filename: 'gallery.zip',
+        failedEntries: [
+          {
+            index: 0,
+            url: 'https://example.test/first.jpg',
+            filename: 'first.jpg',
+            error: 'failed',
+          },
+        ],
+        code: 'NONE',
+      });
+      state.downloadFailedEntries.mockResolvedValueOnce({
+        success: false,
+        status: 'error',
+        filesProcessed: 1,
+        filesSuccessful: 1,
+        error: 'Browser archive download state is unknown',
+        code: 'ALL_FAILED',
+      });
+      const handler = createDownloadHandler();
+      await handler.handleDownload('all');
+      await handler.recoverFailedEntries();
+      expect(state.status).toBe('error');
+      expect(state.bulkOutcome).toMatchObject({ reason: 'zipSaveFailed', supplementary: true });
+      const signal = state.downloadFailedEntries.mock.calls[0]?.[3]?.signal as AbortSignal;
+      expect(signal.aborted).toBe(false);
+
+      if (sessionEnd === 'session replacement') {
+        state.sessionRevision += 1;
+      }
+      handler.cancelDownloads();
+      expect(signal.aborted).toBe(true);
+      expect(state.bulkOutcome).toBeNull();
+
+      state.downloadBulk.mockResolvedValueOnce({
+        success: true,
+        status: 'success',
+        filesProcessed: 2,
+        filesSuccessful: 2,
+        filename: 'next.zip',
+        code: 'NONE',
+      });
+      await handler.handleDownload('all');
+      expect(state.downloadBulk.mock.calls[1]?.[1]?.signal.aborted).toBe(false);
+      expect(state.status).toBe('handedOff');
+    }
+  );
+
   it.each(['throw', 'cancel'] as const)(
     'retires the in-flight recovery marker after an adapter %s before another ZIP starts',
     async (result) => {

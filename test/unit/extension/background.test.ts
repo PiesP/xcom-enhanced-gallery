@@ -1074,6 +1074,70 @@ describe('background native archive handoff', () => {
     await oldWorker;
   });
 
+  it('can cancel a hydrated owned archive while a peer restoration lookup is held', async () => {
+    const requestId = freshRequestId();
+    const peerRequestId = freshRequestId();
+    const peerUrl = objectUrl + '-peer';
+    const ownerId = 1311;
+    const peerId = 1312;
+    const storageKey = 'xeg.download-tracking.v1';
+    const archivedRecord = async (ownerTabId: number, downloadId: number, url: string) => ({
+      route: 'blob',
+      ownerTabId,
+      downloadId,
+      urlHash: Buffer.from(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url))
+      ).toString('hex'),
+      cancellationRequested: false,
+      createdAt: Date.now(),
+    });
+    state.storageValues[storageKey] = {
+      [peerRequestId]: await archivedRecord(peer.tab.id, peerId, peerUrl),
+      [requestId]: await archivedRecord(owner.tab.id, ownerId, objectUrl),
+    };
+    const peerLookup = deferred<unknown[]>();
+    const peerLookupStarted = deferred<void>();
+    const peerItem = {
+      id: peerId,
+      url: peerUrl,
+      byExtensionId: 'extension-id',
+      state: 'in_progress',
+    };
+    let ownerItem = { ...peerItem, id: ownerId, url: objectUrl, error: '' };
+    state.searchDownload.mockImplementation(async ({ id }: { id: number }) => {
+      if (id === peerId) {
+        peerLookupStarted.resolve();
+        return peerLookup.promise;
+      }
+      return id === ownerId ? [ownerItem] : [];
+    });
+    state.cancelDownload.mockImplementation(async () => {
+      ownerItem = { ...ownerItem, state: 'interrupted', error: 'USER_CANCELED' };
+    });
+    vi.resetModules();
+    await import('@extension/background');
+    await peerLookupStarted.promise;
+    const stop = sendMessage(status(requestId, true), owner);
+    try {
+      await vi.waitFor(
+        () => expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(ownerId),
+        { timeout: 1_000 }
+      );
+      expect(await stop).toEqual({
+        success: true,
+        data: { requestId, objectUrl, downloadId: ownerId, status: 'cancelled' },
+      });
+      expect(state.storageValues[storageKey]).toMatchObject({
+        [peerRequestId]: { downloadId: peerId, cancellationRequested: false },
+      });
+      expect(state.download).not.toHaveBeenCalled();
+    } finally {
+      peerLookup.resolve([peerItem]);
+      await stop;
+      await state.startupListener?.();
+    }
+  });
+
   it('preserves indeterminate custody and cancels only the original allocation', async () => {
     const requestId = freshRequestId();
     const allocation = deferred<number>();
@@ -1113,23 +1177,52 @@ describe('background native archive handoff', () => {
 
     allocation.resolve(candidate.id);
     await vi.waitFor(() => expect(state.waitForDownloadComplete).toHaveBeenCalledOnce());
-    expect(await sendMessage(status(requestId), owner)).toMatchObject({
-      data: { status: 'active' },
-    });
+    const peerId = freshRequestId();
+    const peerItem = { ...candidate, id: 1305, url: objectUrl + '-peer' };
+    const peerCompletion = deferred<void>();
+    state.download.mockResolvedValueOnce(peerItem.id);
+    state.waitForDownloadComplete.mockReturnValueOnce(peerCompletion.promise);
+    const peerDownload = sendMessage(request(peerId, peerItem.url), peer);
+    await vi.waitFor(() => expect(state.waitForDownloadComplete).toHaveBeenCalledTimes(2));
+
+    const lookupStarted = deferred<void>();
+    const heldLookup = deferred<(typeof candidate)[]>();
+    let ownerItem = { ...candidate, error: '' };
+    state.searchDownload
+      .mockImplementationOnce(() => {
+        lookupStarted.resolve();
+        return heldLookup.promise;
+      })
+      .mockImplementation(async ({ id }: { id: number }) =>
+        id === ownerItem.id ? [ownerItem] : id === peerItem.id ? [peerItem] : []
+      );
+    const ordinaryStatus = sendMessage(status(requestId), owner);
+    await lookupStarted.promise;
     state.cancelDownload.mockImplementation(async () => {
-      state.searchDownload.mockResolvedValue([
-        { ...candidate, state: 'interrupted', error: 'USER_CANCELED' },
-      ]);
+      ownerItem = { ...ownerItem, state: 'interrupted', error: 'USER_CANCELED' };
     });
     const cancelled = { requestId, objectUrl, downloadId: candidate.id, status: 'cancelled' };
     expect(await sendMessage(status(requestId, true), owner)).toEqual({
       success: true,
       data: cancelled,
     });
+    heldLookup.resolve([candidate]);
+    await ordinaryStatus;
+
+    expect(await sendMessage(status(peerId, false, peerItem.url), peer)).toMatchObject({
+      data: { downloadId: peerItem.id, status: 'active' },
+    });
+    peerItem.state = 'complete';
+    peerCompletion.resolve();
+    await expect(peerDownload).resolves.toMatchObject({
+      success: true,
+      data: { downloadId: peerItem.id, status: 'complete' },
+    });
+
     completion.reject(new Error('interrupted'));
     await expect(original).resolves.toEqual({ success: false, data: cancelled });
     expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(candidate.id);
-    expect(state.download).toHaveBeenCalledOnce();
+    expect(state.download).toHaveBeenCalledTimes(2);
   });
 
   it('reclaims only proven closed-tab records at capacity and refuses their expired allocation IDs', async () => {

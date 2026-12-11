@@ -1,4 +1,9 @@
-import { DOWNLOAD_TIMEOUT_MS } from '@constants/performance';
+import { BLOB_URL_REVOKE_DELAY_MS, DOWNLOAD_TIMEOUT_MS } from '@constants/performance';
+import type {
+  DownloadArchiveStatusResponse,
+  DownloadBlobStatusRequestMessage,
+  DownloadBlobUrlRequestMessage,
+} from '@extension/extension-message-types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 const { sendMessage } = vi.hoisted(() => ({
@@ -658,3 +663,91 @@ it('reconciles a lost archive response and releases the original Blob URL exactl
     vi.restoreAllMocks();
   }
 });
+
+it.each(['cancel reply first', 'ordinary reply first', 'terminal before Stop'] as const)(
+  'preserves exact archive ownership with %s',
+  async (order) => {
+    vi.useFakeTimers();
+    const objectUrl = 'blob:https://x.com/held-archive';
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue(objectUrl);
+    const release = vi.fn();
+    const retryRelease = vi.fn();
+    const heldStatus = Promise.withResolvers<unknown>();
+    const stopStatus = Promise.withResolvers<unknown>();
+    const dispatched = Promise.withResolvers<unknown>();
+    sendMessage
+      .mockReset()
+      .mockImplementation(
+        (message: DownloadBlobStatusRequestMessage | DownloadBlobUrlRequestMessage) => {
+          if (message.type === 'DOWNLOAD_BLOB_URL_REQUEST') {
+            return dispatched.promise;
+          }
+          return message.payload.cancelRequested ? stopStatus.promise : heldStatus.promise;
+        }
+      );
+    try {
+      const adapter = new MV3DownloadAdapter();
+      const abort = new AbortController();
+      const zip = new Blob(['zip'], { type: 'application/zip' });
+      const result = adapter.downloadBlob(zip, 'Owner.zip', abort.signal, release);
+      const outcome = result.catch((error: unknown) => error);
+      const { requestId } = sendMessage.mock.calls[0]![0].payload;
+      const statusRequest = {
+        type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
+        payload: { requestId, objectUrl, archive: true },
+      };
+      const terminal = (status: DownloadArchiveStatusResponse['status']) => ({
+        success: true,
+        data: { requestId, objectUrl, downloadId: 1402, status },
+      });
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(sendMessage).toHaveBeenLastCalledWith(statusRequest);
+      if (order === 'terminal before Stop') {
+        heldStatus.resolve(terminal('complete'));
+        expect(await outcome).toBeUndefined();
+        abort.abort();
+        expect(sendMessage).toHaveBeenCalledTimes(2);
+      } else {
+        abort.abort();
+        expect(await outcome).toMatchObject({ name: 'AbortError' });
+        // The ordinary status promise is still held and no time has elapsed.
+        expect(sendMessage).toHaveBeenLastCalledWith({
+          ...statusRequest,
+          payload: { ...statusRequest.payload, cancelRequested: true },
+        });
+        await expect(
+          adapter.downloadBlob(zip, 'owner.ZIP', undefined, retryRelease)
+        ).rejects.toThrow('still being reconciled');
+        expect(createUrl).toHaveBeenCalledOnce();
+        expect(retryRelease).toHaveBeenCalledOnce();
+        expect(release).not.toHaveBeenCalled();
+
+        if (order === 'cancel reply first') {
+          stopStatus.resolve(terminal('cancelled'));
+        } else {
+          heldStatus.resolve(terminal('complete'));
+        }
+      }
+      await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(objectUrl);
+      expect(release).toHaveBeenCalledOnce();
+
+      const messagesAtRelease = sendMessage.mock.calls.length;
+      heldStatus.resolve(terminal('complete'));
+      stopStatus.resolve(terminal('cancelled'));
+      dispatched.resolve(terminal('complete'));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sendMessage).toHaveBeenCalledTimes(messagesAtRelease);
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(objectUrl);
+      expect(release).toHaveBeenCalledOnce();
+      expect(
+        sendMessage.mock.calls.filter(([message]) => message.type === 'DOWNLOAD_BLOB_URL_REQUEST')
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  }
+);
