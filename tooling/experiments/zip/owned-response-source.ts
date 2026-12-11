@@ -21,12 +21,16 @@ export async function openOwnedResponseSource(
   try {
     response = await acquire(owner);
   } catch (error) {
-    if (error instanceof UnsettledSourceAcquisition) throw error;
+    if (error instanceof UnsettledSourceAcquisition) {
+      throw error;
+    }
     owner.throwIfAborted();
     throw error;
   }
   const body = response.body;
-  if (body?.locked) throw new UnsettledSourceAcquisition('Response body is already owned');
+  if (body?.locked) {
+    throw new UnsettledSourceAcquisition('Response body is already owned');
+  }
   if (!response.ok || !body || response.bodyUsed) {
     await settleAcquisition(() => body?.cancel(owner.reason));
     owner.throwIfAborted();
@@ -56,7 +60,9 @@ export async function openOwnedResponseSource(
             // A failure of the underlying cancel operation has a closed stream
             // and must be reported to the archive owner.
             const end = await streamEnd;
-            if (end.status !== 'errored' || end.error !== error) throw error;
+            if (end.status !== 'errored' || end.error !== error) {
+              throw error;
+            }
           }
         }
       } finally {
@@ -78,9 +84,13 @@ export async function openOwnedResponseSource(
 
   return {
     async readInto(view, signal) {
-      if (signal !== owner) throw new TypeError('Response body owner changed');
+      if (signal !== owner) {
+        throw new TypeError('Response body owner changed');
+      }
       owner.throwIfAborted();
-      if (ended) return 0;
+      if (ended) {
+        return 0;
+      }
       if (terminal || reading || view.byteLength === 0) {
         throw new TypeError('Response body cannot accept this read');
       }
@@ -89,7 +99,9 @@ export async function openOwnedResponseSource(
         while (!chunk || offset === chunk.byteLength) {
           const next = await reader.read();
           owner.throwIfAborted();
-          if (terminal) throw new TypeError('Response body released during read');
+          if (terminal) {
+            throw new TypeError('Response body released during read');
+          }
           if (next.done) {
             ended = true;
             await finish(false);
@@ -101,7 +113,9 @@ export async function openOwnedResponseSource(
         const count = Math.min(view.byteLength, chunk.byteLength - offset);
         view.set(chunk.subarray(offset, offset + count));
         offset += count;
-        if (offset === chunk.byteLength) chunk = undefined;
+        if (offset === chunk.byteLength) {
+          chunk = undefined;
+        }
         return count;
       } catch (error) {
         owner.throwIfAborted();

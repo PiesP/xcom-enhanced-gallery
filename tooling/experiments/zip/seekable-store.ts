@@ -192,7 +192,9 @@ export class SeekableStoreHandoff<T extends Artifact> {
             try {
               source = await open(signal);
             } catch (error) {
-              if (error instanceof UnsettledSourceAcquisition) this.unsettled = true;
+              if (error instanceof UnsettledSourceAcquisition) {
+                this.unsettled = true;
+              }
               throw error;
             }
             const { size, crc32 } = await this.withRelease(
