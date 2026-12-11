@@ -54,7 +54,7 @@ export const ja: LanguageStrings = {
     videoClickHelp:
       '対象の動画クリックの動作を選びます。ギャラリーでは保存済みの音声設定を使い、別の一時停止したプレーヤーを最初から開きます。閉じてもXでの再生は自動的に再開しません。通常のプレーヤー操作はXで行います。',
     videoClickSaveError:
-      '動画のクリック設定を保存できませんでした。現在の設定が引き続き有効です。もう一度お試しください。',
+      '動画のクリック設定が保存されたことを確認できませんでした。もう一度お試しください。',
     unsavedSettings: '設定は現在のセッションで有効ですが、保存されていません。',
     unsavedSession: 'このセッションに適用中・未保存',
     retrySettingsSave: '保存を再試行',
@@ -82,7 +82,7 @@ export const ja: LanguageStrings = {
         mismatch: '取得したメディアが選択した項目と一致しません。',
         cancelled: 'メディアの読み込みがキャンセルされました。',
         nativeVideoRecovery:
-          'Xの動画の再生・一時停止ボタンを使うか、Alt+Shift+Vを押して動画のクリックをXで処理してください。',
+          '「動画のクリックをXで処理」を選ぶかAlt+Shift+Vを押してから、動画の操作ボタンを使ってください。',
         nativeVideoControls: '視聴を続けるには、Xの動画の再生・一時停止ボタンを使ってください。',
         nativeVideoEnabled:
           '動画のクリックはXで処理されます。再びギャラリーを使うには、ギャラリー設定の「動画のクリック」を変更してください。',

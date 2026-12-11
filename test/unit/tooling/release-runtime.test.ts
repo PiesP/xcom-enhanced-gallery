@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vite-plus/test';
 
 const root = resolve(import.meta.dirname, '../../..');
 const setupProject =
-  'PiesP/browser-core/automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc';
+  'PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e';
 const release = readFileSync(resolve(root, '.github/workflows/release.yaml'), 'utf8');
 
 describe('release runtime selection', () => {
@@ -16,10 +16,10 @@ describe('release runtime selection', () => {
       packageManager: string;
     };
     expect(pin).toMatch(/^\d+\.\d+\.\d+\n$/);
-    expect(pin.trim()).toBe('26.13.1');
+    expect(pin.trim()).toBe('26.15.0');
     expect(manifest.volta).toBeUndefined();
-    expect(manifest.engines.node).toContain('>=26.13.1');
-    expect(manifest.packageManager).toBe('pnpm@12.22.0');
+    expect(manifest.engines.node).toContain('>=26.15.0');
+    expect(manifest.packageManager).toBe('pnpm@12.28.0');
   });
 
   it('verifies the protected tag before installing its dependency graph', () => {

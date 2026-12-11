@@ -93,9 +93,10 @@ export function ErrorBoundary(props: ErrorBoundaryProps): JSXElement {
   let autoResetTimer: ReturnType<typeof setTimeout> | undefined;
   let recoveryFocus: HTMLElement | null = null;
 
+  const trackLanguage = () => local.lang;
   const translatedError = createMemo(() => {
     const error = caughtError();
-    void local.lang;
+    trackLanguage();
     return error === undefined ? undefined : translateError(error);
   });
 
@@ -174,7 +175,7 @@ export function ErrorBoundary(props: ErrorBoundaryProps): JSXElement {
   const translate = (key: TranslationKey, fallback: string): string => {
     // Track the language prop so labels refresh if settings change while the
     // modeless recovery surface is visible.
-    void local.lang;
+    trackLanguage();
     try {
       return getLanguageService().translate(key);
     } catch {

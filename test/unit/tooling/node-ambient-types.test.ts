@@ -221,12 +221,12 @@ describe('Oxlint browser Node-import boundary', () => {
     ["export type { Stats } from 'node:fs';\n", "export type { Accessor } from 'solid-js';\n"],
     ["export type { Stats } from 'fs';\n", "export type { Accessor } from 'solid-js';\n"],
     [
-      "export const load = () => import('node:fs');\n",
-      "export const load = () => import('solid-js');\n",
+      "export const load = (): Promise<unknown> => import('node:fs');\n",
+      "export const load = (): Promise<unknown> => import('solid-js');\n",
     ],
     [
-      "export const load = () => import('fs');\n",
-      "export const load = () => import('solid-js');\n",
+      "export const load = (): Promise<unknown> => import('fs');\n",
+      "export const load = (): Promise<unknown> => import('solid-js');\n",
     ],
   ] as const;
   for (const [index, [invalid, valid]] of cases.entries()) {
@@ -244,4 +244,16 @@ describe('Oxlint browser Node-import boundary', () => {
       });
     });
   }
+
+  it('requires an explicit exported return type in browser source', () => {
+    withLintProbe((replace) => {
+      const blocked = replace('export function count() { return 1; }\n');
+      expect(blocked.status).toBe(1);
+      expect(blocked.report.diagnostics).toEqual([
+        expect.objectContaining({ code: 'typescript(explicit-module-boundary-types)' }),
+      ]);
+      const accepted = replace('export function count(): number { return 1; }\n');
+      expect(accepted.status, JSON.stringify(accepted.report.diagnostics)).toBe(0);
+    });
+  });
 });

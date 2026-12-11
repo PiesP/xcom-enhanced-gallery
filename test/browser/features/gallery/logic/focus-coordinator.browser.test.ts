@@ -39,6 +39,7 @@ describe('FocusCoordinator for mixed-size media', () => {
       isEnabled: () => true,
       container: () => container,
       activeIndex: () => 1,
+      sessionRevision: () => 0,
       onFocusChange,
     });
     coordinator.registerItem(0, photo);
@@ -86,6 +87,7 @@ describe('FocusCoordinator for mixed-size media', () => {
       isEnabled: () => true,
       container: () => container,
       activeIndex: () => 0,
+      sessionRevision: () => 0,
       onFocusChange,
     });
     coordinator.registerItem(0, first);

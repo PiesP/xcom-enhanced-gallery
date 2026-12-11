@@ -118,6 +118,9 @@ export function inspectStaticTemplate(source: string): {
       if (
         member(callee, 'insertAdjacentHTML') ||
         member(callee, 'createContextualFragment') ||
+        member(callee, 'setHTMLUnsafe') ||
+        member(callee, 'parseHTMLUnsafe') ||
+        member(callee, 'parseFromString') ||
         member(callee, 'write') ||
         member(callee, 'writeln')
       ) {

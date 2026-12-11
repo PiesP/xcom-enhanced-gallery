@@ -24,12 +24,12 @@ player's current intent instead.
 
 Extraction can take time or fail even when X's video is playing. While extraction
 is pending, XEG does not pause the host. A failure reports its specific cause and
-offers native-player recovery: use X's video play/pause controls to continue
-watching, or press **Alt+Shift+V** after the failed video click to save `block-all`.
-The shortcut is available for the current failure when settings are loaded,
-ignores synthetic input and editable fields, and expires on a new media click,
-close, navigation or cleanup. Change **Video clicks** in gallery settings to restore another
-mode. XEG does not replay the intercepted click or replace an unconfirmed
+offers native-player recovery. Choose **Keep video clicks in X** in the failure
+notice or press **Alt+Shift+V** to save `block-all`, then use X's video controls.
+These actions require loaded settings and trusted input. The shortcut ignores
+editable fields. Both actions expire on a new media click, close, navigation or
+cleanup. Change **Video clicks** in gallery settings to restore another mode.
+XEG does not replay the intercepted click or replace an unconfirmed
 video with a poster, a different attachment, or an unknown streaming source.
 
 While the modal is mounted, XEG pauses host videos on opening, later playback,

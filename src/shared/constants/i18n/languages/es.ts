@@ -54,7 +54,7 @@ export const es: LanguageStrings = {
     videoClickHelp:
       'Elige dónde se gestionan los clics de vídeo admitidos. La galería abre otro reproductor, pausado desde el principio, con sus preferencias de audio guardadas. Al cerrarla, X no reanuda la reproducción automáticamente. Los controles habituales del reproductor siguen en X.',
     videoClickSaveError:
-      'No se pudo guardar la opción de clics en vídeos. La configuración actual sigue activa. Inténtalo de nuevo.',
+      'No se pudo confirmar que se guardó la opción de clics en vídeos. Inténtalo de nuevo.',
     unsavedSettings: 'Los ajustes están activos en esta sesión, pero no se guardaron.',
     unsavedSession: 'Activo en esta sesión · sin guardar',
     retrySettingsSave: 'Reintentar guardado',
@@ -81,7 +81,7 @@ export const es: LanguageStrings = {
         mismatch: 'El contenido recibido no coincide con el elemento seleccionado.',
         cancelled: 'Se canceló la carga del contenido multimedia.',
         nativeVideoRecovery:
-          'Usa los controles de reproducción y pausa del vídeo en X o pulsa Alt+Shift+V para mantener los clics en X.',
+          'Elige «Mantener los clics en X» o pulsa Alt+Shift+V y luego usa los controles del vídeo.',
         nativeVideoControls:
           'Usa los controles de reproducción y pausa del vídeo en X para seguir viendo.',
         nativeVideoEnabled:

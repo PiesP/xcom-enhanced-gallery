@@ -599,6 +599,446 @@ test('loads the Chrome extension and scopes article-less tile recovery with tear
   }
 });
 
+test('loads the Chrome extension and pans the active clipped image with a mouse', async ({
+  browserName,
+}, testInfo) => {
+  test.skip(browserName !== 'chromium', 'Chrome extension loading requires Chromium');
+  const userDataDir = mkdtempSync(join(tmpdir(), 'xeg-pan-extension-'));
+  let context: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: 'chromium',
+      headless: true,
+      viewport: { width: 900, height: 600 },
+      deviceScaleFactor: 1.25,
+      args: [
+        `--disable-extensions-except=${CHROME_EXTENSION_DIR}`,
+        `--load-extension=${CHROME_EXTENSION_DIR}`,
+      ],
+    });
+    await context.route('https://x.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'text/html', body: INSTALLED_GALLERY_HTML })
+    );
+    await context.route('https://pbs.twimg.com/**', (route) => {
+      const wide = route.request().url().includes('GkE1234ABCDEF');
+      const width = wide ? 1500 : 520;
+      const height = wide ? 1000 : 1200;
+      return route.fulfill({
+        contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+          <rect width="100%" height="100%" fill="#315986"/>
+          <rect x="8" y="8" width="${width - 16}" height="${height - 16}" fill="#c98042"/>
+        </svg>`,
+      });
+    });
+
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        errors.push(message.text());
+      }
+    });
+    await page.goto('https://x.com/testuser/status/1234567890123456789');
+    await expect(page.locator('html')).toHaveAttribute('data-xeg-gallery-ready', 'true');
+    await page.locator('[data-testid="tweetPhoto"] img').first().click();
+
+    const gallery = page.locator('[data-xeg-gallery-container]');
+    const items = gallery.locator('[data-gallery-element="items"]');
+    const first = items.locator('[data-index="0"]');
+    const firstImage = first.locator('img');
+    const setMode = async (name: string, mode: string): Promise<void> => {
+      const button = gallery.getByRole('button', { name, exact: true });
+      await button.click();
+      await expect(first).toHaveAttribute('data-fit-mode', mode);
+    };
+    const position = () => items.evaluate((root) => ({ x: root.scrollLeft, y: root.scrollTop }));
+    const edges = () =>
+      firstImage.evaluate((image) => {
+        const root = image.closest<HTMLElement>('[data-gallery-element="items"]')!;
+        const frame = root.getBoundingClientRect();
+        const media = image.getBoundingClientRect();
+        const left = frame.left + root.clientLeft;
+        const top = frame.top + root.clientTop;
+        return {
+          left: media.left - left,
+          top: media.top - top,
+          right: media.right - left - root.clientWidth,
+          bottom: media.bottom - top - root.clientHeight,
+          width: media.width,
+          height: media.height,
+        };
+      });
+    const drag = async (from: [number, number], to: [number, number]): Promise<void> => {
+      await page.mouse.move(...from);
+      await page.mouse.down();
+      await page.mouse.move(...to, { steps: 8 });
+      await page.mouse.up();
+    };
+    await expect(first).toHaveAttribute('data-media-loaded', 'true');
+    await setMode('Original', 'original');
+    await expect.poll(edges).toMatchObject({ width: 1500, height: 1000 });
+    const initial = await edges();
+    expect(initial.left).toBeGreaterThanOrEqual(-1);
+    expect(initial.top).toBeGreaterThanOrEqual(-1);
+
+    const firstAction = firstImage.locator('..');
+    await firstAction.evaluate((button) => {
+      button.addEventListener('click', (event) => {
+        button.dataset.clickDetail = String((event as MouseEvent).detail);
+      });
+    });
+    await firstImage.evaluate((image: HTMLImageElement) => {
+      image.addEventListener('gotpointercapture', (event) => {
+        image.dataset.capturedPointer = String(event.pointerId);
+      });
+      image.addEventListener('lostpointercapture', () => delete image.dataset.capturedPointer);
+    });
+
+    await drag([800, 515], [50, 100]);
+    await expect.poll(async () => (await edges()).right).toBeLessThanOrEqual(1);
+    await drag([450, 520], [450, 140]);
+    await expect.poll(async () => (await edges()).bottom).toBeLessThanOrEqual(1);
+    expect((await position()).x).toBeGreaterThan(500);
+    expect((await position()).y).toBeGreaterThan(300);
+    await expect(firstAction).not.toHaveAttribute('data-click-detail', /./u);
+    await expect(first).toHaveAttribute('data-media-active', 'true');
+    await testInfo.attach('original-image-far-edges', {
+      body: await page.screenshot(),
+      contentType: 'image/png',
+    });
+
+    await drag([100, 190], [850, 690]);
+    await expect.poll(async () => (await edges()).left).toBeGreaterThanOrEqual(-1);
+    await expect.poll(async () => (await edges()).top).toBeGreaterThanOrEqual(-1);
+    await expect(firstAction).not.toHaveAttribute('data-click-detail', /./u);
+    await expect(gallery).toBeVisible();
+
+    // Sub-threshold jitter and keyboard activation still produce native clicks.
+    await drag([240, 325], [242, 326]);
+    await expect(firstAction).toHaveAttribute('data-click-detail', '1');
+    await expect(firstAction).toBeFocused();
+    // Each activation starts a view transition that can temporarily intercept the next input.
+    await page.evaluate(() => document.activeViewTransition?.finished);
+    await page.keyboard.press('Enter');
+    await expect(firstAction).toHaveAttribute('data-click-detail', '0');
+
+    await page.evaluate(() => document.activeViewTransition?.finished);
+    await page.setViewportSize({ width: 980, height: 700 });
+    await expect(items).toHaveCSS('--xeg-viewport-w', '980px');
+    await expect
+      .poll(() => firstImage.evaluate((image) => document.elementFromPoint(790, 520) === image))
+      .toBe(true);
+    await page.mouse.move(790, 520);
+    await page.mouse.down();
+    await page.mouse.move(570, 380, { steps: 4 });
+    await expect(firstImage).toHaveAttribute('data-captured-pointer', /^\d+$/u);
+    const captured = await position();
+    expect(captured.x).toBeGreaterThan(150);
+    await firstImage.evaluate((image) =>
+      image.releasePointerCapture(Number(image.dataset.capturedPointer))
+    );
+    await page.mouse.move(390, 320);
+    await expect(firstImage).not.toHaveAttribute('data-captured-pointer', /./u);
+    expect(await position()).toEqual(captured);
+    await page.mouse.up();
+    await expect(firstAction).toHaveAttribute('data-click-detail', '0');
+
+    await page.mouse.move(790, 520);
+    await page.mouse.down();
+    await page.mouse.move(410, 250, { steps: 4 });
+    await expect(firstImage).toHaveAttribute('data-captured-pointer', /^\d+$/u);
+    await page.keyboard.press('ArrowRight');
+    const second = items.locator('[data-index="1"]');
+    await expect(second).toHaveAttribute('data-media-active', 'true');
+    await page.mouse.move(290, 190);
+    await page.mouse.up();
+    await expect(second).toHaveAttribute('data-media-active', 'true');
+    await expect(firstImage).not.toHaveAttribute('data-captured-pointer', /./u);
+    await expect(gallery).toBeVisible();
+
+    // The next image fits horizontally, even though item zero still widens the scrollport.
+    await expect(second).toHaveAttribute('data-media-loaded', 'true');
+    await expect
+      .poll(() =>
+        second.locator('img').evaluate((image) => document.elementFromPoint(450, 570) === image)
+      )
+      .toBe(true);
+    const tallAnchor = await position();
+    await drag([450, 570], [270, 300]);
+    await expect.poll(async () => (await position()).y).toBeGreaterThan(tallAnchor.y + 200);
+    expect((await position()).x).toBe(tallAnchor.x);
+
+    await page.mouse.move(490, 10);
+    await setMode('Fit Width', 'fitWidth');
+    await page.keyboard.press('ArrowLeft');
+    await expect(first).toHaveAttribute('data-media-active', 'true');
+    await expect.poll(async () => (await position()).y).toBeLessThanOrEqual(1);
+    // The row offset clips the bottom of this Fit Width image even though its own height fits.
+    await expect.poll(async () => (await edges()).bottom).toBeGreaterThan(1);
+    await firstAction.evaluate((button) => delete button.dataset.clickDetail);
+    await drag([750, 490], [310, 300]);
+    await expect.poll(async () => Math.abs((await edges()).bottom)).toBeLessThanOrEqual(1);
+    expect((await edges()).top).toBeGreaterThanOrEqual(-1);
+    await expect(firstAction).not.toHaveAttribute('data-click-detail', /./u);
+
+    const fitted = await position();
+    await drag([240, 325], [242, 326]);
+    await expect(firstAction).toHaveAttribute('data-click-detail', '1');
+    expect(await position()).toEqual(fitted);
+    await page.evaluate(() => document.activeViewTransition?.finished);
+
+    await page.keyboard.press('Escape');
+    await expect(gallery).toHaveCount(0);
+    await page.locator('[data-testid="tweetPhoto"] img').first().click();
+    await expect(first).toHaveAttribute('data-media-loaded', 'true');
+    await setMode('Original', 'original');
+    await expect.poll(edges).toMatchObject({ width: 1500, height: 1000 });
+    const reopened = await position();
+    await drag([750, 520], [310, 300]);
+    await expect.poll(async () => (await position()).x).toBeGreaterThan(reopened.x + 300);
+    expect(errors).toEqual([]);
+  } finally {
+    await context?.close();
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test('loads the Chrome extension and routes playing and paused inline video clicks', async ({
+  browserName,
+}) => {
+  test.skip(browserName !== 'chromium', 'Chrome extension loading requires Chromium');
+  const userDataDir = mkdtempSync(join(tmpdir(), 'xeg-inline-video-extension-'));
+  let context: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: 'chromium',
+      headless: true,
+      args: [
+        `--disable-extensions-except=${CHROME_EXTENSION_DIR}`,
+        `--load-extension=${CHROME_EXTENSION_DIR}`,
+      ],
+    });
+    const fixture = resolve(import.meta.dirname, '../fixtures');
+    const html = readFileSync(join(fixture, 'installed-inline-video-click-page.html'), 'utf8');
+    const videoBytes = readFileSync(join(fixture, 'installed-native-controls-av.mp4'));
+    const owner = '8888888888888888882';
+    const postUrl = `https://x.com/video_clicks/status/${owner}`;
+    const source = `https://video.twimg.com/ext_tw_video/${owner}/pu/vid/320x180/inline.mp4`;
+    const owners: string[] = [];
+    await context.route('https://x.com/**', (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/TweetResultByRestId')) {
+        owners.push(JSON.parse(url.searchParams.get('variables') ?? '{}').tweetId);
+        return route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
+      }
+      return route.fulfill({ status: 200, contentType: 'text/html', body: html });
+    });
+    await context.route(source, (route) =>
+      route.fulfill({ status: 200, contentType: 'video/mp4', body: videoBytes })
+    );
+
+    const background = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    const gallery = page.locator('[data-xeg-gallery-container]');
+    const surface = page.locator('#surface');
+    const mediaState = () =>
+      surface.evaluate((element: HTMLVideoElement) => ({
+        paused: element.paused,
+        currentTime: element.currentTime,
+        width: element.videoWidth,
+      }));
+    const expectTrustedTarget = (id: string) =>
+      expect(page.locator('body')).toHaveAttribute('data-trusted-target', id);
+    const openPost = async (scenario: string, playing: boolean) => {
+      const url = `${postUrl}?test=${scenario}`;
+      await page.goto(url);
+      await expect(page.locator('html')).toHaveAttribute('data-xeg-gallery-ready', 'true');
+      await expect.poll(mediaState).toMatchObject({ paused: true, width: 320 });
+      if (playing) {
+        await surface.evaluate((element: HTMLVideoElement) => element.play());
+        await expect.poll(async () => (await mediaState()).currentTime).toBeGreaterThan(0.1);
+      }
+      await expect(surface).toHaveJSProperty('paused', !playing);
+      return url;
+    };
+    const expectGallerySelection = async (before: number) => {
+      const selected = gallery.locator('video');
+      await expect(gallery).toBeVisible();
+      await expect(selected).toHaveAttribute('src', source);
+      await expect(selected).toHaveJSProperty('paused', true);
+      await expect(selected).toHaveJSProperty('currentTime', 0);
+      await expect(surface).toHaveJSProperty('paused', true);
+      expect(owners.slice(before)).toEqual([owner]);
+      await page.keyboard.press('Escape');
+      await expect(gallery).toHaveCount(0);
+      await expect(surface).toHaveJSProperty('paused', true);
+    };
+
+    for (const mode of ['block-controls-only', 'block-all', 'allow-all'] as const) {
+      // The first pass uses the real default in the fresh profile.
+      if (mode !== 'block-controls-only') {
+        await background.evaluate(
+          (value) =>
+            chrome.storage.local.set({
+              'xeg-app-settings:field:gallery.videoClickMode': {
+                __xegStorageEnvelope: 1,
+                updatedAt: Date.now(),
+                value,
+              },
+            }),
+          mode
+        );
+      }
+      for (const playing of [false, true]) {
+        await test.step(`${mode}, ${playing ? 'playing' : 'paused'}`, async () => {
+          const before = owners.length;
+          const url = await openPost(`${mode}-${playing ? 'playing' : 'paused'}`, playing);
+
+          await page.locator('#mute-icon').click();
+          await expectTrustedTarget('mute-icon');
+          await expect(surface).toHaveJSProperty('muted', false);
+          const seek = page.locator('#seek');
+          await seek.click({ position: { x: 97, y: 6 } });
+          await expectTrustedTarget('seek');
+          await expect(seek).toHaveValue('2');
+          await expect(surface).toHaveAttribute('data-native-seeked', 'true');
+          await expect(surface).toHaveJSProperty('paused', !playing);
+          await page.locator('#share').click();
+          await expectTrustedTarget('share');
+          await expect(page.locator('#share')).toHaveAttribute('aria-expanded', 'true');
+          await page.locator('#details').click();
+          await expectTrustedTarget('details');
+          await expect(page).toHaveURL(`${url}#post-details`);
+          const play = page.locator('#play');
+          await play.click();
+          await expectTrustedTarget('play');
+          await expect(surface).toHaveJSProperty('paused', playing);
+          await play.click();
+          await expect(surface).toHaveJSProperty('paused', !playing);
+          await expect(gallery).toHaveCount(0);
+          expect(owners).toHaveLength(before);
+
+          await surface.click();
+          await expectTrustedTarget('surface');
+          if (mode === 'block-all') {
+            await expect(surface).toHaveAttribute('data-native-surface', 'true');
+            await expect(surface).toHaveJSProperty('paused', playing);
+            await expect(gallery).toHaveCount(0);
+            expect(owners).toHaveLength(before);
+            return;
+          }
+
+          await expect(surface).not.toHaveAttribute('data-native-surface');
+          await expectGallerySelection(before);
+        });
+      }
+      for (const playing of [false, true]) {
+        const state = playing ? 'playing' : 'paused';
+        await test.step(`${mode}, ${state} with unmarked controls`, async () => {
+          const before = owners.length;
+          await openPost(`${mode}-${state}-unmarked`, playing);
+          const play = page.locator('#play');
+          await play.evaluate((element) => {
+            element.closest('[data-testid="videoPlayer"]')?.removeAttribute('data-testid');
+            element.removeAttribute('data-testid');
+          });
+          await page.locator('#mute-icon').click();
+          await expectTrustedTarget('mute-icon');
+          await expect(surface).toHaveJSProperty('muted', false);
+          await expect(surface).toHaveJSProperty('paused', !playing);
+          await expect(gallery).toHaveCount(0);
+          expect(owners).toHaveLength(before);
+
+          if (playing) {
+            await play.evaluate((element) => element.setAttribute('aria-label', 'Pause'));
+            await play.click();
+            await expectTrustedTarget('play');
+            await expect(surface).toHaveJSProperty('paused', true);
+            await expect(gallery).toHaveCount(0);
+            expect(owners).toHaveLength(before);
+            await play.evaluate((element) => {
+              element.removeAttribute('aria-label');
+              element.removeAttribute('data-host-clicks');
+            });
+            await surface.evaluate((element: HTMLVideoElement) => element.play());
+            await expect(surface).toHaveJSProperty('paused', false);
+          }
+
+          await play.click();
+          await expectTrustedTarget('play');
+          if (mode === 'allow-all') {
+            await expectGallerySelection(before);
+            await expect(play).not.toHaveAttribute('data-host-clicks');
+          } else {
+            await expect(play).toHaveAttribute('data-host-clicks', '1');
+            await expect(surface).toHaveJSProperty('paused', playing);
+            await expect(gallery).toHaveCount(0);
+            expect(owners).toHaveLength(before);
+          }
+        });
+      }
+    }
+    await test.step('returns a failed unmarked Play action to X through the notice', async () => {
+      const before = owners.length;
+      const poster = `https://pbs.twimg.com/ext_tw_video_thumb/${owner}/pu/img/inline.jpg`;
+      await page
+        .context()
+        .route(poster, (route) =>
+          route.fulfill({ status: 200, contentType: 'image/jpeg', body: NATIVE_ORIGINAL_IMAGE })
+        );
+      await openPost('allow-all-unmarked-blob-failure', false);
+      const play = page.locator('#play');
+      await play.evaluate((element) => {
+        element.closest('[data-testid="videoPlayer"]')?.removeAttribute('data-testid');
+        element.removeAttribute('data-testid');
+        element.setAttribute('aria-label', 'Play');
+      });
+      await surface.evaluate(
+        (video: HTMLVideoElement, { mp4, poster }) => {
+          video.poster = poster;
+          video.src = URL.createObjectURL(
+            new Blob([Uint8Array.from(atob(mp4), (byte) => byte.charCodeAt(0))], {
+              type: 'video/mp4',
+            })
+          );
+        },
+        {
+          mp4: videoBytes.toString('base64'),
+          poster,
+        }
+      );
+      await expect.poll(mediaState).toMatchObject({ paused: true, width: 320 });
+      await play.click();
+      await expectTrustedTarget('play');
+      const notice = page.locator('[data-xeg-entry-failure]');
+      await expect(notice).toBeVisible();
+      await expect(surface).toHaveJSProperty('paused', true);
+      await expect(play).not.toHaveAttribute('data-host-clicks');
+      await expect(gallery).toHaveCount(0);
+      const recovery = notice.getByRole('button', { name: 'Keep video clicks in X' });
+      await recovery.evaluate((button: HTMLButtonElement) => button.click());
+      await expect(notice).toBeVisible();
+      await recovery.click();
+      await expect(notice).toHaveCount(0);
+      await expect(play).toBeFocused();
+      await expect(surface).toHaveJSProperty('paused', true);
+      await play.click();
+      await expect(play).toHaveAttribute('data-host-clicks', '1');
+      await expect(surface).toHaveJSProperty('paused', false);
+      await expect(gallery).toHaveCount(0);
+      expect(owners.slice(before)).toEqual([owner]);
+    });
+    expect(errors).toEqual([]);
+  } finally {
+    await context?.close();
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
 for (const replaceSource of [false, true]) {
   test(`loads the Chrome extension and preserves image identity after delayed HTTP failure: replaced=${replaceSource}`, async ({
     browserName,

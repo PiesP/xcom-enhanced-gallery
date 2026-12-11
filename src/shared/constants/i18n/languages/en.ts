@@ -53,8 +53,7 @@ export const en: LanguageStrings = {
     videoClickUnmarked: 'Also open from supported play buttons',
     videoClickHelp:
       'Choose where eligible video clicks go. The gallery starts a separate paused player at the beginning with its saved audio settings; closing it does not automatically resume X. Ordinary player controls stay in X.',
-    videoClickSaveError:
-      'Could not save Video clicks. The current setting is still active. Try again.',
+    videoClickSaveError: 'Could not confirm the saved Video clicks setting. Try again.',
     unsavedSettings: 'Settings are active for this session but were not saved.',
     unsavedSession: 'Active in this session · not saved',
     retrySettingsSave: 'Retry saving',
@@ -80,7 +79,7 @@ export const en: LanguageStrings = {
         mismatch: 'The returned media did not match the selected item.',
         cancelled: 'Media loading was cancelled.',
         nativeVideoRecovery:
-          'Use the video’s play/pause controls on X, or press Alt+Shift+V to keep video clicks in X.',
+          'Choose “Keep video clicks in X” or press Alt+Shift+V, then use the video controls.',
         nativeVideoControls: 'Use the video’s play/pause controls on X to continue watching.',
         nativeVideoEnabled:
           'Video clicks now stay in X. Change Video clicks in gallery settings to use the gallery again.',

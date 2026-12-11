@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import manifest from '../../../package.json' with { type: 'json' };
 import { inspectStaticTemplate } from '../../../scripts/check/firefox-static-template.ts';
 import { validateFinalFirefoxZip } from '../../../scripts/release/firefox-final-zip.ts';
 import {
@@ -54,6 +55,10 @@ function linter(line: number, column: number) {
 }
 
 describe('final Firefox ZIP static HTML disposition', () => {
+  it('requires the exact addons-linter version pinned by the project', () => {
+    expect(LINTER_VERSION).toBe(manifest.devDependencies['addons-linter']);
+  });
+
   it('accepts direct static factory calls after benign relocation and factory rename', () => {
     expect(inspectStaticTemplate(source).calls).toBe(2);
     expect(
@@ -153,6 +158,14 @@ describe('final Firefox ZIP static HTML disposition', () => {
     expect(() => inspectStaticTemplate(changed)).toThrow();
   });
 
+  it.each([
+    "shadowRoot.setHTMLUnsafe('<p>fixture</p>')",
+    "Document['parseHTMLUnsafe']('<p>fixture</p>')",
+    "new DOMParser().parseFromString('<p>fixture</p>', 'text/html')",
+  ])('requires review of the additional parser call %s', (call) => {
+    expect(() => inspectStaticTemplate(source + call)).toThrow('Unreviewed HTML-writing call');
+  });
+
   it('rejects shadowed HTML and receiver bindings for the expected structural reason', () => {
     expect(() =>
       inspectStaticTemplate(
@@ -248,6 +261,12 @@ describe('final Firefox ZIP static HTML disposition', () => {
     writeFileSync(join(evidence, 'addons-linter.json'), JSON.stringify(result));
     writeFileSync(join(evidence, 'firefox-final-zip.json'), JSON.stringify(report));
     expect(() => verifyFinalFirefoxHandoff(root, sha, version)).not.toThrow();
+    writeFileSync(
+      join(evidence, 'firefox-final-zip.json'),
+      JSON.stringify({ ...report, linter: { ...report.linter, version: '0.0.0' } })
+    );
+    expect(() => verifyFinalFirefoxHandoff(root, sha, version)).toThrow('does not match');
+    writeFileSync(join(evidence, 'firefox-final-zip.json'), JSON.stringify(report));
     expect(() => verifyFinalFirefoxHandoff(root, 'b'.repeat(40), version)).toThrow(
       'does not match'
     );
