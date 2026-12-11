@@ -1135,11 +1135,12 @@ describe('background native archive handoff', () => {
   it('reclaims only proven closed-tab records at capacity and refuses their expired allocation IDs', async () => {
     const issuedAt = Date.now() - 120_000;
     const staleId = `${issuedAt}:${crypto.randomUUID()}`;
+    const pendingStopId = `${issuedAt}:${crypto.randomUUID()}`;
     const oldUrl = objectUrl + '-old';
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(oldUrl));
     const oldHash = Buffer.from(bytes).toString('hex');
     const rows = Object.fromEntries(
-      Array.from({ length: 199 }, (_, index) => [
+      Array.from({ length: 198 }, (_, index) => [
         `${issuedAt}:${crypto.randomUUID()}`,
         {
           route: 'blob',
@@ -1160,6 +1161,13 @@ describe('background native archive handoff', () => {
         createdAt: issuedAt,
         cancellationRequested: true,
         downloadId: 1303,
+      },
+      [pendingStopId]: {
+        route: 'blob',
+        ownerTabId: peer.tab.id,
+        urlHash: 'a'.repeat(64),
+        createdAt: issuedAt,
+        cancellationRequested: true,
       },
     };
     state.searchDownload.mockResolvedValue([]);
@@ -1185,6 +1193,10 @@ describe('background native archive handoff', () => {
       data: { status: 'complete', downloadId: 1304 },
     });
     expect(state.storageValues[storageKey]).not.toHaveProperty(staleId);
+    expect(state.storageValues[storageKey]).toHaveProperty(
+      pendingStopId,
+      expect.objectContaining({ cancellationRequested: true })
+    );
     expect(state.storageValues[storageKey]).toMatchObject(rows);
     expect(await sendMessage(request(staleId, oldUrl), owner)).toMatchObject({
       data: { status: 'unknown' },

@@ -706,14 +706,13 @@ async function reclaimOrphanedArchives(activeOwner: number): Promise<void> {
       if (liveTabs.has(record.ownerTabId)) {
         continue;
       }
-      if (
-        record.cancellationRequested &&
-        record.downloadId !== undefined &&
-        !record.terminalState
-      ) {
+      if (record.cancellationRequested && !record.terminalState) {
         // A native download can still own an outstanding Stop after the tab
         // closes. Keep it unless the browser independently has no such item.
-        if ((await browserApi.downloads.search({ id: record.downloadId })).length > 0) {
+        if (
+          record.downloadId === undefined ||
+          (await browserApi.downloads.search({ id: record.downloadId })).length > 0
+        ) {
           continue;
         }
       }
