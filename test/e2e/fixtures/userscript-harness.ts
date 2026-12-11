@@ -6,11 +6,14 @@ import type { Page } from '@playwright/test';
 import { DEV_USERSCRIPT_PATH } from './artifacts';
 
 export async function injectDevUserscript(page: Page): Promise<void> {
-  const bundle = readFileSync(DEV_USERSCRIPT_PATH, 'utf8');
+  // Playwright can embed evaluate arguments in a debugger-visible script.
+  // Keep the product source discoverable only in the script that executes it.
+  const bundle = readFileSync(DEV_USERSCRIPT_PATH).toString('base64');
   const result = await page.evaluate((code: string) => {
     try {
       const script = document.createElement('script');
-      script.textContent = code;
+      const bytes = Uint8Array.from(atob(code), (char) => char.charCodeAt(0));
+      script.textContent = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       (document.head || document.documentElement).appendChild(script);
       return { success: true } as const;
     } catch (error: unknown) {
