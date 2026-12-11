@@ -192,7 +192,7 @@ jobs:
     container:
       image: >-
         ${{ (needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false')
-        && 'mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5' || '' }}
+        && 'mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe' || '' }}
       options: --user 1001 --shm-size=1g
     defaults:
       run:
@@ -229,8 +229,8 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
         run: |
           installed="$(node -p "require('@playwright/test/package.json').version")"
-          if [[ "$installed" != '1.65.2' ]]; then
-            echo "Expected Playwright 1.65.2 for the pinned browser image, found $installed" >&2
+          if [[ "$installed" != '1.66.0' ]]; then
+            echo "Expected Playwright 1.66.0 for the pinned browser image, found $installed" >&2
             exit 1
           fi
 
