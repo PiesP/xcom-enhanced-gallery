@@ -16,8 +16,12 @@ the read owner. Seal transfers the scratch owner and a consumer acknowledgment
 is the actual terminal result. When cancellation arrives during I/O, that
 operation still owns its resource until settlement. A completion acknowledged
 after cancellation remains a completion. Retry waits for discard or artifact
-release, and a failed release keeps the coordinator closed. Acquisition
-adapters settle their own resources before rejecting an open.
+release. A consumer rejection leaves terminal status unknown. The coordinator
+retains the exact artifact and refuses retry. Reconciliation can release it
+after an independent adapter verifies that artifact's actual terminal event.
+Keep the coordinator alive while ownership remains unresolved. A failed
+release retains the owner and keeps the coordinator closed.
+Acquisition adapters settle their own resources before rejecting an open.
 
 The Node tests use the current ZIP writer as a byte comparator and exercise
 physical positional writes to a private file. Gates cover plan order, invalid

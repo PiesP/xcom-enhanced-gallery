@@ -48,12 +48,18 @@ interface Limits {
 }
 
 type End = 'completed' | 'cancelled';
+type Retained<T> = {
+  readonly artifact: T;
+  readonly kind: 'terminal-unknown' | 'release-failed';
+};
 
 interface Adapters<T extends Artifact> {
   /** On rejection the adapter has settled acquisition. */
   createSink(signal: AbortSignal): Promise<Sink<T>>;
   /** Resolve with the actual terminal outcome, after all use of the archive ends. */
   consume(artifact: T, signal: AbortSignal): Promise<End>;
+  /** Independently verify the exact retained artifact's terminal event; undefined means unknown. */
+  observeTerminal?(artifact: T, signal: AbortSignal): Promise<End | undefined>;
   /** One incremental unsigned ZIP CRC32 update with initial value zero. */
   checksum(bytes: Uint8Array<ArrayBuffer>, previous: number): number;
 }
@@ -62,6 +68,10 @@ function requireInteger(value: number, min: number, max: number, message: string
   if (!Number.isSafeInteger(value) || value < min || value > max) {
     throw new RangeError(message);
   }
+}
+
+function isTerminal(value: unknown): value is End {
+  return value === 'completed' || value === 'cancelled';
 }
 
 function planMembers(members: readonly Member[], limits: Limits) {
@@ -117,6 +127,7 @@ function planMembers(members: readonly Member[], limits: Limits) {
 export class SeekableStoreHandoff<T extends Artifact> {
   private busy = false;
   private unsettled = false;
+  private retained: Retained<T> | undefined;
   private readonly adapters: Adapters<T>;
   private readonly limits: Limits;
 
@@ -126,7 +137,7 @@ export class SeekableStoreHandoff<T extends Artifact> {
   }
 
   async run(members: readonly Member[], signal: AbortSignal): Promise<End> {
-    if (this.busy || this.unsettled) {
+    if (this.busy || this.unsettled || this.retained) {
       throw new Error('Previous archive ownership is unsettled');
     }
     this.busy = true;
@@ -222,9 +233,19 @@ export class SeekableStoreHandoff<T extends Artifact> {
                 throw new RangeError('Sealed artifact has unexpected size');
               }
               // A terminal completion can win over an earlier cancellation request.
-              return this.adapters.consume(artifact, signal);
+              this.retained = { artifact, kind: 'terminal-unknown' };
+              const terminal = await this.adapters.consume(artifact, signal);
+              if (!isTerminal(terminal)) {
+                throw new Error('Archive terminal result is unknown');
+              }
+              this.retained = undefined;
+              return terminal;
             },
-            () => artifact.release()
+            async () => {
+              if (!this.retained) {
+                await this.releaseArtifact(artifact);
+              }
+            }
           );
         },
         async () => {
@@ -235,6 +256,39 @@ export class SeekableStoreHandoff<T extends Artifact> {
       );
     } finally {
       this.busy = false;
+    }
+  }
+
+  /** Release a quarantined artifact only after separately observing its exact terminal result. */
+  async reconcile(signal: AbortSignal): Promise<End | undefined> {
+    if (this.busy) {
+      throw new Error('Previous archive ownership is unsettled');
+    }
+    const retained = this.retained;
+    if (retained?.kind !== 'terminal-unknown' || !this.adapters.observeTerminal) {
+      return undefined;
+    }
+    this.busy = true;
+    try {
+      signal.throwIfAborted();
+      const terminal = await this.adapters.observeTerminal(retained.artifact, signal);
+      if (!isTerminal(terminal)) {
+        return undefined;
+      }
+      await this.releaseArtifact(retained.artifact);
+      this.retained = undefined;
+      return terminal;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async releaseArtifact(artifact: T): Promise<void> {
+    try {
+      await artifact.release();
+    } catch (error) {
+      this.retained = { artifact, kind: 'release-failed' };
+      throw error;
     }
   }
 

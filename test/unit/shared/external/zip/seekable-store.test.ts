@@ -43,16 +43,25 @@ type Stage =
   | 'sink.discard'
   | 'artifact.release';
 type Hooks = Partial<Record<Stage, () => Promise<void>>>;
+interface TestArtifact {
+  byteLength: number;
+  bytes: Buffer;
+  release: () => Promise<void>;
+}
 
 function setup(
   hooks: Hooks = {},
   overrides: Partial<typeof limits> = {},
-  fakePartialWrite = false
+  settings: {
+    fakePartialWrite?: boolean;
+    observeTerminal?: (value: TestArtifact) => Promise<'completed' | 'cancelled' | undefined>;
+  } = {}
 ) {
   const history: Stage[] = [];
   const slabs = new Set<ArrayBuffer>();
   let captured: Buffer | undefined;
   let partialBytes = 0;
+  let sealed: TestArtifact | undefined;
   const step = async (stage: Stage) => {
     history.push(stage);
     await hooks[stage]?.();
@@ -87,7 +96,7 @@ function setup(
         let byteLength = 0;
         return {
           async writeAt(offset: number, bytes: Uint8Array<ArrayBuffer>) {
-            if (fakePartialWrite) {
+            if (settings.fakePartialWrite) {
               scratch.set(bytes.subarray(0, 1), offset);
               partialBytes++;
             }
@@ -97,11 +106,12 @@ function setup(
           },
           async seal() {
             await step('seal');
-            return {
+            sealed = {
               byteLength,
               bytes: scratch.subarray(0, byteLength),
               release: () => step('artifact.release'),
             };
+            return sealed;
           },
           discard: () => step('sink.discard'),
         };
@@ -111,6 +121,7 @@ function setup(
         captured = Buffer.from(artifact.bytes);
         return 'completed';
       },
+      ...(settings.observeTerminal ? { observeTerminal: settings.observeTerminal } : {}),
     },
     { ...limits, ...overrides }
   );
@@ -121,6 +132,7 @@ function setup(
     slabs,
     captured: () => captured,
     partialBytes: () => partialBytes,
+    sealed: () => sealed,
   };
 }
 
@@ -216,7 +228,7 @@ describe('seekable STORE ownership', () => {
         'sink.discard': () => Promise.reject(discardError),
       },
       {},
-      true
+      { fakePartialWrite: true }
     );
     await expect(handoff.run(members, new AbortController().signal)).rejects.toMatchObject({
       errors: [writeError, discardError],
@@ -224,6 +236,73 @@ describe('seekable STORE ownership', () => {
     await expect(handoff.run(members, new AbortController().signal)).rejects.toThrow(/unsettled/);
     expect(partialBytes()).toBe(1);
     expect(history).toEqual(['sink.open', 'write', 'sink.discard']);
+  });
+
+  it('quarantines an artifact after bare consumer rejection with no terminal observer', async () => {
+    const consumerError = new Error('native completion became unknown');
+    const { handoff, members, history } = setup({ consume: () => Promise.reject(consumerError) });
+    const signal = new AbortController().signal;
+    await expect(handoff.run(members, signal)).rejects.toBe(consumerError);
+    expect(await handoff.reconcile(signal)).toBeUndefined();
+    await expect(handoff.run(members, signal)).rejects.toThrow(/unsettled/);
+    expect(history.slice(-2)).toEqual(['seal', 'consume']);
+    expect(history.filter((event) => event === 'sink.open')).toHaveLength(1);
+  });
+
+  it('recovers only after observing the exact retained artifact terminal and releasing it', async () => {
+    const consumerError = new Error('native status observation failed');
+    const observerError = new Error('terminal identity could not be resolved');
+    const observed: TestArtifact[] = [];
+    let first = true;
+    const { handoff, members, history, sealed } = setup(
+      {
+        async consume() {
+          if (first) {
+            first = false;
+            throw consumerError;
+          }
+        },
+      },
+      {},
+      {
+        async observeTerminal(artifact) {
+          observed.push(artifact);
+          if (observed.length === 1) {
+            throw observerError;
+          }
+          return observed.length === 3 ? 'completed' : undefined;
+        },
+      }
+    );
+    const signal = new AbortController().signal;
+    await expect(handoff.run(members, signal)).rejects.toBe(consumerError);
+    const retained = sealed();
+    await expect(handoff.reconcile(signal)).rejects.toBe(observerError);
+    expect(await handoff.reconcile(signal)).toBeUndefined();
+    expect(history).not.toContain('artifact.release');
+    await expect(handoff.run(members, signal)).rejects.toThrow(/unsettled/);
+    expect(await handoff.reconcile(signal)).toBe('completed');
+    expect(observed).toHaveLength(3);
+    for (const artifact of observed) {
+      expect(artifact).toBe(retained);
+    }
+    expect(history.filter((event) => event === 'artifact.release')).toHaveLength(1);
+    expect(await handoff.run(members, signal)).toBe('completed');
+  });
+
+  it('retains a known-terminal artifact after failed release without blindly releasing again', async () => {
+    const releaseError = new Error('release did not settle');
+    const { handoff, members, history } = setup(
+      { 'artifact.release': () => Promise.reject(releaseError) },
+      {},
+      { observeTerminal: () => Promise.reject(new Error('already observed terminal')) }
+    );
+    const signal = new AbortController().signal;
+    await expect(handoff.run(members, signal)).rejects.toBe(releaseError);
+    expect(await handoff.reconcile(signal)).toBeUndefined();
+    await expect(handoff.run(members, signal)).rejects.toThrow(/unsettled/);
+    expect(history.filter((event) => event === 'artifact.release')).toHaveLength(1);
+    expect(history).not.toContain('sink.discard');
   });
 
   it.each([
