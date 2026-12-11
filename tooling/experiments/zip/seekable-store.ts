@@ -90,7 +90,11 @@ function planMembers(members: readonly Member[], limits: Limits) {
   const encoder = new TextEncoder();
   let directoryBytes = 0;
   let recordBytes = END_OF_CENTRAL_DIRECTORY_BYTES;
-  const plan = members.map((member) => {
+  const plan = Array.from({ length: members.length }, (_, index) => {
+    const member = members[index];
+    if (!member) {
+      throw new TypeError('Missing archive member');
+    }
     const { id, name, maxBytes, expectedBytes } = member;
     if (!id || !name || name === '.' || name === '..' || /[\\/\0]/.test(name)) {
       throw new TypeError('Invalid member identity or name');

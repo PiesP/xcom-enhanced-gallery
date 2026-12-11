@@ -332,6 +332,16 @@ describe('seekable STORE ownership', () => {
     expect(b.history).toEqual([]);
   });
 
+  it('rejects a hole after a valid member before acquiring the sink or any source', async () => {
+    const { handoff, members, history } = setup();
+    const sparse = members.slice(0, 1);
+    sparse.length = 2;
+    await expect(handoff.run(sparse, new AbortController().signal)).rejects.toBeInstanceOf(
+      TypeError
+    );
+    expect(history).toEqual([]);
+  });
+
   it('releases a provider that resolves after cancellation and blocks the next owner until cleanup', async () => {
     const acquired = hold();
     const cleaned = hold();
