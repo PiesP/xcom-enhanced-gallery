@@ -6,22 +6,24 @@ import type { StorageAdapter } from '@platform/types';
 import { isSafeFilename } from './message-validation';
 
 const DOWNLOAD_TRACKING_STORAGE_KEY = 'xeg.download-tracking.v1';
-const DIRECT_TERMINAL_TTL_MS = 10 * 60_000;
+const OWNED_TERMINAL_TTL_MS = 10 * 60_000;
 const DIRECT_UNASSIGNED_TTL_MS = 10 * 60_000;
-const MAX_DIRECT_RECORDS = 200;
+const MAX_RECORDS_PER_OWNED_ROUTE = 200;
 
-export type DirectTerminalState = 'never-started' | 'complete' | 'interrupted';
+export type OwnedDownloadRoute = 'direct' | 'blob';
+
+export type OwnedTerminalState = 'never-started' | 'complete' | 'interrupted' | 'cancelled';
 
 export interface PersistedDownloadRecord {
   readonly downloadId?: number;
   readonly requestedFilename?: string;
   readonly cancellationRequested: boolean;
   readonly cancellationRequestedAt?: number;
-  readonly route?: 'direct';
+  readonly route?: OwnedDownloadRoute;
   readonly ownerTabId?: number;
   readonly urlHash?: string;
   readonly createdAt?: number;
-  readonly terminalState?: DirectTerminalState;
+  readonly terminalState?: OwnedTerminalState;
   readonly terminalAt?: number;
 }
 
@@ -45,7 +47,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function parseStoredRecords(
   value: unknown,
   nowMs: number,
-  liveDirectAllocations: ReadonlySet<string>
+  liveOwnedAllocations: ReadonlySet<string>
 ): { records: Map<string, PersistedDownloadRecord>; needsPersistence: boolean } {
   const records = new Map<string, PersistedDownloadRecord>();
   let needsPersistence = false;
@@ -70,10 +72,10 @@ function parseStoredRecords(
     }
 
     const route = rawRecord.route;
-    if (route !== undefined && route !== 'direct') {
+    if (route !== undefined && route !== 'direct' && route !== 'blob') {
       continue;
     }
-    if (route === 'direct') {
+    if (route !== undefined) {
       if (
         typeof rawRecord.ownerTabId !== 'number' ||
         !Number.isSafeInteger(rawRecord.ownerTabId) ||
@@ -93,7 +95,8 @@ function parseStoredRecords(
         (terminalState !== undefined &&
           terminalState !== 'never-started' &&
           terminalState !== 'complete' &&
-          terminalState !== 'interrupted') ||
+          terminalState !== 'interrupted' &&
+          !(route === 'blob' && terminalState === 'cancelled')) ||
         (terminalState !== undefined &&
           (typeof terminalAt !== 'number' ||
             !Number.isSafeInteger(terminalAt) ||
@@ -107,11 +110,12 @@ function parseStoredRecords(
         terminalState === undefined ? (rawRecord.createdAt as number) : (terminalAt as number);
       const age = Math.max(0, nowMs - referenceTime);
       if (
-        (terminalState !== undefined && age >= DIRECT_TERMINAL_TTL_MS) ||
+        (terminalState !== undefined && age >= OWNED_TERMINAL_TTL_MS) ||
         (terminalState === undefined &&
+          route === 'direct' &&
           downloadId === undefined &&
           age >= DIRECT_UNASSIGNED_TTL_MS &&
-          !liveDirectAllocations.has(requestId))
+          !liveOwnedAllocations.has(requestId))
       ) {
         needsPersistence = true;
         continue;
@@ -134,7 +138,7 @@ function parseStoredRecords(
     let cancellationRequestedAt = hasValidCancellationRequestedAt
       ? rawCancellationRequestedAt
       : undefined;
-    if (rawRecord.cancellationRequested && downloadId === undefined && route !== 'direct') {
+    if (rawRecord.cancellationRequested && downloadId === undefined && route === undefined) {
       if (cancellationRequestedAt === undefined) {
         // Records written before the timestamp field existed get one bounded
         // grace period, then are normalized on the next successful write.
@@ -158,7 +162,7 @@ function parseStoredRecords(
         : {}),
       cancellationRequested: rawRecord.cancellationRequested,
       ...(cancellationRequestedAt === undefined ? {} : { cancellationRequestedAt }),
-      ...(route === 'direct'
+      ...(route !== undefined
         ? {
             route,
             ownerTabId: rawRecord.ownerTabId as number,
@@ -167,7 +171,7 @@ function parseStoredRecords(
             ...(rawRecord.terminalState === undefined
               ? {}
               : {
-                  terminalState: rawRecord.terminalState as DirectTerminalState,
+                  terminalState: rawRecord.terminalState as OwnedTerminalState,
                   terminalAt: rawRecord.terminalAt as number,
                 }),
           }
@@ -180,7 +184,7 @@ function parseStoredRecords(
 
 function isExpiredPreIdCancellation(record: PersistedDownloadRecord, nowMs: number): boolean {
   return (
-    record.route !== 'direct' &&
+    record.route === undefined &&
     record.downloadId === undefined &&
     record.cancellationRequested &&
     record.cancellationRequestedAt !== undefined &&
@@ -196,7 +200,7 @@ function isExpiredPreIdCancellation(record: PersistedDownloadRecord, nowMs: numb
 export class DownloadTrackingStore {
   private readonly records = new Map<string, PersistedDownloadRecord>();
   /** A live downloads.download() call may return an ID after the persisted pre-ID TTL. */
-  private readonly liveDirectAllocations = new Set<string>();
+  private readonly liveOwnedAllocations = new Set<string>();
   private operationQueue: Promise<void> = Promise.resolve();
   private loaded = false;
   private dirty = false;
@@ -234,6 +238,12 @@ export class DownloadTrackingStore {
     return this.records.get(requestId);
   }
 
+  ownsArchiveUrl(urlHash: string): boolean {
+    return this.entries().some(
+      ([, record]) => record.route === 'blob' && record.urlHash === urlHash
+    );
+  }
+
   entries(): ReadonlyArray<readonly [string, PersistedDownloadRecord]> {
     return [...this.records.entries()];
   }
@@ -241,6 +251,9 @@ export class DownloadTrackingStore {
   async registerRequest(requestId: string): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded();
+      if (this.records.get(requestId)?.route !== undefined) {
+        throw new Error('Download request ownership mismatch');
+      }
       if (!this.records.has(requestId)) {
         this.records.set(requestId, { cancellationRequested: false });
         await this.persist();
@@ -248,18 +261,19 @@ export class DownloadTrackingStore {
     });
   }
 
-  async registerDirectRequest(
+  async registerOwnedRequest(
     requestId: string,
     ownerTabId: number,
-    urlHash: string
+    urlHash: string,
+    route: OwnedDownloadRoute = 'direct'
   ): Promise<'new' | 'cancelled' | 'existing' | 'wrong-owner' | 'capacity'> {
     return this.enqueue(async () => {
       await this.ensureLoaded();
-      this.pruneDirectRecords();
+      this.pruneOwnedRecords();
       const current = this.records.get(requestId);
       if (current !== undefined) {
         if (
-          current.route !== 'direct' ||
+          current.route !== route ||
           current.ownerTabId !== ownerTabId ||
           current.urlHash !== urlHash
         ) {
@@ -270,47 +284,55 @@ export class DownloadTrackingStore {
         }
         return current.cancellationRequested ? 'cancelled' : 'existing';
       }
-      const directCount = [...this.records.values()].filter(
-        (record) => record.route === 'direct'
+      if (route === 'blob' && this.ownsArchiveUrl(urlHash)) {
+        return 'wrong-owner';
+      }
+      const ownedCount = [...this.records.values()].filter(
+        (record) => record.route === route
       ).length;
-      if (directCount >= MAX_DIRECT_RECORDS) {
+      if (ownedCount >= MAX_RECORDS_PER_OWNED_ROUTE) {
         return 'capacity';
       }
       this.records.set(requestId, {
-        route: 'direct',
+        route,
         ownerTabId,
         urlHash,
         createdAt: this.now(),
         cancellationRequested: false,
       });
-      this.liveDirectAllocations.add(requestId);
+      this.liveOwnedAllocations.add(requestId);
       try {
         await this.persist();
       } catch (error: unknown) {
-        this.liveDirectAllocations.delete(requestId);
+        this.liveOwnedAllocations.delete(requestId);
         throw error;
       }
       return 'new';
     });
   }
 
-  finishDirectAllocation(requestId: string): void {
-    this.liveDirectAllocations.delete(requestId);
+  hasLiveAllocation(requestId: string): boolean {
+    return this.liveOwnedAllocations.has(requestId);
   }
 
-  /** A direct ID must never recreate a missing or differently owned record. */
-  async bindDirectDownload(
+  finishOwnedAllocation(requestId: string): void {
+    this.liveOwnedAllocations.delete(requestId);
+  }
+
+  /** An owned ID must never recreate a missing or differently owned record. */
+  async bindOwnedDownload(
     requestId: string,
     downloadId: number,
     ownerTabId: number,
     urlHash: string,
-    requestedFilename?: string
+    requestedFilename?: string,
+    route: OwnedDownloadRoute = 'direct'
   ): Promise<boolean | undefined> {
     return this.enqueue(async () => {
       await this.ensureLoaded();
       const current = this.records.get(requestId);
       if (
-        current?.route !== 'direct' ||
+        current?.route !== route ||
         current.ownerTabId !== ownerTabId ||
         current.urlHash !== urlHash ||
         current.terminalState !== undefined ||
@@ -329,37 +351,38 @@ export class DownloadTrackingStore {
     });
   }
 
-  async requestDirectCancellation(
+  async requestOwnedCancellation(
     requestId: string,
     ownerTabId: number,
-    urlHash: string
+    urlHash: string,
+    route: OwnedDownloadRoute = 'direct'
   ): Promise<boolean> {
     return this.enqueue(async () => {
       await this.ensureLoaded();
-      this.pruneDirectRecords();
+      this.pruneOwnedRecords();
       const current = this.records.get(requestId);
       if (
         current !== undefined &&
-        (current.route !== 'direct' ||
+        (current.route !== route ||
           current.ownerTabId !== ownerTabId ||
           current.urlHash !== urlHash)
       ) {
         return false;
       }
-      if (current?.terminalState !== undefined) {
+      if (current?.terminalState !== undefined || current?.cancellationRequested) {
         return true;
       }
       if (current === undefined) {
-        const directCount = [...this.records.values()].filter(
-          (record) => record.route === 'direct'
+        const ownedCount = [...this.records.values()].filter(
+          (record) => record.route === route
         ).length;
-        if (directCount >= MAX_DIRECT_RECORDS) {
+        if (ownedCount >= MAX_RECORDS_PER_OWNED_ROUTE) {
           return false;
         }
       }
       this.records.set(requestId, {
         ...current,
-        route: 'direct',
+        route,
         ownerTabId,
         urlHash,
         createdAt: current?.createdAt ?? this.now(),
@@ -371,11 +394,15 @@ export class DownloadTrackingStore {
     });
   }
 
-  async markDirectTerminal(requestId: string, terminalState: DirectTerminalState): Promise<void> {
+  async markOwnedTerminal(
+    requestId: string,
+    terminalState: OwnedTerminalState,
+    route: OwnedDownloadRoute = 'direct'
+  ): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded();
       const current = this.records.get(requestId);
-      if (current?.route !== 'direct' || current.terminalState !== undefined) {
+      if (current?.route !== route || current.terminalState !== undefined) {
         return;
       }
       this.records.set(requestId, { ...current, terminalState, terminalAt: this.now() });
@@ -387,6 +414,9 @@ export class DownloadTrackingStore {
     return this.enqueue(async () => {
       await this.ensureLoaded();
       const current = this.records.get(requestId);
+      if (current?.route !== undefined) {
+        throw new Error('Download request ownership mismatch');
+      }
       const cancellationRequested =
         current?.cancellationRequested === true && !isExpiredPreIdCancellation(current, this.now());
       const { cancellationRequestedAt: priorCancellationAt, ...retained } = current ?? {};
@@ -407,6 +437,9 @@ export class DownloadTrackingStore {
     await this.enqueue(async () => {
       await this.ensureLoaded();
       const current = this.records.get(requestId);
+      if (current?.route !== undefined) {
+        throw new Error('Download request ownership mismatch');
+      }
       const cancellationRequestedAt =
         current?.cancellationRequested === true &&
         current.cancellationRequestedAt !== undefined &&
@@ -426,27 +459,28 @@ export class DownloadTrackingStore {
   async remove(requestId: string): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded();
-      if (!this.records.delete(requestId)) {
+      if (this.records.get(requestId)?.route !== undefined || !this.records.delete(requestId)) {
         return;
       }
       await this.persist();
     });
   }
 
-  private pruneDirectRecords(): void {
+  private pruneOwnedRecords(): void {
     const now = this.now();
     for (const [requestId, record] of this.records) {
-      if (record.route !== 'direct') {
+      if (record.route === undefined) {
         continue;
       }
       const expiredTerminal =
-        record.terminalAt !== undefined && now - record.terminalAt >= DIRECT_TERMINAL_TTL_MS;
+        record.terminalAt !== undefined && now - record.terminalAt >= OWNED_TERMINAL_TTL_MS;
       const expiredUnassigned =
+        record.route === 'direct' &&
         record.terminalAt === undefined &&
         record.downloadId === undefined &&
         record.createdAt !== undefined &&
         now - record.createdAt >= DIRECT_UNASSIGNED_TTL_MS;
-      if ((expiredTerminal || expiredUnassigned) && !this.liveDirectAllocations.has(requestId)) {
+      if ((expiredTerminal || expiredUnassigned) && !this.liveOwnedAllocations.has(requestId)) {
         this.records.delete(requestId);
       }
     }
@@ -464,7 +498,7 @@ export class DownloadTrackingStore {
   private async loadFromStorage(): Promise<void> {
     try {
       const stored = await this.storage.get<unknown>(DOWNLOAD_TRACKING_STORAGE_KEY);
-      const parsed = parseStoredRecords(stored, this.now(), this.liveDirectAllocations);
+      const parsed = parseStoredRecords(stored, this.now(), this.liveOwnedAllocations);
       this.records.clear();
       for (const [requestId, record] of parsed.records) {
         this.records.set(requestId, record);

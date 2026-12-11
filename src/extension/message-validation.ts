@@ -96,6 +96,8 @@ export function isValidIncomingMessage(message: unknown): message is IncomingMes
       const payload = message.payload;
       return (
         isPageBlobUrl(payload.objectUrl) &&
+        (payload.archive === undefined ||
+          (payload.archive === true && isSafeText(payload.requestId, 128))) &&
         isSafeFilename(payload.filename) &&
         (payload.mimeType === undefined ||
           (typeof payload.mimeType === 'string' &&
@@ -114,6 +116,7 @@ export function isValidIncomingMessage(message: unknown): message is IncomingMes
       return (
         isSafeText(message.payload.requestId, 128) &&
         isPageBlobUrl(message.payload.objectUrl) &&
+        (message.payload.archive === undefined || message.payload.archive === true) &&
         (message.payload.cancelRequested === undefined ||
           typeof message.payload.cancelRequested === 'boolean')
       );

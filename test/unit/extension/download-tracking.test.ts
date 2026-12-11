@@ -83,10 +83,10 @@ describe('DownloadTrackingStore', () => {
   it('keeps a direct owner and terminal result across worker restart without storing a media URL', async () => {
     const worker = createStorage();
     const first = new DownloadTrackingStore(worker.storage);
-    expect(await first.registerDirectRequest('direct-1', 7, urlHash)).toBe('new');
-    expect(await first.bindDirectDownload('direct-1', 42, 7, urlHash)).toBe(false);
-    first.finishDirectAllocation('direct-1');
-    await first.markDirectTerminal('direct-1', 'complete');
+    expect(await first.registerOwnedRequest('direct-1', 7, urlHash)).toBe('new');
+    expect(await first.bindOwnedDownload('direct-1', 42, 7, urlHash)).toBe(false);
+    first.finishOwnedAllocation('direct-1');
+    await first.markOwnedTerminal('direct-1', 'complete');
 
     const restarted = new DownloadTrackingStore(worker.storage);
     await restarted.ready();
@@ -99,19 +99,17 @@ describe('DownloadTrackingStore', () => {
       cancellationRequested: false,
     });
     expect(JSON.stringify(worker.values)).not.toContain('pbs.twimg.com');
-    expect(await restarted.registerDirectRequest('direct-1', 7, urlHash)).toBe('existing');
-    expect(await restarted.registerDirectRequest('direct-1', 8, urlHash)).toBe('wrong-owner');
-    expect(await restarted.registerDirectRequest('direct-1', 7, 'b'.repeat(64))).toBe(
-      'wrong-owner'
-    );
+    expect(await restarted.registerOwnedRequest('direct-1', 7, urlHash)).toBe('existing');
+    expect(await restarted.registerOwnedRequest('direct-1', 8, urlHash)).toBe('wrong-owner');
+    expect(await restarted.registerOwnedRequest('direct-1', 7, 'b'.repeat(64))).toBe('wrong-owner');
   });
 
   it('restores a safe requested filename bound to the exact native ID and URL hash', async () => {
     const worker = createStorage();
     const first = new DownloadTrackingStore(worker.storage);
-    await first.registerDirectRequest('filename-1', 7, urlHash);
+    await first.registerOwnedRequest('filename-1', 7, urlHash);
     expect(first.get('filename-1')?.requestedFilename).toBeUndefined();
-    await first.bindDirectDownload('filename-1', 42, 7, urlHash, 'owner_123_1.jpg');
+    await first.bindOwnedDownload('filename-1', 42, 7, urlHash, 'owner_123_1.jpg');
     const restarted = new DownloadTrackingStore(worker.storage);
     await restarted.ready();
     expect(restarted.get('filename-1')).toMatchObject({
@@ -133,10 +131,10 @@ describe('DownloadTrackingStore', () => {
   it('honors same-owner cancellation before an ID without allowing a second dispatch', async () => {
     const worker = createStorage();
     const store = new DownloadTrackingStore(worker.storage);
-    expect(await store.requestDirectCancellation('direct-2', 3, urlHash)).toBe(true);
-    expect(await store.registerDirectRequest('direct-2', 3, urlHash)).toBe('cancelled');
-    expect(await store.requestDirectCancellation('direct-2', 4, urlHash)).toBe(false);
-    expect(await store.bindDirectDownload('direct-2', 55, 3, urlHash)).toBe(true);
+    expect(await store.requestOwnedCancellation('direct-2', 3, urlHash)).toBe(true);
+    expect(await store.registerOwnedRequest('direct-2', 3, urlHash)).toBe('cancelled');
+    expect(await store.requestOwnedCancellation('direct-2', 4, urlHash)).toBe(false);
+    expect(await store.bindOwnedDownload('direct-2', 55, 3, urlHash)).toBe(true);
     expect(store.get('direct-2')?.ownerTabId).toBe(3);
   });
 
@@ -144,10 +142,10 @@ describe('DownloadTrackingStore', () => {
     const worker = createStorage();
     let now = 1_000;
     const store = new DownloadTrackingStore(worker.storage, undefined, () => now);
-    await store.registerDirectRequest('direct-terminal', 1, urlHash);
-    await store.markDirectTerminal('direct-terminal', 'never-started');
-    await store.registerDirectRequest('direct-active', 1, 'b'.repeat(64));
-    await store.bindDirectDownload('direct-active', 72, 1, 'b'.repeat(64));
+    await store.registerOwnedRequest('direct-terminal', 1, urlHash);
+    await store.markOwnedTerminal('direct-terminal', 'never-started');
+    await store.registerOwnedRequest('direct-active', 1, 'b'.repeat(64));
+    await store.bindOwnedDownload('direct-active', 72, 1, 'b'.repeat(64));
 
     now += 10 * 60_000;
 
@@ -161,13 +159,13 @@ describe('DownloadTrackingStore', () => {
     const worker = createStorage();
     let now = 5_000;
     const store = new DownloadTrackingStore(worker.storage, undefined, () => now);
-    expect(await store.registerDirectRequest('slow', 9, urlHash)).toBe('new');
+    expect(await store.registerOwnedRequest('slow', 9, urlHash)).toBe('new');
     now += 10 * 60_000 + 1;
     // A separate operation must not prune the live native allocation.
-    expect(await store.registerDirectRequest('other', 9, 'b'.repeat(64))).toBe('new');
-    expect(await store.requestDirectCancellation('slow', 9, urlHash)).toBe(true);
-    expect(await store.bindDirectDownload('slow', 77, 9, urlHash)).toBe(true);
-    store.finishDirectAllocation('slow');
+    expect(await store.registerOwnedRequest('other', 9, 'b'.repeat(64))).toBe('new');
+    expect(await store.requestOwnedCancellation('slow', 9, urlHash)).toBe(true);
+    expect(await store.bindOwnedDownload('slow', 77, 9, urlHash)).toBe(true);
+    store.finishOwnedAllocation('slow');
     expect(store.get('slow')).toMatchObject({
       route: 'direct',
       ownerTabId: 9,
@@ -175,7 +173,7 @@ describe('DownloadTrackingStore', () => {
       downloadId: 77,
       cancellationRequested: true,
     });
-    expect(await store.bindDirectDownload('missing', 78, 9, urlHash)).toBeUndefined();
+    expect(await store.bindOwnedDownload('missing', 78, 9, urlHash)).toBeUndefined();
     expect(store.get('missing')).toBeUndefined();
   });
 

@@ -28,6 +28,7 @@
 
 import { BLOB_URL_REVOKE_DELAY_MS, DOWNLOAD_TIMEOUT_MS } from '@constants/performance';
 import type {
+  DownloadArchiveStatusResponse,
   DownloadBlobStatusResponse,
   DownloadBlobUrlRequestMessage,
   DownloadDirectStatusResponse,
@@ -114,7 +115,31 @@ function sendCancelRequest(requestId: string, url?: string): void {
   }
 }
 
+function readArchiveTerminal(
+  response: unknown,
+  requestId: string,
+  objectUrl: string
+): DownloadArchiveStatusResponse['status'] | undefined {
+  const data = (response as ExtensionMessageResponse | undefined)?.data as
+    | Partial<DownloadArchiveStatusResponse>
+    | undefined;
+  if (data?.requestId !== requestId || data.objectUrl !== objectUrl) {
+    return undefined;
+  }
+  if (data.status === 'never-started') {
+    return data.status;
+  }
+  return typeof data.downloadId === 'number' &&
+    Number.isSafeInteger(data.downloadId) &&
+    data.downloadId > 0 &&
+    (data.status === 'complete' || data.status === 'cancelled' || data.status === 'interrupted')
+    ? data.status
+    : undefined;
+}
+
 export class MV3DownloadAdapter implements DownloadAdapter {
+  private readonly pendingArchives = new Set<string>();
+
   /** Browser-managed URL downloads do not materialize a full response in the page. */
   needsBlobFallback(): boolean {
     return false;
@@ -139,6 +164,11 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       onObjectUrlReleased?.();
       throw getUserCancelledAbortErrorFromSignal(signal);
     }
+    const archiveKey = blob.type === 'application/zip' ? filename.toLowerCase() : undefined;
+    if (archiveKey !== undefined && this.pendingArchives.has(archiveKey)) {
+      onObjectUrlReleased?.();
+      throw new Error('A native download for this archive is still being reconciled');
+    }
     let objectUrl: string;
     let requestId: string;
     try {
@@ -148,6 +178,16 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       onObjectUrlReleased?.();
       throw error;
     }
+    if (archiveKey !== undefined) {
+      this.pendingArchives.add(archiveKey);
+    }
+    let resolveArchiveTerminal: (status: DownloadArchiveStatusResponse['status']) => void;
+    const archiveTerminal =
+      archiveKey === undefined
+        ? undefined
+        : new Promise<DownloadArchiveStatusResponse['status']>((resolve) => {
+            resolveArchiveTerminal = resolve;
+          });
     let released = false;
     let terminalObserved = false;
     let polling = false;
@@ -171,22 +211,48 @@ export class MV3DownloadAdapter implements DownloadAdapter {
         return;
       }
       terminalObserved = true;
+      if (archiveKey !== undefined) {
+        this.pendingArchives.delete(archiveKey);
+      }
       signal?.removeEventListener('abort', onAbort);
       if (pollTimer !== undefined) {
         clearTimeout(pollTimer);
       }
       setTimeout(release, BLOB_URL_REVOKE_DELAY_MS);
     };
+    const observeArchiveTerminal = (response: unknown): void => {
+      const status = readArchiveTerminal(response, requestId, objectUrl);
+      if (status !== undefined) {
+        scheduleRelease();
+        resolveArchiveTerminal(status);
+      }
+    };
     const inspectStatus = async (): Promise<void> => {
       if (terminalObserved || polling) {
         return;
       }
       polling = true;
+      pollTimer = undefined;
+      const cancelRequested = signal?.aborted === true;
+      let statusTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const response: unknown = await browserApi.runtime.sendMessage({
+        const statusReply = browserApi.runtime.sendMessage({
           type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
-          payload: { requestId, objectUrl, ...(signal?.aborted ? { cancelRequested: true } : {}) },
+          payload: {
+            requestId,
+            objectUrl,
+            ...(archiveKey === undefined ? {} : { archive: true }),
+            ...(cancelRequested ? { cancelRequested: true } : {}),
+          },
         });
+        if (archiveKey !== undefined) {
+          const lookupDeadline = new Promise<undefined>((resolve) => {
+            statusTimer = setTimeout(() => resolve(undefined), 5_000);
+          });
+          observeArchiveTerminal(await Promise.race([statusReply, lookupDeadline]));
+          return;
+        }
+        const response: unknown = await statusReply;
         if (
           response &&
           typeof response === 'object' &&
@@ -204,9 +270,11 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       } catch {
         // An unavailable worker or failed lookup cannot prove native completion.
       } finally {
+        clearTimeout(statusTimer);
         polling = false;
         if (!terminalObserved) {
-          pollTimer = setTimeout(() => void inspectStatus(), pollDelayMs);
+          const delay = !cancelRequested && signal?.aborted ? 0 : pollDelayMs;
+          pollTimer = setTimeout(() => void inspectStatus(), delay);
           pollDelayMs = Math.min(pollDelayMs * 2, 5_000);
         }
       }
@@ -217,7 +285,12 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       }
     };
     const onAbort = (): void => {
-      sendCancelRequest(requestId);
+      if (archiveKey === undefined) {
+        sendCancelRequest(requestId);
+      } else {
+        clearTimeout(pollTimer);
+        pollTimer = undefined;
+      }
       startInspection();
       if (!requestSettled) {
         rejectAbort?.(getUserCancelledAbortErrorFromSignal(signal));
@@ -231,7 +304,13 @@ export class MV3DownloadAdapter implements DownloadAdapter {
     signal?.addEventListener('abort', onAbort, { once: true });
     const request: DownloadBlobUrlRequestMessage = {
       type: 'DOWNLOAD_BLOB_URL_REQUEST',
-      payload: { objectUrl, filename, mimeType: blob.type, requestId },
+      payload: {
+        objectUrl,
+        filename,
+        mimeType: blob.type,
+        requestId,
+        ...(archiveKey === undefined ? {} : { archive: true }),
+      },
     };
 
     let dispatched: Promise<unknown>;
@@ -241,6 +320,38 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       // A synchronous throw happens before the request is handed to Chrome.
       scheduleRelease();
       throw error;
+    }
+    if (archiveTerminal !== undefined) {
+      // Give the native completion reply a chance before starting inspection.
+      pollTimer = setTimeout(() => void inspectStatus(), pollDelayMs);
+      void dispatched.then(observeArchiveTerminal, startInspection);
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error('Browser archive download state is unknown')),
+          DOWNLOAD_TIMEOUT_MS
+        );
+      });
+      try {
+        const status = await Promise.race([
+          archiveTerminal,
+          timeoutPromise,
+          ...(abortPromise ? [abortPromise] : []),
+        ]);
+        if (status === 'cancelled') {
+          throw getUserCancelledAbortErrorFromSignal(signal);
+        }
+        if (status !== 'complete') {
+          throw new Error(
+            status === 'never-started'
+              ? 'Browser rejected the archive download'
+              : 'Browser archive download was interrupted'
+          );
+        }
+        return;
+      } finally {
+        clearTimeout(timeout);
+      }
     }
     const responsePromise = dispatched.then(
       (response: unknown) => {

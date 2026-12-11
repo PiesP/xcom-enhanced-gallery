@@ -606,3 +606,55 @@ describe('MV3DownloadAdapter', () => {
     ).toHaveLength(1);
   });
 });
+
+it('reconciles a lost archive response and releases the original Blob URL exactly once', async () => {
+  vi.useFakeTimers();
+  const archiveType = 'application/zip';
+  const objectUrl = 'blob:https://x.com/archive-recovery';
+  const revoke = vi.fn();
+  const release = vi.fn();
+  const retryRelease = vi.fn();
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue(objectUrl);
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(revoke);
+  let terminal = false;
+  sendMessage.mockImplementation(
+    async (message: { type: string; payload: { requestId: string; archive?: boolean } }) => {
+      expect(message.payload.archive).toBe(true);
+      if (message.type === 'DOWNLOAD_BLOB_URL_REQUEST') {
+        throw new Error('Worker restarted while browser held allocation');
+      }
+      return {
+        success: true,
+        data: {
+          requestId: message.payload.requestId,
+          objectUrl: terminal ? objectUrl : objectUrl + '-peer',
+          downloadId: 1401,
+          status: 'complete',
+        },
+      };
+    }
+  );
+  try {
+    const adapter = new MV3DownloadAdapter();
+    const archive = new Blob(['zip'], { type: archiveType });
+    const pending = adapter.downloadBlob(archive, 'Owned.zip', undefined, release);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(
+      adapter.downloadBlob(archive, 'owned.zip', undefined, retryRelease)
+    ).rejects.toThrow('still being reconciled');
+    expect(retryRelease).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+    expect(revoke).not.toHaveBeenCalled();
+    terminal = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(pending).resolves.toBeUndefined();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith(objectUrl);
+    expect(release).toHaveBeenCalledOnce();
+    expect(
+      sendMessage.mock.calls.filter(([message]) => message.type === 'DOWNLOAD_BLOB_URL_REQUEST')
+    ).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});

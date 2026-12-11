@@ -27,6 +27,7 @@ import {
 } from '@constants/performance';
 import type {
   ChromeDownloadDelta,
+  ChromeDownloadItem,
   ChromeDownloadOptions,
   ChromeInstalledDetails,
 } from '@platform/chrome.d.ts';
@@ -38,6 +39,7 @@ import { waitForDownloadComplete } from './download-completion';
 import { observeDownloadFilename } from './download-filename';
 import { DownloadTrackingStore, type PersistedDownloadRecord } from './download-tracking';
 import type {
+  DownloadArchiveStatusResponse,
   DownloadBlobStatusRequestMessage,
   DownloadBlobStatusResponse,
   DownloadBlobUrlRequestMessage,
@@ -132,7 +134,7 @@ function handleTrackedDownloadChange(delta: ChromeDownloadDelta): void {
     tracked.terminalObserved = true;
     if (tracked.direct) {
       void downloadTracking
-        .markDirectTerminal(requestId, state === 'complete' ? 'complete' : 'interrupted')
+        .markOwnedTerminal(requestId, state === 'complete' ? 'complete' : 'interrupted')
         .catch((error: unknown) => {
           log.warn('download-tracking-terminal-persist-failed', {
             requestId,
@@ -187,7 +189,7 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
           continue;
         }
         if (isTerminalDownloadState(item.state)) {
-          await downloadTracking.markDirectTerminal(
+          await downloadTracking.markOwnedTerminal(
             requestId,
             item.state === 'complete' ? 'complete' : 'interrupted'
           );
@@ -208,6 +210,13 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
       continue;
     }
 
+    if (record.route === 'blob') {
+      if (record.terminalState === undefined) {
+        await restoreArchiveDownload(requestId, record, record.downloadId);
+      }
+      continue;
+    }
+
     const tracked: TrackedDownload = {
       downloadId: record.downloadId,
       retainUntilTerminal: true,
@@ -219,7 +228,7 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
   }
 
   for (const [requestId, record] of records) {
-    if (record.downloadId === undefined || record.route === 'direct') {
+    if (record.downloadId === undefined || record.route !== undefined) {
       continue;
     }
     const tracked = restored.get(requestId);
@@ -388,10 +397,7 @@ browserApi.runtime.onMessage.addListener(
         return true;
 
       case 'DOWNLOAD_BLOB_URL_REQUEST':
-        respondAsync(
-          () => handleDownloadBlobUrlRequest(msg).then(() => ({ success: true })),
-          sendResponse
-        );
+        respondAsync(() => handleDownloadBlobUrlRequest(msg, sender), sendResponse);
         return true;
 
       case 'DOWNLOAD_CANCEL_REQUEST':
@@ -403,7 +409,11 @@ browserApi.runtime.onMessage.addListener(
 
       case 'DOWNLOAD_BLOB_STATUS_REQUEST':
         respondAsync(
-          () => handleDownloadBlobStatusRequest(msg).then((data) => ({ success: true, data })),
+          () =>
+            (msg.payload.archive
+              ? inspectArchiveDownload(msg.payload, sender)
+              : handleDownloadBlobStatusRequest(msg)
+            ).then((data) => ({ success: true, data })),
           sendResponse
         );
         return true;
@@ -474,23 +484,258 @@ async function handleDownloadRequest(
   return { success: true };
 }
 
-async function handleDownloadBlobUrlRequest(message: DownloadBlobUrlRequestMessage): Promise<void> {
-  const { objectUrl, filename, requestId } = message.payload;
-  // The blob URL was created in the content script context via
-  // URL.createObjectURL(). It persists with the page lifetime, so
-  // we can safely await the download without worrying about the SW
-  // being terminated and invalidating the URL.
-  // Wait for download completion so errors propagate to the content script.
-  // Unlike SW-created blob URLs which become invalid on SW termination,
-  // content-script blob URLs remain valid as long as the page is open.
-  await runTrackedDownload(
-    {
-      url: objectUrl,
-      filename,
-      saveAs: false,
-    },
-    requestId
-  );
+type ArchiveIdentity = { requestId: string; objectUrl: string };
+
+function getArchiveOwner(identity: ArchiveIdentity, sender: MessageSender): number | undefined {
+  const owner = getContentTabId(sender);
+  return owner !== undefined &&
+    new URL(sender.url ?? '').origin === new URL(identity.objectUrl).origin
+    ? owner
+    : undefined;
+}
+
+function archiveStatus(
+  identity: ArchiveIdentity,
+  status: DownloadArchiveStatusResponse['status'],
+  downloadId?: number
+): DownloadArchiveStatusResponse {
+  return {
+    requestId: identity.requestId,
+    objectUrl: identity.objectUrl,
+    status,
+    ...(downloadId === undefined ? {} : { downloadId }),
+  };
+}
+
+function archiveTerminalState(
+  item: ChromeDownloadItem,
+  cancellationRequested: boolean
+): 'complete' | 'interrupted' | 'cancelled' | undefined {
+  if (item.state === 'complete') {
+    return 'complete';
+  }
+  if (item.state === 'interrupted') {
+    return cancellationRequested && item.error === 'USER_CANCELED' ? 'cancelled' : 'interrupted';
+  }
+  return undefined;
+}
+
+const archiveCancellations = new Map<number, Promise<DownloadCancellationStatus>>();
+
+function cancelArchiveDownload(downloadId: number): Promise<DownloadCancellationStatus> {
+  const existing = archiveCancellations.get(downloadId);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const cancellation = cancelDownloadWithRetry(downloadId, 'request').finally(() => {
+    archiveCancellations.delete(downloadId);
+  });
+  archiveCancellations.set(downloadId, cancellation);
+  return cancellation;
+}
+
+async function restoreArchiveDownload(
+  requestId: string,
+  record: PersistedDownloadRecord,
+  downloadId: number
+): Promise<void> {
+  const lookup = async () => {
+    const [item] = await browserApi.downloads.search({ id: downloadId });
+    return item?.id === downloadId &&
+      item.byExtensionId === browserApi.runtime.id &&
+      item.url &&
+      (await hashDownloadUrl(item.url)) === record.urlHash
+      ? item
+      : undefined;
+  };
+  try {
+    let item = await lookup();
+    if (item?.state === 'in_progress' && record.cancellationRequested) {
+      await cancelArchiveDownload(downloadId);
+      item = await lookup();
+    }
+    const terminal = item && archiveTerminalState(item, record.cancellationRequested);
+    if (terminal) {
+      await downloadTracking.markOwnedTerminal(requestId, terminal, 'blob');
+    }
+  } catch (error: unknown) {
+    log.warn('download-archive-restore-check-failed', {
+      requestId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+function archiveResponse(data: DownloadArchiveStatusResponse): ExtensionMessageResponse {
+  return { success: data.status === 'complete', data };
+}
+
+async function inspectArchiveDownload(
+  identity: ArchiveIdentity & { cancelRequested?: boolean },
+  sender: MessageSender
+): Promise<DownloadArchiveStatusResponse> {
+  const { requestId, objectUrl } = identity;
+  const unknown = archiveStatus(identity, 'unknown');
+  const owner = getArchiveOwner(identity, sender);
+  if (owner === undefined) {
+    return unknown;
+  }
+
+  try {
+    await restoreTrackedDownloads();
+    const urlHash = await hashDownloadUrl(objectUrl);
+    let record = downloadTracking.get(requestId);
+    if (record?.route !== 'blob' || record.ownerTabId !== owner || record.urlHash !== urlHash) {
+      return unknown;
+    }
+    if (record.terminalState !== undefined) {
+      return archiveStatus(identity, record.terminalState, record.downloadId);
+    }
+    if (identity.cancelRequested) {
+      try {
+        if (!(await downloadTracking.requestOwnedCancellation(requestId, owner, urlHash, 'blob'))) {
+          return unknown;
+        }
+      } catch (error: unknown) {
+        // A persistence failure cannot invalidate the exact native ID check.
+        log.warn('download-archive-cancellation-persist-failed', {
+          requestId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      record = downloadTracking.get(requestId) ?? record;
+    }
+
+    let downloadId = record.downloadId;
+    if (downloadId === undefined && downloadTracking.hasLiveAllocation(requestId)) {
+      return unknown;
+    }
+    const matches = (
+      await browserApi.downloads.search(
+        downloadId === undefined ? { url: objectUrl } : { id: downloadId }
+      )
+    ).filter(
+      (item) =>
+        item.url === objectUrl &&
+        item.byExtensionId === browserApi.runtime.id &&
+        isValidDownloadId(item.id) &&
+        (downloadId === undefined || item.id === downloadId)
+    );
+    if (matches.length !== 1 || !matches[0]) {
+      return unknown;
+    }
+    let item = matches[0];
+    if (downloadId === undefined) {
+      // Recover the ID only for an already-owned request. A URL match alone
+      // cannot authorize cancellation, or admit another native allocation.
+      await downloadTracking.bindOwnedDownload(
+        requestId,
+        item.id,
+        owner,
+        urlHash,
+        undefined,
+        'blob'
+      );
+      record = downloadTracking.get(requestId) ?? record;
+      downloadId = record.downloadId;
+      if (downloadId !== item.id) {
+        return unknown;
+      }
+    }
+    const cancellationRequested = identity.cancelRequested || record.cancellationRequested;
+    if (item.state === 'in_progress' && cancellationRequested) {
+      await cancelArchiveDownload(downloadId);
+      const [settled] = await browserApi.downloads.search({ id: downloadId });
+      if (
+        settled?.id !== downloadId ||
+        settled.url !== objectUrl ||
+        settled.byExtensionId !== browserApi.runtime.id
+      ) {
+        return unknown;
+      }
+      item = settled;
+    }
+    const terminal = archiveTerminalState(item, cancellationRequested === true);
+    if (terminal) {
+      await downloadTracking.markOwnedTerminal(requestId, terminal, 'blob');
+      return archiveStatus(identity, terminal, downloadId);
+    }
+    return archiveStatus(identity, item.state === 'in_progress' ? 'active' : 'unknown', downloadId);
+  } catch (error: unknown) {
+    log.warn('download-archive-status-check-failed', {
+      requestId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return unknown;
+  }
+}
+
+async function runArchiveDownload(
+  identity: ArchiveIdentity,
+  filename: string,
+  sender: MessageSender
+): Promise<DownloadArchiveStatusResponse> {
+  const { requestId, objectUrl } = identity;
+  const owner = getArchiveOwner(identity, sender);
+  if (owner === undefined) {
+    return archiveStatus(identity, 'unknown');
+  }
+  await restoreTrackedDownloads();
+  const urlHash = await hashDownloadUrl(objectUrl);
+  const registered = await downloadTracking.registerOwnedRequest(requestId, owner, urlHash, 'blob');
+  if (registered === 'capacity') {
+    return archiveStatus(identity, 'never-started');
+  }
+  if (registered !== 'new') {
+    return inspectArchiveDownload(identity, sender);
+  }
+
+  try {
+    let downloadId: number;
+    try {
+      downloadId = await browserApi.downloads.download({ url: objectUrl, filename, saveAs: false });
+    } catch {
+      await downloadTracking.markOwnedTerminal(requestId, 'never-started', 'blob');
+      return archiveStatus(identity, 'never-started');
+    }
+    if (!isValidDownloadId(downloadId)) {
+      return archiveStatus(identity, 'unknown');
+    }
+    const cancellation = await downloadTracking.bindOwnedDownload(
+      requestId,
+      downloadId,
+      owner,
+      urlHash,
+      undefined,
+      'blob'
+    );
+    if (!cancellation) {
+      try {
+        await waitForDownloadComplete(browserApi.downloads, downloadId);
+      } catch {
+        // An observer failure cannot stand in for the exact native state.
+      }
+    }
+    return inspectArchiveDownload(identity, sender);
+  } finally {
+    downloadTracking.finishOwnedAllocation(requestId);
+  }
+}
+
+async function handleDownloadBlobUrlRequest(
+  message: DownloadBlobUrlRequestMessage,
+  sender: MessageSender
+): Promise<ExtensionMessageResponse> {
+  const { objectUrl, filename, requestId, archive } = message.payload;
+  if (archive && requestId !== undefined) {
+    return archiveResponse(await runArchiveDownload({ objectUrl, requestId }, filename, sender));
+  }
+  await restoreTrackedDownloads();
+  if (downloadTracking.ownsArchiveUrl(await hashDownloadUrl(objectUrl))) {
+    throw new Error('Owned archive requires its registered request');
+  }
+  await runTrackedDownload({ url: objectUrl, filename, saveAs: false }, requestId);
+  return { success: true };
 }
 
 /** A URL-only lookup covers the gap before a download ID is persisted and SW restarts. */
@@ -523,6 +768,12 @@ async function handleDownloadBlobStatusRequest(
 
   try {
     await restoreTrackedDownloads();
+    if (
+      downloadTracking.get(requestId)?.route !== undefined ||
+      downloadTracking.ownsArchiveUrl(await hashDownloadUrl(objectUrl))
+    ) {
+      return result('unknown');
+    }
     const downloadId =
       activeDownloadIds.get(requestId)?.downloadId ?? downloadTracking.get(requestId)?.downloadId;
     if (downloadId !== undefined) {
@@ -666,7 +917,7 @@ async function inspectDirectDownload(
       return directStatus(requestId, record.terminalState === 'complete' ? 'complete' : 'unknown');
     }
     if (item.state === 'complete' || item.state === 'interrupted') {
-      await downloadTracking.markDirectTerminal(requestId, item.state);
+      await downloadTracking.markOwnedTerminal(requestId, item.state);
       activeDownloadIds.delete(requestId);
       return {
         ...directStatus(
@@ -724,7 +975,7 @@ async function handleDownloadDirectStatusRequest(
       return directStatus(requestId, 'unknown');
     }
     if (cancelRequested && record.terminalState === undefined) {
-      if (!(await downloadTracking.requestDirectCancellation(requestId, ownerTabId, urlHash))) {
+      if (!(await downloadTracking.requestOwnedCancellation(requestId, ownerTabId, urlHash))) {
         return directStatus(requestId, 'unknown');
       }
       record = downloadTracking.get(requestId);
@@ -759,7 +1010,7 @@ async function runDirectDownload(
 ): Promise<ExtensionMessageResponse> {
   await restoreTrackedDownloads();
   const urlHash = await hashDownloadUrl(options.url);
-  const registered = await downloadTracking.registerDirectRequest(requestId, ownerTabId, urlHash);
+  const registered = await downloadTracking.registerOwnedRequest(requestId, ownerTabId, urlHash);
   if (registered === 'wrong-owner' || registered === 'capacity') {
     return {
       success: false,
@@ -771,7 +1022,7 @@ async function runDirectDownload(
     };
   }
   if (registered === 'cancelled') {
-    await downloadTracking.markDirectTerminal(requestId, 'never-started');
+    await downloadTracking.markOwnedTerminal(requestId, 'never-started');
     return {
       success: false,
       error: 'Download cancelled',
@@ -808,7 +1059,7 @@ async function runDirectDownload(
       direct: true,
     };
     activeDownloadIds.set(requestId, tracked);
-    const cancellationRequested = await downloadTracking.bindDirectDownload(
+    const cancellationRequested = await downloadTracking.bindOwnedDownload(
       requestId,
       downloadId,
       ownerTabId,
@@ -827,7 +1078,7 @@ async function runDirectDownload(
       await cancelDownloadWithRetry(downloadId, 'request', () => tracked.terminalObserved);
     }
     await waitForDownloadComplete(browserApi.downloads, downloadId);
-    await downloadTracking.markDirectTerminal(requestId, 'complete');
+    await downloadTracking.markOwnedTerminal(requestId, 'complete');
     const record = downloadTracking.get(requestId);
     const status = record
       ? await inspectDirectDownload(requestId, record, options.url)
@@ -835,7 +1086,7 @@ async function runDirectDownload(
     return { success: true, data: status };
   } catch {
     if (downloadId === undefined) {
-      await downloadTracking.markDirectTerminal(requestId, 'never-started');
+      await downloadTracking.markOwnedTerminal(requestId, 'never-started');
       return {
         success: false,
         error: 'Browser rejected the download',
@@ -870,7 +1121,7 @@ async function runDirectDownload(
       data: status,
     };
   } finally {
-    downloadTracking.finishDirectAllocation(requestId);
+    downloadTracking.finishOwnedAllocation(requestId);
     const tracked = activeDownloadIds.get(requestId);
     if (tracked !== undefined && tracked.downloadId === downloadId) {
       tracked.ownerSettled = true;
@@ -1062,7 +1313,7 @@ async function handleDownloadCancelRequest(
       throw new Error('Unauthorized download owner');
     }
     const urlHash = await hashDownloadUrl(url);
-    if (!(await downloadTracking.requestDirectCancellation(requestId, ownerTabId, urlHash))) {
+    if (!(await downloadTracking.requestOwnedCancellation(requestId, ownerTabId, urlHash))) {
       throw new Error('Download request ownership mismatch');
     }
     const record = downloadTracking.get(requestId);
@@ -1079,8 +1330,8 @@ async function handleDownloadCancelRequest(
     }
     return;
   }
-  if (downloadTracking.get(requestId)?.route === 'direct') {
-    throw new Error('Direct download cancellation requires its original URL');
+  if (downloadTracking.get(requestId)?.route !== undefined) {
+    throw new Error('Owned download cancellation requires its original URL');
   }
   let tracked = activeDownloadIds.get(requestId);
   if (tracked === undefined) {

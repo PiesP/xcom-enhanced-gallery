@@ -49,6 +49,7 @@ export interface DownloadBlobUrlRequestMessage {
     /** MIME type of the blob (e.g., 'image/jpeg', 'image/png'). */
     readonly mimeType?: string;
     readonly requestId?: string;
+    readonly archive?: true;
   };
 }
 
@@ -66,6 +67,7 @@ export interface DownloadBlobStatusRequestMessage {
   readonly payload: {
     readonly requestId: string;
     readonly objectUrl: string;
+    readonly archive?: true;
     /** Reasserts a user abort if a worker restart lost a pre-ID cancellation marker. */
     readonly cancelRequested?: boolean;
   };
@@ -122,6 +124,19 @@ export interface DownloadLifecycleResponse {
 export interface DownloadBlobStatusResponse {
   readonly requestId: string;
   readonly status: 'terminal' | 'active' | 'unknown';
+}
+
+export interface DownloadArchiveStatusResponse {
+  readonly requestId: string;
+  readonly objectUrl: string;
+  readonly status:
+    | 'never-started'
+    | 'active'
+    | 'complete'
+    | 'cancelled'
+    | 'interrupted'
+    | 'unknown';
+  readonly downloadId?: number;
 }
 
 export interface DownloadDirectStatusResponse {

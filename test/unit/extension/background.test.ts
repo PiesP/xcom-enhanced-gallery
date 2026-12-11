@@ -354,7 +354,7 @@ describe('background direct download ownership', () => {
   it('cancels the exact returned ID when its original ownership cannot be bound', async () => {
     const { DownloadTrackingStore } = await import('@extension/download-tracking');
     const binding = vi
-      .spyOn(DownloadTrackingStore.prototype, 'bindDirectDownload')
+      .spyOn(DownloadTrackingStore.prototype, 'bindOwnedDownload')
       .mockResolvedValueOnce(undefined);
     const requestId = `direct-unowned-${crypto.randomUUID()}`;
     state.download.mockResolvedValueOnce(806);
@@ -1019,5 +1019,112 @@ describe.each([
 
     expect(state.cancelDownload).toHaveBeenCalledTimes(3);
     expect(state.cancelDownload).toHaveBeenLastCalledWith(606);
+  });
+});
+
+describe('background native archive handoff', () => {
+  const owner = { id: 'extension-id', tab: { id: 3 }, url: 'https://x.com/home' };
+  const peer = { ...owner, tab: { id: 4 } };
+  const objectUrl = 'blob:https://x.com/owned-archive';
+  const request = (requestId: string) => ({
+    type: 'DOWNLOAD_BLOB_URL_REQUEST',
+    payload: { requestId, objectUrl, filename: 'archive.zip', archive: true },
+  });
+  const status = (requestId: string, cancelRequested = false, url = objectUrl) => ({
+    type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
+    payload: { requestId, objectUrl: url, archive: true, cancelRequested },
+  });
+
+  beforeEach(async () => {
+    delete state.storageValues['xeg.download-tracking.v1'];
+    vi.resetModules();
+    await import('@extension/background');
+  });
+
+  it('recovers the exact native ID after restart before binding without allocating again', async () => {
+    const requestId = crypto.randomUUID();
+    const allocation = deferred<number>();
+    state.download.mockReturnValueOnce(allocation.promise);
+    const oldWorker = sendMessage(request(requestId), owner);
+    await vi.waitFor(() => expect(state.download).toHaveBeenCalledOnce());
+
+    const candidate = {
+      id: 1301,
+      byExtensionId: 'extension-id',
+      url: objectUrl,
+      state: 'complete',
+    };
+    state.searchDownload.mockResolvedValue([candidate]);
+    vi.resetModules();
+    await import('@extension/background');
+    const completed = { requestId, objectUrl, downloadId: 1301, status: 'complete' };
+    expect(await sendMessage(request(requestId), owner)).toEqual({
+      success: true,
+      data: completed,
+    });
+    expect(await sendMessage(status(requestId), owner)).toEqual({ success: true, data: completed });
+    expect(state.searchDownload).toHaveBeenCalledWith({ url: objectUrl });
+    expect(state.download).toHaveBeenCalledOnce();
+
+    allocation.resolve(1301);
+    await oldWorker;
+  });
+
+  it('preserves indeterminate custody and cancels only the original allocation', async () => {
+    const requestId = crypto.randomUUID();
+    const allocation = deferred<number>();
+    const completion = deferred<void>();
+    state.download.mockReturnValueOnce(allocation.promise);
+    state.waitForDownloadComplete.mockReturnValueOnce(completion.promise);
+    const original = sendMessage(request(requestId), owner);
+    await vi.waitFor(() => expect(state.download).toHaveBeenCalledOnce());
+
+    const candidate = {
+      id: 1302,
+      byExtensionId: 'extension-id',
+      url: objectUrl,
+      state: 'in_progress',
+    };
+    state.searchDownload.mockResolvedValue([candidate]);
+    const unknown = { status: 'unknown' };
+    expect(await sendMessage(status(requestId, true), peer)).toMatchObject({ data: unknown });
+    expect(await sendMessage(status(requestId, true, objectUrl + '-other'), owner)).toMatchObject({
+      data: unknown,
+    });
+    expect(await sendMessage(status(crypto.randomUUID(), true), peer)).toMatchObject({
+      data: unknown,
+    });
+    expect(
+      await sendMessage({
+        type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
+        payload: { requestId: crypto.randomUUID(), objectUrl, cancelRequested: true },
+      })
+    ).toMatchObject({ data: unknown });
+    expect(await sendMessage(request(crypto.randomUUID()), peer)).toMatchObject({
+      success: false,
+      data: unknown,
+    });
+    expect(state.searchDownload).not.toHaveBeenCalled();
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+
+    allocation.resolve(candidate.id);
+    await vi.waitFor(() => expect(state.waitForDownloadComplete).toHaveBeenCalledOnce());
+    expect(await sendMessage(status(requestId), owner)).toMatchObject({
+      data: { status: 'active' },
+    });
+    state.cancelDownload.mockImplementation(async () => {
+      state.searchDownload.mockResolvedValue([
+        { ...candidate, state: 'interrupted', error: 'USER_CANCELED' },
+      ]);
+    });
+    const cancelled = { requestId, objectUrl, downloadId: candidate.id, status: 'cancelled' };
+    expect(await sendMessage(status(requestId, true), owner)).toEqual({
+      success: true,
+      data: cancelled,
+    });
+    completion.reject(new Error('interrupted'));
+    await expect(original).resolves.toEqual({ success: false, data: cancelled });
+    expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(candidate.id);
+    expect(state.download).toHaveBeenCalledOnce();
   });
 });
