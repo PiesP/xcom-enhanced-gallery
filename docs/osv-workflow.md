@@ -54,9 +54,9 @@ a source revision. The security workflow pins
 `setup-project` to `5cbbf208035f4e771725d37f43bfdc73c3d7043e` and
 `prepare-osv` to `9a9471ad301e439bcd1ebc52334cf6b4399510e7`.
 Both reviewed tool-metadata checkouts use the merged consumer source
-`5b088e39b52435363d2b6d957a86e95d25f8a7f7`. Its `.node-version` selects
-Node 26.15.0, `packageManager` selects pnpm 12.28.0, and the workspace catalog
-selects Vite+ 1.9.0 for the setup Action's global CLI. Its reviewed scanner
+`78e1c4b4eec434051bea07bc6fb5a8d0387d13b5`. Its `.node-version` selects
+Node 26.15.0, `packageManager` selects pnpm 12.29.0, and the workspace catalog
+selects Vite+ 1.10.0 for the setup Action's global CLI. Its reviewed scanner
 metadata selects OSV 2.7.1 and Semgrep 1.189.0. The checkout pin remains
 independent of the provider Action and runtime gitlink pins.
 The original provider adoption replaced a base-checkout Python validator and
