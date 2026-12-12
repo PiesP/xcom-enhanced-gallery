@@ -92,6 +92,8 @@ function releaseFixture(root: string, workerBytes = 'background'): { bin: string
   writeFileSync(join(root, 'CHANGELOG.md'), '## [2.3.3]\n\nRelease fixture notes.\n\n## [2.3.2]\n');
   const bin = join(root, 'bin');
   mkdirSync(bin);
+  copyFileSync(join(root, 'dist-extension/manifest.json'), join(bin, 'fixture-manifest'));
+  copyFileSync(join(root, 'dist-extension', workerName), join(bin, workerName));
   const git = join(bin, 'git');
   writeFileSync(
     git,
@@ -565,7 +567,7 @@ describe('Node script import boundary', () => {
     const vp = join(bin, 'vp');
     writeFileSync(
       vp,
-      '#!/bin/sh\nif [ "$1" = "exec" ]; then printf "12.15.0\\n"; exit 0; fi\nif [ "$2" = "build:extension:ci" ]; then mkdir dist-extension; printf "{\\"version\\":\\"2.3.3\\"}\\n" > dist-extension/manifest.json; fi\nfor file in reports/modules-*.json; do sed -i "s/fixture-run/$XCOM_FOOTPRINT_RUN_ID/g" "$file"; done\n'
+      '#!/bin/sh\nif [ "$1" = "exec" ]; then printf "12.15.0\\n"; exit 0; fi\nif [ "$2" = "build:extension:ci" ]; then mkdir dist-extension; cp bin/fixture-manifest dist-extension/manifest.json; cp bin/background-*.js dist-extension/; fi\nfor file in reports/modules-*.json; do sed -i "s/fixture-run/$XCOM_FOOTPRINT_RUN_ID/g" "$file"; done\n'
     );
     chmodSync(vp, 0o755);
     const result = command('scripts/release/build-all.ts', [], {
@@ -598,8 +600,6 @@ describe('Node script import boundary', () => {
     const { root, command } = fixture();
     const { bin, calls } = releaseFixture(root);
     mkdirSync(join(root, 'dist-extension/legacy'));
-    copyFileSync(join(root, 'dist-extension/manifest.json'), join(bin, 'fixture-manifest'));
-    copyFileSync(join(root, 'dist-extension', workerName), join(bin, workerName));
     writeFileSync(join(root, 'dist-extension/legacy/stale.js'), 'stale Chrome build');
     writeFileSync(join(root, 'dist/xcom-enhanced-gallery.dev.user.js'), 'dev userscript');
     const vp = join(bin, 'vp');
