@@ -11,7 +11,7 @@ import { markDomImageOriginalProbeLimit } from '@shared/services/media-extractio
 
 const state = vi.hoisted(() => ({
   downloadBlob: vi.fn(),
-  archiveRelease: vi.fn(),
+  archiveAdmission: vi.fn(),
   headRequest: vi.fn(),
   sendMessage: vi.fn(),
 }));
@@ -21,7 +21,7 @@ vi.mock('@platform/index', () => ({
   getDownloadAdapter: () => ({
     download: vi.fn(),
     downloadBlob: state.downloadBlob,
-    archiveRelease: state.archiveRelease,
+    archiveAdmission: state.archiveAdmission,
     needsBlobFallback: () => false,
   }),
 }));
@@ -1074,7 +1074,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       let count = 0;
       vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:https://x.com/' + ++count);
       state.downloadBlob.mockImplementation(adapter.downloadBlob.bind(adapter));
-      state.archiveRelease.mockImplementation((key: string) => adapter.archiveRelease(key));
+      state.archiveAdmission.mockImplementation((key: string) => adapter.archiveAdmission(key));
       state.sendMessage.mockImplementation(
         async (
           message: DownloadArchiveCapabilityRequestMessage | DownloadBlobUrlRequestMessage
@@ -1126,7 +1126,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
         expect(revoke).toHaveBeenCalledTimes(3);
         expect(budget.usedBytes).toBe(6);
       } finally {
-        state.archiveRelease.mockReset();
+        state.archiveAdmission.mockReset();
         vi.restoreAllMocks();
         vi.useRealTimers();
       }
@@ -1155,6 +1155,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       .mockReturnValue('blob:https://x.com/archive-retry');
     const ownerReply = Promise.withResolvers<unknown>();
     state.downloadBlob.mockImplementation(adapter.downloadBlob.bind(adapter));
+    state.archiveAdmission.mockImplementation((key: string) => adapter.archiveAdmission(key));
     state.sendMessage
       .mockReset()
       .mockImplementation(
@@ -1199,9 +1200,11 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       expect(ownerFilename).toMatch(/^xcom_gallery_\d+\.zip$/u);
       const baselineCharge = budget.usedBytes;
 
+      const reserve = vi.spyOn(budget, 'reserve');
       const duplicate = orchestrator.downloadBulk([{ ...media }], options);
       await vi.advanceTimersByTimeAsync(100);
-      expect(state.downloadBlob.mock.calls[1]![1]).not.toBe(ownerFilename);
+      expect(reserve).not.toHaveBeenCalled();
+      expect(state.downloadBlob).toHaveBeenCalledOnce();
       expect(await duplicate).toMatchObject({
         success: false,
         error: expect.stringContaining('still being reconciled'),
@@ -1239,6 +1242,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       expect(await fresh).toMatchObject({ success: true });
       expect(newUrl).toHaveBeenCalledTimes(3);
     } finally {
+      state.archiveAdmission.mockReset();
       vi.useRealTimers();
       vi.restoreAllMocks();
     }

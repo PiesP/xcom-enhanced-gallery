@@ -35,6 +35,7 @@ import type {
   ExtensionMessageResponse,
 } from '@extension/extension-message-types';
 import {
+  ARCHIVE_RECONCILING,
   ArchiveConfirmationPending,
   type ArchiveTerminal,
 } from '@shared/error/archive-confirmation';
@@ -179,7 +180,10 @@ export class MV3DownloadAdapter implements DownloadAdapter {
   private readonly pendingArchives = new Set<string>();
   private readonly retiringArchives = new Map<string, Promise<void>>();
 
-  archiveRelease(operationKey: string): Promise<void> | undefined {
+  archiveAdmission(operationKey: string): 'pending' | Promise<void> | undefined {
+    if (this.pendingArchives.has(`operation:${operationKey}`)) {
+      return 'pending';
+    }
     return this.retiringArchives.get(operationKey);
   }
 
@@ -216,7 +220,7 @@ export class MV3DownloadAdapter implements DownloadAdapter {
         : undefined;
     if (archiveKey !== undefined && this.pendingArchives.has(archiveKey)) {
       onObjectUrlReleased?.();
-      throw new Error('A native download for this archive is still being reconciled');
+      throw new Error(ARCHIVE_RECONCILING);
     }
     let objectUrl: string;
     let requestId: string;

@@ -57,8 +57,8 @@ For extension Blob downloads, terminal observation schedules URL cleanup.
 The reservation remains charged until the release callback runs. A repeat
 of the same ordered ZIP selection during this delay waits for its prior
 release before admitting entries. Cancelling the wait leaves cleanup intact.
-A different selection can proceed against the remaining budget. An unresolved
-native download does not start this cleanup delay. A direct single never
+A different selection can proceed against the remaining budget. While the original native download is unresolved, a duplicate selection is
+rejected before new entries are admitted. A direct single never
 acquired that reservation. An unknown Blob handoff, a userscript
 anchor, or an opaque transport that never reports a terminal callback retains
 its reservation conservatively for the page lifetime.

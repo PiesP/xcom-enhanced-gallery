@@ -14,6 +14,7 @@ import {
 } from '@shared/core/filename/filename-utils';
 import { normalizeErrorMessage } from '@shared/error/app-error-reporter';
 import {
+  ARCHIVE_RECONCILING,
   ArchiveConfirmationPending,
   type ArchiveTerminal,
 } from '@shared/error/archive-confirmation';
@@ -229,7 +230,10 @@ export class DownloadOrchestrator {
     }
 
     // Starting a retry while its previous Blob is still charged can truncate entry admission.
-    const retirement = adapter.archiveRelease?.(archiveOperationKey);
+    const retirement = adapter.archiveAdmission?.(archiveOperationKey);
+    if (retirement === 'pending') {
+      return createErrorResponse(ARCHIVE_RECONCILING, ErrorCode.ALL_FAILED, mediaItems.length);
+    }
     if (retirement) {
       await raceWithAbort(retirement, mergedSignal, () => undefined);
       if (mergedSignal.aborted) {
