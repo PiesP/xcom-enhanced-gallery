@@ -75,13 +75,13 @@ const chromeManifest = JSON.stringify({
   background: { service_worker: workerName, type: 'module' },
 });
 
-function releaseFixture(root: string): { bin: string; calls: string } {
+function releaseFixture(root: string, workerBytes = 'background'): { bin: string; calls: string } {
   for (const dir of ['dist', 'dist-extension', 'dist-extension-firefox', 'release-bundle']) {
     mkdirSync(join(root, dir));
   }
   writeFileSync(join(root, 'dist/xcom-enhanced-gallery.user.js'), `${releaseHeader()}\nscript`);
   writeFileSync(join(root, 'dist/xcom-enhanced-gallery.meta.js'), `${releaseHeader()}\n`);
-  writeFileSync(join(root, 'dist-extension', workerName), 'background');
+  writeFileSync(join(root, 'dist-extension', workerName), workerBytes);
   for (const dir of ['dist-extension', 'dist-extension-firefox']) {
     writeFileSync(
       join(root, dir, 'manifest.json'),
@@ -208,7 +208,8 @@ describe('Node script import boundary', () => {
       .map((path) => `validation/windows/${path.toString()}`)
       .filter((path) => path.endsWith('.test.ts'))
       .sort();
-    expect(nativeFiles).toHaveLength(33);
+    expect(nativeFiles).toHaveLength(34);
+    expect(nativeFiles).toContain('validation/windows/installed-chrome-worker.test.ts');
     expect(nativeFiles).toContain('validation/windows/live-page-attachment-trace.test.ts');
     expect(nativeFiles).toContain('validation/windows/live-photo-collection.test.ts');
     expect(nativeFiles).toContain('validation/windows/firefox-install.test.ts');
@@ -927,6 +928,16 @@ describe('Node script import boundary', () => {
       expect(existsSync(join(root, 'zip-calls'))).toBe(false);
     }
   );
+
+  it('rejects a recorded worker with a mismatched name before clearing a release bundle', () => {
+    const { root, command } = fixture();
+    const { bin, calls } = releaseFixture(root, 'different worker bytes');
+    const result = command('scripts/release/prepare.ts', [], releaseEnv(root, bin, calls));
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('Chrome worker digest mismatch');
+    expect(readFileSync(join(root, 'release-bundle/sentinel'), 'utf8')).toBe('old bundle');
+    expect(existsSync(join(root, 'zip-calls'))).toBe(false);
+  });
 
   it('preserves the package CLI missing-build diagnostic', () => {
     const { command } = fixture();

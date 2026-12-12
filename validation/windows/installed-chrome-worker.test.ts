@@ -47,6 +47,11 @@ it('binds the current artifact and ignores a previous Gallery worker on the same
     expect(installedChromeWorker(context, extensionId)).toBeUndefined();
     activeWorkers.push(current);
     expect(installedChromeWorker(context, extensionId)).toBe(current);
+    // The live pass loads the same ID in a new context after closing the fixture.
+    const live = { serviceWorkers: () => [current] } as unknown as BrowserContext;
+    expect(() => installedChromeWorker(live, extensionId)).toThrow('not bound');
+    bindInstalledChromeWorker(live, extensionId, candidateDirectory);
+    expect(installedChromeWorker(live, extensionId)).toBe(current);
     activeWorkers.push(worker(extensionId, hashedPath));
     expect(() => installedChromeWorker(context, extensionId)).toThrow('identity is ambiguous');
   } finally {

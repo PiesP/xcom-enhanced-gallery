@@ -22623,6 +22623,7 @@ export async function run({
         path: installedExtensionPath,
       }));
       assert.equal(typeof extensionId, 'string');
+      bindInstalledChromeWorker(context, extensionId, installedExtensionPath);
       result.liveBrowserScope =
         'fresh browser process without fixture host mapping or SPKI exception';
     }

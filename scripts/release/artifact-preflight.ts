@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readChromeWorkerPath } from '../../tooling/vite/utils/chrome-worker.ts';
 import { readExtensionManifestVersion } from '../../tooling/vite/utils/extension-icons.ts';
 import { assertFirefoxConsentManifestFile } from '../check/firefox-manifest.ts';
 import {
@@ -94,6 +95,8 @@ export function preflightReleaseArtifacts(root: string, version: string): void {
     }
     if (dir === 'dist-extension-firefox') {
       assertFirefoxConsentManifestFile(path);
+    } else {
+      readChromeWorkerPath(join(root, dir));
     }
   }
 }
