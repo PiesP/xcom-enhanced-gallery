@@ -358,6 +358,51 @@ describe('DownloadTrackingStore', () => {
     }
   );
 
+  it('does not let a delayed terminal read retry a different archive write', async () => {
+    const worker = createStorage();
+    const store = new DownloadTrackingStore(worker.storage);
+    await store.registerOwnedRequest('first', 2, urlHash, 'blob');
+    await store.bindOwnedDownload('first', 42, 2, urlHash, undefined, 'blob');
+    await store.registerOwnedRequest('next', 3, 'b'.repeat(64), 'blob');
+    await store.bindOwnedDownload('next', 43, 3, 'b'.repeat(64), undefined, 'blob');
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const set = worker.storage.set;
+    let writes = 0;
+    worker.storage.set = async (key, value) => {
+      writes++;
+      if (writes === 1) {
+        started.resolve();
+        await release.promise;
+      } else if (writes <= 3) {
+        throw new Error('second owner refused');
+      }
+      await set(key, value);
+    };
+    const first = store.markOwnedTerminal('first', 'complete', 'blob');
+    await started.promise;
+    const second = store.markOwnedTerminal('next', 'interrupted', 'blob');
+    const observed = store.get('first');
+    if (!observed) {
+      throw new Error('missing first terminal');
+    }
+    store.repairArchiveTerminal('first', observed);
+    release.resolve();
+    await expect(first).resolves.toBe(true);
+    await expect(second).rejects.toThrow('second owner refused');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writes).toBe(3);
+    expect(worker.values[ARCHIVE_KEY]).not.toHaveProperty(['next', 'terminalState']);
+    const next = store.get('next');
+    if (!next) {
+      throw new Error('missing second terminal');
+    }
+    store.repairArchiveTerminal('next', next);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(writes).toBe(4);
+    expect(worker.values[ARCHIVE_KEY]).toEqual({ first: observed, next });
+  });
+
   it.each([1, 2])('bounds the retry after %i failed archive terminal writes', async (failures) => {
     const worker = createStorage();
     const store = new DownloadTrackingStore(worker.storage);

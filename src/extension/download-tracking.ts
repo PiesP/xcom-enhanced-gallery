@@ -320,7 +320,9 @@ export class DownloadTrackingStore {
   private operationQueue: Promise<void> = Promise.resolve();
   private loaded = false;
   private readonly dirty = new Set<string>();
-  private pendingArchiveTerminal: PersistedDownloadRecord | undefined;
+  private pendingArchiveTerminal:
+    | { record: PersistedDownloadRecord; scheduled: boolean }
+    | undefined;
 
   constructor(
     private readonly storage: Pick<MV3StorageAdapter, 'get' | 'getMany' | 'set'>,
@@ -616,7 +618,7 @@ export class DownloadTrackingStore {
       this.setRecord(requestId, terminal);
       // A verified status read can race even the first in-flight write.
       if (route === 'blob' && current.downloadId !== undefined) {
-        this.pendingArchiveTerminal = terminal;
+        this.pendingArchiveTerminal = { record: terminal, scheduled: false };
       }
       try {
         await this.persist();
@@ -634,16 +636,20 @@ export class DownloadTrackingStore {
 
   /** The owner stops polling on a terminal reply. Never delay that reply on storage. */
   repairArchiveTerminal(requestId: string, observed: PersistedDownloadRecord): void {
-    if (observed !== this.pendingArchiveTerminal || this.records.get(requestId) !== observed) {
+    const pending = this.pendingArchiveTerminal;
+    if (
+      !pending ||
+      pending.scheduled ||
+      pending.record !== observed ||
+      this.records.get(requestId) !== observed
+    ) {
       return;
     }
-    // Consume the opportunity before enqueueing so concurrent reads cannot add retries.
-    this.pendingArchiveTerminal = undefined;
+    pending.scheduled = true;
     void this.enqueue(async () => {
-      if (
-        this.records.get(requestId) === observed &&
-        this.dirty.has(ARCHIVE_TRACKING_STORAGE_KEY)
-      ) {
+      // Another archive may have dirtied the partition after this one succeeded.
+      if (this.pendingArchiveTerminal === pending && this.records.get(requestId) === observed) {
+        this.pendingArchiveTerminal = undefined;
         await this.persist();
       }
     }).catch(() => {
