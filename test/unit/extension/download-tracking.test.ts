@@ -918,6 +918,47 @@ describe('DownloadTrackingStore archive persistence', () => {
     expect(worker.values).toEqual({ [ARCHIVE_KEY]: { owner }, [SHARED_KEY]: { direct } });
   });
 
+  it.each([
+    { label: 'malformed marker', marker: 'invalid', otherMarker: 'other', stopped: false },
+    { label: 'missing marker', marker: undefined, otherMarker: undefined, stopped: false },
+    { label: 'different Stop time', marker: nonce, otherMarker: nonce, stopped: true },
+  ])('rejects competing archive rows with $label', async ({ marker, otherMarker, stopped }) => {
+    const worker = createStorage();
+    const current = stopped ? { ...stoppedOwner, cancellationRequestedAt: now() - 1 } : owner;
+    worker.values[ARCHIVE_KEY] = { owner: { ...current, archiveNonce: marker } };
+    worker.values[SHARED_KEY] = { owner: { ...stoppedOwner, archiveNonce: otherMarker } };
+    const before = structuredClone(worker.values);
+    const store = new DownloadTrackingStore(worker.storage, undefined, now);
+    await expect(store.ready()).rejects.toThrow('Conflicting archive tracking records');
+    expect(worker.values).toEqual(before);
+  });
+
+  it('keeps expired terminal evidence until the shared migration has settled', async () => {
+    const worker = createStorage();
+    const later = () => now() + 600_000;
+    const completed = { ...owner, terminalState: 'complete', terminalAt: now() };
+    const other = { ...peer, terminalAt: later() };
+    worker.values[ARCHIVE_KEY] = { owner: completed };
+    worker.values[SHARED_KEY] = { peer: other };
+    const write = worker.storage.set;
+    worker.storage.set = async (key, value) => {
+      await write(key, value);
+      if (key === ARCHIVE_KEY) {
+        worker.storage.set = write;
+        worker.values[SHARED_KEY] = { peer: other, owner };
+      }
+    };
+    const first = new DownloadTrackingStore(worker.storage, undefined, later);
+    await expect(first.ready()).rejects.toThrow('changed during migration');
+    const retry = new DownloadTrackingStore(worker.storage, undefined, later);
+    await expect(retry.ready()).rejects.toThrow('Conflicting archive tracking records');
+    expect(worker.values[ARCHIVE_KEY]).toEqual({ owner: completed, peer: other });
+    worker.values[SHARED_KEY] = { peer: other };
+    await retry.ready();
+    expect(retry.get('owner')).toBeUndefined();
+    expect(worker.values).toEqual({ [ARCHIVE_KEY]: { peer: other }, [SHARED_KEY]: {} });
+  });
+
   it('keeps an intervening legacy write and retries interrupted cleanup from storage', async () => {
     const worker = createStorage();
     worker.values[SHARED_KEY] = { owner };

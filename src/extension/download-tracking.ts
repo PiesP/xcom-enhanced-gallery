@@ -51,12 +51,11 @@ function parseStoredRecords(
   value: unknown,
   nowMs: number,
   liveOwnedAllocations: ReadonlySet<string>
-) {
+): { records: Map<string, PersistedDownloadRecord>; needsPersistence: boolean } {
   const records = new Map<string, PersistedDownloadRecord>();
-  const expiredArchives = new Set<string>();
   let needsPersistence = false;
   if (!isRecord(value)) {
-    return { records, needsPersistence, expiredArchives };
+    return { records, needsPersistence };
   }
 
   for (const [requestId, rawRecord] of Object.entries(value)) {
@@ -114,16 +113,14 @@ function parseStoredRecords(
         terminalState === undefined ? (rawRecord.createdAt as number) : (terminalAt as number);
       const age = Math.max(0, nowMs - referenceTime);
       if (
-        (terminalState !== undefined && age >= OWNED_TERMINAL_TTL_MS) ||
+        // Archive expiry is deferred until both copies have been reconciled.
+        (route === 'direct' && terminalState !== undefined && age >= OWNED_TERMINAL_TTL_MS) ||
         (terminalState === undefined &&
           route === 'direct' &&
           downloadId === undefined &&
           age >= DIRECT_UNASSIGNED_TTL_MS &&
           !liveOwnedAllocations.has(requestId))
       ) {
-        if (route === 'blob') {
-          expiredArchives.add(requestId);
-        }
         needsPersistence = true;
         continue;
       }
@@ -198,7 +195,36 @@ function parseStoredRecords(
     });
   }
 
-  return { records, needsPersistence, expiredArchives };
+  return { records, needsPersistence };
+}
+
+function reconcileArchiveCopies(
+  existing: PersistedDownloadRecord,
+  incoming: PersistedDownloadRecord
+): PersistedDownloadRecord {
+  // The parser constructs both copies in canonical field order.
+  if (JSON.stringify(existing) === JSON.stringify(incoming)) {
+    return existing;
+  }
+
+  // A Stop can arrive between copying an active archive and removing its
+  // shared row. Require the same valid marker and every other field.
+  const stopped = existing.cancellationRequested ? existing : incoming;
+  const active = existing.cancellationRequested ? incoming : existing;
+  if (
+    !stopped.archiveNonce ||
+    !stopped.cancellationRequested ||
+    stopped.terminalState !== undefined ||
+    JSON.stringify(active) !==
+      JSON.stringify({
+        ...stopped,
+        cancellationRequested: false,
+        cancellationRequestedAt: undefined,
+      })
+  ) {
+    throw new Error('Conflicting archive tracking records');
+  }
+  return stopped;
 }
 
 /** Combine a previous writer's snapshot with the archive-only store.
@@ -220,44 +246,14 @@ function restoreTracking(
   }
   const legacy = parseStoredRecords(shared, now, live);
   const archives = parseStoredRecords(dedicated, now, live);
-  // A stale live copy must not survive just because its terminal twin expired.
-  for (const [partition, other] of [
-    [legacy, archives],
-    [archives, legacy],
-  ] as const) {
-    for (const id of partition.expiredArchives) {
-      if (other.records.has(id)) {
-        throw new Error('Conflicting archive tracking records');
-      }
-    }
-  }
   let migrate = false;
   for (const [id, row] of legacy.records) {
     const existing = archives.records.get(id);
     if (existing) {
-      // Both records were constructed by the same canonical parser above.
-      if (JSON.stringify(existing) !== JSON.stringify(row)) {
-        // A Stop can arrive between copying an active archive and removing
-        // its shared row. Only that transition is monotonic across writers.
-        const stopped = existing.cancellationRequested ? existing : row;
-        const active = existing.cancellationRequested ? row : existing;
-        if (
-          active.cancellationRequested ||
-          !stopped.cancellationRequested ||
-          stopped.terminalState !== undefined ||
-          JSON.stringify(active) !==
-            JSON.stringify({
-              ...stopped,
-              cancellationRequested: false,
-              cancellationRequestedAt: undefined,
-            })
-        ) {
-          throw new Error('Conflicting archive tracking records');
-        }
-        if (stopped === row) {
-          archives.records.set(id, stopped);
-          archives.needsPersistence = true;
-        }
+      const merged = reconcileArchiveCopies(existing, row);
+      if (merged !== existing) {
+        archives.records.set(id, merged);
+        archives.needsPersistence = true;
       }
     } else if (row.route === 'blob') {
       for (const other of archives.records.values()) {
@@ -801,6 +797,9 @@ export class DownloadTrackingStore {
           this.records.set(requestId, record);
         }
       }
+      // Until shared cleanup succeeds, a retry still needs terminal rows
+      // to reject any stale active copies introduced by another writer.
+      this.pruneOwnedRecords('blob');
       this.loaded = true;
     } catch (error: unknown) {
       this.reportStorageError(operation, error);
