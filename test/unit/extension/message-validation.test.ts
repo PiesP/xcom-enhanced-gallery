@@ -3,6 +3,34 @@ import { describe, expect, it } from 'vite-plus/test';
 import { isValidIncomingMessage } from '../../../src/extension/message-validation';
 
 describe('extension message validation', () => {
+  it('admits bounded Firefox ZIP Blobs with safe names and validates scoped status', () => {
+    const zip = new Blob(['zip'], { type: 'application/zip' });
+    const request = (blob: unknown, filename = 'example.zip') =>
+      isValidIncomingMessage({
+        type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+        payload: { blob, filename, requestId: 'zip-1' },
+      });
+    expect(request(zip)).toBe(true);
+    expect(request('blob:https://x.com/fixture')).toBe(false);
+    expect(request(new Blob([], { type: 'application/zip' }))).toBe(false);
+    expect(request(new Blob(['zip']))).toBe(false);
+    expect(request(zip, '../unsafe.zip')).toBe(false);
+    expect(request(zip, 'unsafe.txt')).toBe(false);
+    class OversizedZip extends Blob {
+      override get size(): number {
+        return 512 * 1024 * 1024 + 1;
+      }
+    }
+    expect(request(new OversizedZip(['zip'], { type: 'application/zip' }))).toBe(false);
+    const status = (cancelRequested: unknown) =>
+      isValidIncomingMessage({
+        type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST',
+        payload: { requestId: 'zip-1', cancelRequested },
+      });
+    expect(status(true)).toBe(true);
+    expect(status('true')).toBe(false);
+  });
+
   it('validates direct request, status and cancellation URLs', () => {
     const url = 'https://pbs.twimg.com/media/example.jpg';
     expect(

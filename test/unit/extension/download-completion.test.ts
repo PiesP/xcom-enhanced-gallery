@@ -15,7 +15,9 @@ function createDownloads() {
         }
       }),
     },
-    search: vi.fn(async () => [{ id: 7, state: 'in_progress' }]),
+    search: vi.fn(async (): Promise<Array<{ id: number; state: string; url?: string }>> => [
+      { id: 7, state: 'in_progress' },
+    ]),
     emit(delta: { id: number; state?: string; error?: string }): void {
       listener?.(delta);
     },
@@ -43,6 +45,30 @@ describe('waitForDownloadComplete', () => {
     downloads.emit({ id: 7, state: 'complete' });
 
     await expect(pending).resolves.toBeUndefined();
+  });
+
+  it('confirms the owned native item when terminal notifications arrive out of order', async () => {
+    const downloads = createDownloads();
+    const url = 'blob:moz-extension://test/owned';
+    downloads.search.mockResolvedValue([{ id: 7, url, state: 'in_progress' }]);
+    const completed = vi.fn();
+    const pending = waitForDownloadComplete(downloads, 7, url).then(completed);
+    downloads.emit({ id: 7, error: 'NETWORK_FAILED' });
+    expect(downloads.search).toHaveBeenCalledTimes(1);
+
+    downloads.search.mockResolvedValueOnce([
+      { id: 7, url: 'blob:moz-extension://test/previous', state: 'complete' },
+    ]);
+    downloads.emit({ id: 7, state: 'complete' });
+    await Promise.resolve();
+    expect(downloads.onChanged.removeListener).not.toHaveBeenCalled();
+    expect(completed).not.toHaveBeenCalled();
+
+    downloads.search.mockResolvedValueOnce([{ id: 7, url, state: 'complete' }]);
+    downloads.emit({ id: 7, state: 'complete' });
+    await pending;
+    expect(completed).toHaveBeenCalledOnce();
+    expect(downloads.onChanged.removeListener).toHaveBeenCalledOnce();
   });
 
   it('rejects when the download is interrupted', async () => {

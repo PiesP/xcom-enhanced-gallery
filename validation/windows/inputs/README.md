@@ -539,3 +539,26 @@ fixture followed by language/theme selection, durable and fresh-document readbac
 and exact prior preference restoration on X. It does not run the previous full
 live download, keyboard, video or site-navigation campaign. Login, consent and
 challenge prerequisites remain untouched; a missing prerequisite is blocked.
+
+## Firefox native ZIP
+
+For the registered three-video native ZIP cohort, place exactly
+{"scenario":"native-zip"} in the ignored native-zip.json. Stage its manifest,
+public metadata, posters, and three exact original MP4 files in the ignored
+native-zip-fixture directory beside the selector. The runner verifies the frozen
+input digests and file sizes. Stage only in a disposable private checkout.
+Remove both the selector and fixture directory before unrelated bundles.
+The controller collects numbered archive parts within the per-file transport
+limit. Reassemble them in manifest order and verify the original ZIP digest.
+
+Use desktop Firefox in installed extension mode with this selector alone.
+The task-owned HTTPS loopback serves only registered paths and reproduces the
+chunked, gzip, fixed-length and bounded playback-range responses. The ZIP lane
+admits video.twimg.com to this loopback. Each of the other Firefox lanes keeps
+its existing routing and retention bounds.
+
+The receipt requires the trusted ZIP click, all three original transfers,
+an extension-owned completed native download, the exact ZIP name, member order,
+member CRCs and bytes, and the independently registered archive hash. It records
+the ordinary native save. Natural background retirement before download ID
+binding, measured performance, and live-site behavior require separate evidence.

@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 PiesP
 
 /**
- * MV3 Extension — Background Service Worker
+ * MV3 extension background
  *
  * Handles operations that require extension permissions unavailable
  * in content scripts:
@@ -10,8 +10,8 @@
  * - chrome.notifications.create() for desktop notifications
  *
  * Architecture notes — FEATURE AWARENESS:
- * The background SW is intentionally features-limited and keeps only the
- * recoverable download relationship needed across worker restarts.
+ * The background keeps the recoverable download relationship and owns
+ * Firefox ZIP object URLs until the native operation settles.
  * It knows only about downloads, notifications, and that small persisted state.
  * All gallery state, media extraction, settings, theme, language/i18n,
  * and DOM access live exclusively in the content script. If a new feature
@@ -24,6 +24,7 @@
 import {
   DOWNLOAD_CANCEL_MAX_ATTEMPTS,
   DOWNLOAD_CANCEL_RETRY_DELAY_MS,
+  ZIP_MAX_ARCHIVE_BYTES,
 } from '@constants/performance';
 import type {
   ChromeDownloadDelta,
@@ -36,7 +37,11 @@ import { createLogger } from '@shared/logging/logger';
 import { isAllowedUrl } from '@shared/utils/url/url-safety';
 import { waitForDownloadComplete } from './download-completion';
 import { observeDownloadFilename } from './download-filename';
-import { DownloadTrackingStore, type PersistedDownloadRecord } from './download-tracking';
+import {
+  DownloadTrackingStore,
+  type FirefoxZipTrackingOwner,
+  type PersistedDownloadRecord,
+} from './download-tracking';
 import type {
   DownloadBlobStatusRequestMessage,
   DownloadBlobStatusResponse,
@@ -44,6 +49,8 @@ import type {
   DownloadCancelRequestMessage,
   DownloadDirectStatusRequestMessage,
   DownloadDirectStatusResponse,
+  DownloadFirefoxZipRequestMessage,
+  DownloadFirefoxZipStatusRequestMessage,
   DownloadLifecycleResponse,
   DownloadRequestMessage,
   ExtensionMessageResponse,
@@ -53,7 +60,13 @@ import type {
 import { isValidIncomingMessage } from './message-validation';
 
 const log = createLogger('SW');
-type MessageSender = { id?: string; tab?: { id?: number }; url?: string };
+type MessageSender = {
+  id?: string;
+  tab?: { id?: number };
+  url?: string;
+  frameId?: number;
+  documentId?: string;
+};
 
 function getContentTabId(sender: MessageSender): number | undefined {
   const tabId = sender.tab?.id;
@@ -83,9 +96,15 @@ type TrackedDownload = {
   ownerSettled: boolean;
   terminalObserved: boolean;
   direct?: boolean;
+  readonly firefoxZipUrl?: string;
+  firefoxZipCompleted?: true;
 };
 
-type DownloadCancellationStatus = 'terminal' | 'pending' | 'unknown';
+type DownloadCancellationStatus = 'complete' | 'terminal' | 'pending' | 'unknown';
+
+function isTerminalCancellation(status: DownloadCancellationStatus): boolean {
+  return status === 'complete' || status === 'terminal';
+}
 
 class DownloadOperationError extends Error {
   readonly lifecycle: DownloadLifecycleResponse;
@@ -100,6 +119,78 @@ class DownloadOperationError extends Error {
 }
 
 const activeDownloadIds = new Map<string, TrackedDownload>();
+type FirefoxZipOwner = {
+  readonly tabId: number;
+  readonly frameId: number;
+  readonly documentId: string;
+  readonly origin: string;
+};
+type FirefoxZipDownload = FirefoxZipTrackingOwner &
+  FirefoxZipOwner & {
+    readonly bytes: number;
+    cancellationRequested: boolean;
+    missingNativeId?: boolean;
+  };
+
+const firefoxZipDownloads = new Map<string, FirefoxZipDownload>();
+const pendingFirefoxZipAdmissions = new Map<
+  string,
+  FirefoxZipOwner & { bytes: number; cancellationRequested: boolean }
+>();
+// An unused ticket is valid only in the issuing background and for one document.
+// No Blob or native resource is acquired until the start message consumes it.
+const firefoxZipTickets = new Map<string, { owner: FirefoxZipOwner; expiresAt: number }>();
+const MAX_FIREFOX_ZIP_OPERATIONS = 200;
+const FIREFOX_ZIP_TICKET_TTL_MS = 60_000;
+
+function issueFirefoxZipTicket(sender: MessageSender): string {
+  const owner = getFirefoxZipOwner(sender);
+  const now = performance.now();
+  for (const [id, ticket] of firefoxZipTickets) {
+    if (ticket.expiresAt <= now) {
+      firefoxZipTickets.delete(id);
+    }
+  }
+  if (firefoxZipTickets.size >= MAX_FIREFOX_ZIP_OPERATIONS) {
+    throw new Error('Too many pending Firefox ZIP requests');
+  }
+  const id = `zip:${crypto.randomUUID()}`;
+  firefoxZipTickets.set(id, { owner, expiresAt: now + FIREFOX_ZIP_TICKET_TTL_MS });
+  return id;
+}
+
+function getFirefoxZipOwner(sender: MessageSender): FirefoxZipOwner {
+  const tabId = getContentTabId(sender);
+  const frameId = sender.frameId;
+  if (
+    typeof __FIREFOX_EXTENSION__ === 'undefined' ||
+    !__FIREFOX_EXTENSION__ ||
+    tabId === undefined ||
+    typeof frameId !== 'number' ||
+    !Number.isSafeInteger(frameId) ||
+    frameId < 0 ||
+    typeof sender.documentId !== 'string' ||
+    !sender.documentId
+  ) {
+    throw new Error('Unauthorized Firefox ZIP owner');
+  }
+  return {
+    tabId,
+    frameId,
+    documentId: sender.documentId,
+    origin: new URL(sender.url ?? '').origin,
+  };
+}
+
+function releaseFirefoxZip(requestId: string, expected?: FirefoxZipDownload): void {
+  const owned = firefoxZipDownloads.get(requestId);
+  if (!owned || (expected && owned !== expected)) {
+    return;
+  }
+  firefoxZipDownloads.delete(requestId);
+  URL.revokeObjectURL(owned.objectUrl);
+}
+
 const downloadTracking = new DownloadTrackingStore(new MV3StorageAdapter(), (operation, error) => {
   log.warn(`download-tracking-${operation}-failed`, {
     error: error instanceof Error ? error.message : String(error),
@@ -112,6 +203,14 @@ function readDownloadState(value: ChromeDownloadDelta['state']): string | undefi
 
 function isTerminalDownloadState(state: string | undefined): boolean {
   return state === 'complete' || state === 'interrupted';
+}
+
+async function finishTrackedBlob(requestId: string, completedId?: number): Promise<void> {
+  if (completedId !== undefined) {
+    await downloadTracking.markFirefoxZipComplete(requestId, completedId);
+  } else {
+    await downloadTracking.finishBlobWithoutCompletion(requestId);
+  }
 }
 
 /**
@@ -129,29 +228,67 @@ function handleTrackedDownloadChange(delta: ChromeDownloadDelta): void {
     if (tracked.downloadId !== delta.id) {
       continue;
     }
-    tracked.terminalObserved = true;
-    if (tracked.direct) {
-      void downloadTracking
-        .markDirectTerminal(requestId, state === 'complete' ? 'complete' : 'interrupted')
-        .catch((error: unknown) => {
-          log.warn('download-tracking-terminal-persist-failed', {
-            requestId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-      activeDownloadIds.delete(requestId);
-      continue;
+    void observeTrackedTerminal(requestId, tracked, state);
+  }
+}
+
+async function observeTrackedTerminal(
+  requestId: string,
+  tracked: TrackedDownload,
+  eventState: string | undefined
+): Promise<void> {
+  let state = eventState;
+  const zipUrl = tracked.firefoxZipUrl;
+  if (zipUrl !== undefined) {
+    try {
+      const [item] = await browserApi.downloads.search({ id: tracked.downloadId });
+      if (
+        activeDownloadIds.get(requestId) !== tracked ||
+        item?.id !== tracked.downloadId ||
+        item.url !== zipUrl ||
+        !isTerminalDownloadState(item.state)
+      ) {
+        return;
+      }
+      state = item.state;
+    } catch (error: unknown) {
+      log.warn('download-tracking-firefox-terminal-check-failed', {
+        requestId,
+        error: String(error),
+      });
+      return;
     }
-    if (tracked.retainUntilTerminal && tracked.ownerSettled) {
-      activeDownloadIds.delete(requestId);
-      void downloadTracking.remove(requestId).catch((error: unknown) => {
-        log.warn('download-tracking-terminal-cleanup-failed', {
+  }
+  tracked.terminalObserved = true;
+  if (state === 'complete' && zipUrl !== undefined) {
+    tracked.firefoxZipCompleted = true;
+  }
+  if (tracked.direct) {
+    void downloadTracking
+      .markDirectTerminal(requestId, state === 'complete' ? 'complete' : 'interrupted')
+      .catch((error: unknown) => {
+        log.warn('download-tracking-terminal-persist-failed', {
           requestId,
           error: error instanceof Error ? error.message : String(error),
         });
       });
-    }
+    activeDownloadIds.delete(requestId);
+    return;
   }
+  const completedId = tracked.firefoxZipCompleted ? tracked.downloadId : undefined;
+  if (tracked.retainUntilTerminal && tracked.ownerSettled) {
+    activeDownloadIds.delete(requestId);
+    releaseFirefoxZip(requestId);
+  } else if (completedId === undefined) {
+    return;
+  }
+  // Persist exact Firefox completion even if the original owner still holds the Blob URL.
+  void finishTrackedBlob(requestId, completedId).catch((error: unknown) => {
+    log.warn('download-tracking-terminal-cleanup-failed', {
+      requestId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }
 
 browserApi.downloads.onChanged.addListener(handleTrackedDownloadChange);
@@ -162,7 +299,10 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
   activeDownloadIds.clear();
 
   for (const [requestId, record] of records) {
-    if (record.downloadId === undefined) {
+    if (
+      record.downloadId === undefined ||
+      (record.firefoxZip && record.terminalState !== undefined)
+    ) {
       continue;
     }
 
@@ -208,8 +348,28 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
       continue;
     }
 
+    if (record.firefoxZip) {
+      try {
+        const [item] = await browserApi.downloads.search({ id: record.downloadId });
+        if (item?.id !== record.downloadId || item.url !== record.firefoxZip.objectUrl) {
+          continue;
+        }
+        if (isTerminalDownloadState(item.state)) {
+          await finishTrackedBlob(requestId, item.state === 'complete' ? item.id : undefined);
+          continue;
+        }
+      } catch (error: unknown) {
+        log.warn('download-tracking-firefox-restore-check-failed', {
+          requestId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        continue;
+      }
+    }
+
     const tracked: TrackedDownload = {
       downloadId: record.downloadId,
+      ...(record.firefoxZip ? { firefoxZipUrl: record.firefoxZip.objectUrl } : {}),
       retainUntilTerminal: true,
       ownerSettled: true,
       terminalObserved: false,
@@ -228,7 +388,10 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
     }
 
     if (tracked.terminalObserved) {
-      await downloadTracking.remove(requestId);
+      await finishTrackedBlob(
+        requestId,
+        tracked.firefoxZipCompleted ? tracked.downloadId : undefined
+      );
       continue;
     }
 
@@ -240,12 +403,24 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
           downloadId: record.downloadId,
         });
         activeDownloadIds.delete(requestId);
-        await downloadTracking.remove(requestId);
+        if (!record.firefoxZip) {
+          await finishTrackedBlob(requestId);
+        }
+        continue;
+      }
+      if (
+        record.firefoxZip &&
+        (download.id !== record.downloadId || download.url !== record.firefoxZip.objectUrl)
+      ) {
+        activeDownloadIds.delete(requestId);
         continue;
       }
       if (isTerminalDownloadState(download.state)) {
         activeDownloadIds.delete(requestId);
-        await downloadTracking.remove(requestId);
+        await finishTrackedBlob(
+          requestId,
+          record.firefoxZip && download.state === 'complete' ? download.id : undefined
+        );
         continue;
       }
     } catch (error: unknown) {
@@ -260,13 +435,15 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
       const cancellationStatus = await cancelDownloadWithRetry(
         record.downloadId,
         'request',
-        () => tracked.terminalObserved
+        () => tracked.terminalObserved,
+        record.firefoxZip?.objectUrl
       );
-      if (cancellationStatus === 'terminal' || tracked.terminalObserved) {
+      if (isTerminalCancellation(cancellationStatus) || tracked.terminalObserved) {
         if (activeDownloadIds.get(requestId) === tracked) {
           activeDownloadIds.delete(requestId);
         }
-        await downloadTracking.remove(requestId);
+        const completed = cancellationStatus === 'complete' || tracked.firefoxZipCompleted === true;
+        await finishTrackedBlob(requestId, completed ? record.downloadId : undefined);
         continue;
       }
     }
@@ -275,7 +452,10 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
       if (activeDownloadIds.get(requestId) === tracked) {
         activeDownloadIds.delete(requestId);
       }
-      await downloadTracking.remove(requestId);
+      await finishTrackedBlob(
+        requestId,
+        tracked.firefoxZipCompleted ? tracked.downloadId : undefined
+      );
     }
   }
 }
@@ -384,26 +564,59 @@ browserApi.runtime.onMessage.addListener(
     const msg = message as IncomingMessage;
     switch (msg.type) {
       case 'DOWNLOAD_REQUEST':
-        respondAsync(() => handleDownloadRequest(msg, sender), sendResponse);
+        respondAsync(
+          () => withLegacyRequest(msg.payload.requestId, () => handleDownloadRequest(msg, sender)),
+          sendResponse
+        );
+        return true;
+
+      case 'PREPARE_FIREFOX_ZIP_REQUEST':
+        respondAsync(
+          async () => ({ success: true, data: issueFirefoxZipTicket(sender) }),
+          sendResponse
+        );
+        return true;
+
+      case 'DOWNLOAD_FIREFOX_ZIP_REQUEST':
+        respondAsync(
+          () => handleFirefoxZipRequest(msg, sender).then(() => ({ success: true })),
+          sendResponse
+        );
+        return true;
+
+      case 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST':
+        respondAsync(
+          () => handleFirefoxZipStatus(msg, sender).then((data) => ({ success: true, data })),
+          sendResponse
+        );
         return true;
 
       case 'DOWNLOAD_BLOB_URL_REQUEST':
         respondAsync(
-          () => handleDownloadBlobUrlRequest(msg).then(() => ({ success: true })),
+          () =>
+            withLegacyRequest(msg.payload.requestId, () => handleDownloadBlobUrlRequest(msg)).then(
+              () => ({ success: true })
+            ),
           sendResponse
         );
         return true;
 
       case 'DOWNLOAD_CANCEL_REQUEST':
         respondAsync(
-          () => handleDownloadCancelRequest(msg, sender).then(() => ({ success: true })),
+          () =>
+            withLegacyRequest(msg.payload.requestId, () =>
+              handleDownloadCancelRequest(msg, sender)
+            ).then(() => ({ success: true })),
           sendResponse
         );
         return true;
 
       case 'DOWNLOAD_BLOB_STATUS_REQUEST':
         respondAsync(
-          () => handleDownloadBlobStatusRequest(msg).then((data) => ({ success: true, data })),
+          () =>
+            withLegacyRequest(msg.payload.requestId, () =>
+              handleDownloadBlobStatusRequest(msg)
+            ).then((data) => ({ success: true, data })),
           sendResponse
         );
         return true;
@@ -411,7 +624,9 @@ browserApi.runtime.onMessage.addListener(
       case 'DOWNLOAD_DIRECT_STATUS_REQUEST':
         respondAsync(
           () =>
-            handleDownloadDirectStatusRequest(msg, sender).then((data) => ({
+            withLegacyRequest(msg.payload.requestId, () =>
+              handleDownloadDirectStatusRequest(msg, sender)
+            ).then((data) => ({
               success: true,
               data,
             })),
@@ -436,6 +651,23 @@ browserApi.runtime.onMessage.addListener(
 );
 
 // ── Download handlers ────────────────────────────────────────────────────────
+
+async function withLegacyRequest<T>(
+  requestId: string | undefined,
+  handler: () => Promise<T>
+): Promise<T> {
+  if (requestId && typeof __FIREFOX_EXTENSION__ !== 'undefined' && __FIREFOX_EXTENSION__) {
+    await restoreTrackedDownloads();
+    if (
+      pendingFirefoxZipAdmissions.has(requestId) ||
+      firefoxZipDownloads.has(requestId) ||
+      downloadTracking.get(requestId)?.firefoxZip
+    ) {
+      throw new Error('Download request ownership mismatch');
+    }
+  }
+  return handler();
+}
 
 async function handleDownloadRequest(
   message: DownloadRequestMessage,
@@ -476,13 +708,8 @@ async function handleDownloadRequest(
 
 async function handleDownloadBlobUrlRequest(message: DownloadBlobUrlRequestMessage): Promise<void> {
   const { objectUrl, filename, requestId } = message.payload;
-  // The blob URL was created in the content script context via
-  // URL.createObjectURL(). It persists with the page lifetime, so
-  // we can safely await the download without worrying about the SW
-  // being terminated and invalidating the URL.
-  // Wait for download completion so errors propagate to the content script.
-  // Unlike SW-created blob URLs which become invalid on SW termination,
-  // content-script blob URLs remain valid as long as the page is open.
+  // The content document owns this URL. Wait for native completion to report
+  // save errors to it. Firefox ZIPs use the background-owned route below.
   await runTrackedDownload(
     {
       url: objectUrl,
@@ -493,17 +720,241 @@ async function handleDownloadBlobUrlRequest(message: DownloadBlobUrlRequestMessa
   );
 }
 
+async function handleFirefoxZipRequest(
+  message: DownloadFirefoxZipRequestMessage,
+  sender: MessageSender
+): Promise<void> {
+  const owner = getFirefoxZipOwner(sender);
+  const { blob, filename, requestId } = message.payload;
+  const ticket = firefoxZipTickets.get(requestId);
+  if (!ticket || ticket.expiresAt <= performance.now()) {
+    // The caller may have replayed a consumed ticket after losing its reply.
+    // A rejection here says nothing about an earlier native allocation.
+    throw new Error(
+      requestId.startsWith('zip:')
+        ? 'Firefox ZIP request is expired or already consumed'
+        : 'Refresh the gallery page before starting a new Firefox ZIP'
+    );
+  }
+  assertFirefoxZipOwner(ticket.owner, owner);
+  firefoxZipTickets.delete(requestId);
+  // Bound in-flight admissions before the first await, including tiny ZIPs.
+  try {
+    checkFirefoxZipCapacity(blob.size, 1, false);
+  } catch (error: unknown) {
+    throw new DownloadOperationError(error, requestId, true);
+  }
+  const pending = { ...owner, bytes: blob.size, cancellationRequested: false };
+  pendingFirefoxZipAdmissions.set(requestId, pending);
+  try {
+    await restoreTrackedDownloads();
+    await reconcileDetachedFirefoxZipReservations();
+    if (pending.cancellationRequested) {
+      throw new DOMException('Download cancelled', 'AbortError');
+    }
+    if (downloadTracking.get(requestId)) {
+      throw new Error('Download already requested');
+    }
+    // A second action in the same document cannot distinguish an unresolved
+    // first attempt from a retry. A legacy owner can still match this frame.
+    const matchesDocument = (prior: FirefoxZipTrackingOwner): boolean =>
+      prior.tabId === owner.tabId &&
+      prior.frameId === owner.frameId &&
+      prior.origin === owner.origin &&
+      (prior.documentId === undefined || prior.documentId === owner.documentId);
+    if (
+      [...firefoxZipDownloads.values()].some(matchesDocument) ||
+      downloadTracking
+        .entries()
+        .some(
+          ([, record]) =>
+            record.terminalState === undefined &&
+            record.firefoxZip &&
+            matchesDocument(record.firefoxZip)
+        )
+    ) {
+      throw new Error('Previous Firefox ZIP has not settled in this document');
+    }
+    // Storage restoration may have discovered more reservations. This request
+    // is already included in the pending map.
+    checkFirefoxZipCapacity(0, 0, true);
+    // Install the live owner before any suspension so concurrent admissions
+    // see its charge even while the tracking write is pending.
+    const objectUrl = URL.createObjectURL(blob);
+    const download: FirefoxZipDownload = {
+      ...owner,
+      createdAt: Date.now(),
+      objectUrl,
+      bytes: blob.size,
+      cancellationRequested: false,
+    };
+    firefoxZipDownloads.set(requestId, download);
+    pendingFirefoxZipAdmissions.delete(requestId);
+    await runTrackedDownload({ url: objectUrl, filename, saveAs: false }, requestId, download);
+  } catch (error: unknown) {
+    if (error instanceof DownloadOperationError) {
+      throw error;
+    }
+    throw new DownloadOperationError(error, requestId, true);
+  } finally {
+    if (pendingFirefoxZipAdmissions.get(requestId) === pending) {
+      pendingFirefoxZipAdmissions.delete(requestId);
+    }
+  }
+}
+
+function checkFirefoxZipCapacity(
+  extraBytes: number,
+  extraOperations: number,
+  includeStored: boolean
+): void {
+  let bytes = extraBytes;
+  let operations = extraOperations;
+  for (const pending of pendingFirefoxZipAdmissions.values()) {
+    bytes += pending.bytes;
+    operations++;
+  }
+  if (includeStored) {
+    for (const live of firefoxZipDownloads.values()) {
+      bytes += live.bytes;
+      operations++;
+    }
+    // A persisted record and this context's live URL describe the same owner.
+    for (const [id, record] of downloadTracking.entries()) {
+      if (record.firefoxZip && record.terminalState === undefined && !firefoxZipDownloads.has(id)) {
+        bytes += record.firefoxZip.bytes ?? ZIP_MAX_ARCHIVE_BYTES;
+        operations++;
+      }
+    }
+  }
+  if (bytes > ZIP_MAX_ARCHIVE_BYTES) {
+    throw new Error('Firefox ZIP downloads exceed the active byte limit');
+  }
+  if (operations > MAX_FIREFOX_ZIP_OPERATIONS) {
+    throw new Error('Too many unresolved Firefox ZIP downloads');
+  }
+}
+
+async function reconcileDetachedFirefoxZipReservations(): Promise<void> {
+  for (const [requestId, record] of downloadTracking.entries()) {
+    const owner = record.firefoxZip;
+    const live = firefoxZipDownloads.get(requestId);
+    if (
+      !owner ||
+      record.terminalState !== undefined ||
+      (live && !live.missingNativeId) ||
+      activeDownloadIds.has(requestId)
+    ) {
+      continue;
+    }
+    const result = await handleDownloadBlobStatusRequest(
+      {
+        type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
+        payload: { requestId, objectUrl: owner.objectUrl },
+      },
+      true
+    );
+    if (live && result.status === 'terminal') {
+      releaseFirefoxZip(requestId, live);
+    }
+  }
+}
+
+function assertFirefoxZipOwner(
+  retained: Pick<FirefoxZipTrackingOwner, 'tabId' | 'frameId' | 'origin' | 'documentId'>,
+  owner: FirefoxZipOwner
+): void {
+  if (
+    retained.tabId !== owner.tabId ||
+    retained.frameId !== owner.frameId ||
+    retained.origin !== owner.origin ||
+    (retained.documentId !== undefined && retained.documentId !== owner.documentId)
+  ) {
+    throw new Error('Download request ownership mismatch');
+  }
+}
+
+async function handleFirefoxZipStatus(
+  message: DownloadFirefoxZipStatusRequestMessage,
+  sender: MessageSender
+): Promise<DownloadBlobStatusResponse> {
+  const owner = getFirefoxZipOwner(sender);
+  const { requestId, cancelRequested } = message.payload;
+  const pending = pendingFirefoxZipAdmissions.get(requestId);
+  if (pending) {
+    assertFirefoxZipOwner(pending, owner);
+    pending.cancellationRequested ||= cancelRequested === true;
+    return { requestId, status: 'active' };
+  }
+  await restoreTrackedDownloads();
+  const owned = firefoxZipDownloads.get(requestId);
+  const record = downloadTracking.get(requestId);
+  const retained = owned ?? record?.firefoxZip;
+  if (!retained) {
+    return { requestId, status: 'unknown' };
+  }
+  assertFirefoxZipOwner(retained, owner);
+  // Earlier versions persisted only tab, frame and origin. A navigation can reuse all three.
+  // Passive native reconciliation continues to account for these reservations.
+  if (!retained.documentId) {
+    return { requestId, status: 'unknown' };
+  }
+  if (record?.terminalState !== undefined) {
+    return {
+      requestId,
+      status: 'terminal',
+      ...(record.terminalState === 'complete' ? { completed: true } : {}),
+    };
+  }
+  if (cancelRequested) {
+    if (owned) {
+      owned.cancellationRequested = true;
+    } else if (record?.firefoxZip && record.downloadId === undefined) {
+      // The detached native save may not be visible until a later reconciliation.
+      try {
+        await downloadTracking.requestCancellation(requestId, record.firefoxZip);
+      } catch (error: unknown) {
+        log.warn('download-tracking-cancellation-persist-failed', {
+          requestId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+  const result = await handleDownloadBlobStatusRequest(
+    {
+      type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
+      payload: {
+        requestId,
+        objectUrl: retained.objectUrl,
+        ...(cancelRequested === true ? { cancelRequested } : {}),
+      },
+    },
+    true
+  );
+  if (result.status === 'terminal' && owned) {
+    releaseFirefoxZip(requestId, owned);
+  }
+  return result;
+}
+
 /** A URL-only lookup covers the gap before a download ID is persisted and SW restarts. */
-async function settleObservedDownload(requestId: string): Promise<void> {
+async function settleObservedDownload(requestId: string, completedId?: number): Promise<void> {
   const tracked = activeDownloadIds.get(requestId);
   if (tracked && !tracked.ownerSettled) {
     // The original native allocation/await owner still performs its own cleanup.
     tracked.terminalObserved = true;
-    return;
+    if (completedId === undefined) {
+      return;
+    }
+    if (tracked.downloadId === completedId && tracked.firefoxZipUrl !== undefined) {
+      tracked.firefoxZipCompleted = true;
+    }
+  } else {
+    activeDownloadIds.delete(requestId);
   }
-  activeDownloadIds.delete(requestId);
   try {
-    await downloadTracking.remove(requestId);
+    await finishTrackedBlob(requestId, completedId);
   } catch (error: unknown) {
     log.warn('download-tracking-terminal-cleanup-failed', {
       requestId,
@@ -513,12 +964,17 @@ async function settleObservedDownload(requestId: string): Promise<void> {
 }
 
 async function handleDownloadBlobStatusRequest(
-  message: DownloadBlobStatusRequestMessage
+  message: DownloadBlobStatusRequestMessage,
+  firefoxZip = false
 ): Promise<DownloadBlobStatusResponse> {
   const { requestId, objectUrl, cancelRequested } = message.payload;
-  const result = (status: DownloadBlobStatusResponse['status']): DownloadBlobStatusResponse => ({
+  const result = (
+    status: DownloadBlobStatusResponse['status'],
+    completed = false
+  ): DownloadBlobStatusResponse => ({
     requestId,
     status,
+    ...(completed ? { completed: true } : {}),
   });
 
   try {
@@ -544,24 +1000,36 @@ async function handleDownloadBlobStatusRequest(
           const cancellationStatus = await cancelDownloadWithRetry(
             downloadId,
             'request',
-            () => tracked?.terminalObserved === true
+            () => tracked?.terminalObserved === true,
+            firefoxZip ? objectUrl : undefined
           );
-          if (cancellationStatus === 'terminal' || tracked?.terminalObserved) {
-            await settleObservedDownload(requestId);
-            return result('terminal');
+          if (isTerminalCancellation(cancellationStatus) || tracked?.terminalObserved) {
+            const completed =
+              cancellationStatus === 'complete' || tracked?.firefoxZipCompleted === true;
+            await settleObservedDownload(requestId, completed ? downloadId : undefined);
+            return result('terminal', completed);
+          }
+          if (firefoxZip && cancellationStatus === 'unknown') {
+            return result('unknown');
           }
         }
         if (isTerminalDownloadState(item.state)) {
-          await settleObservedDownload(requestId);
-          return result('terminal');
+          const completed = firefoxZip && item.state === 'complete';
+          await settleObservedDownload(requestId, completed ? item.id : undefined);
+          return result('terminal', completed);
         }
         return result(item.state === 'in_progress' ? 'active' : 'unknown');
       }
     }
 
     const matches = (await browserApi.downloads.search({ url: objectUrl })).filter(
-      (item) => item.url === objectUrl
+      (item) =>
+        item.url === objectUrl &&
+        (!firefoxZip || downloadId === undefined || item.id === downloadId)
     );
+    if (firefoxZip && matches.length > 1) {
+      return result('unknown');
+    }
     const active = matches.find((item) => item.state === 'in_progress');
     if (active) {
       // A worker may restart after Chrome allocates an ID but before bindDownload
@@ -572,6 +1040,7 @@ async function handleDownloadBlobStatusRequest(
           downloadTracking.get(requestId)?.cancellationRequested === true;
         const tracked: TrackedDownload = {
           downloadId: active.id,
+          ...(firefoxZip ? { firefoxZipUrl: objectUrl } : {}),
           retainUntilTerminal: true,
           ownerSettled: true,
           terminalObserved: false,
@@ -606,19 +1075,30 @@ async function handleDownloadBlobStatusRequest(
           const cancellationStatus = await cancelDownloadWithRetry(
             active.id,
             'request',
-            () => tracked.terminalObserved
+            () => tracked.terminalObserved,
+            firefoxZip ? objectUrl : undefined
           );
-          if (cancellationStatus === 'terminal' || tracked.terminalObserved) {
-            await settleObservedDownload(requestId);
-            return result('terminal');
+          if (isTerminalCancellation(cancellationStatus) || tracked.terminalObserved) {
+            const completed =
+              cancellationStatus === 'complete' || tracked.firefoxZipCompleted === true;
+            await settleObservedDownload(requestId, completed ? active.id : undefined);
+            return result('terminal', completed);
+          }
+          if (firefoxZip && cancellationStatus === 'unknown') {
+            return result('unknown');
           }
         }
       }
       return result('active');
     }
-    if (matches.some((item) => isTerminalDownloadState(item.state))) {
-      await settleObservedDownload(requestId);
-      return result('terminal');
+    const terminal = matches.find((item) => isTerminalDownloadState(item.state));
+    if (terminal) {
+      const completed = firefoxZip && terminal.state === 'complete';
+      if (firefoxZip && downloadId === undefined) {
+        await downloadTracking.bindDownload(requestId, terminal.id);
+      }
+      await settleObservedDownload(requestId, completed ? terminal.id : undefined);
+      return result('terminal', completed);
     }
     return result('unknown');
   } catch (error: unknown) {
@@ -886,42 +1366,78 @@ async function runDirectDownload(
 
 async function runTrackedDownload(
   downloadOptions: ChromeDownloadOptions,
-  requestId?: string
+  requestId?: string,
+  ownedZip?: FirefoxZipDownload
 ): Promise<void> {
   let downloadId: number | undefined;
   let cancellationAlreadyTerminal = false;
   let retainTrackingAfterFailure = false;
   let operationFailure: DownloadOperationError | undefined;
   let cleanupFailure: unknown;
+  let registered = false;
   try {
     if (requestId) {
       await restoreTrackedDownloads();
-      await downloadTracking.registerRequest(requestId);
+      if (ownedZip && downloadTracking.get(requestId)) {
+        throw new Error('Download already requested');
+      }
+      registered = true;
+      const persistedOwner = ownedZip && {
+        tabId: ownedZip.tabId,
+        frameId: ownedZip.frameId,
+        documentId: ownedZip.documentId,
+        origin: ownedZip.origin,
+        objectUrl: ownedZip.objectUrl,
+        createdAt: ownedZip.createdAt,
+        bytes: ownedZip.bytes,
+      };
+      await downloadTracking.registerRequest(requestId, persistedOwner);
+      if (ownedZip?.cancellationRequested) {
+        throw new DOMException('Download cancelled', 'AbortError');
+      }
     }
-    downloadId = await browserApi.downloads.download(downloadOptions);
+    // A rejection from this native API means the start failed. Losing the
+    // separate runtime message reply does not reject this native call.
+    const assignedId = await browserApi.downloads.download(downloadOptions);
+    if (ownedZip && !isValidDownloadId(assignedId)) {
+      // A fulfilled but malformed acknowledgement gives no settlement proof.
+      ownedZip.missingNativeId = true;
+      retainTrackingAfterFailure = true;
+      throw new Error('Firefox did not return a valid native download ID');
+    }
+    downloadId = assignedId;
     if (requestId) {
       const tracked: TrackedDownload = {
         downloadId,
+        ...(ownedZip ? { firefoxZipUrl: ownedZip.objectUrl } : {}),
         retainUntilTerminal: false,
         ownerSettled: false,
         terminalObserved: false,
       };
       activeDownloadIds.set(requestId, tracked);
-      if (await downloadTracking.bindDownload(requestId, downloadId)) {
+      const cancellationRequested = await downloadTracking.bindDownload(requestId, downloadId);
+      if (cancellationRequested || ownedZip?.cancellationRequested) {
         const cancellationStatus = await cancelDownloadWithRetry(
           downloadId,
           'request',
-          () => tracked.terminalObserved
+          () => tracked.terminalObserved,
+          ownedZip?.objectUrl
         );
+        if (cancellationStatus === 'complete' || tracked.firefoxZipCompleted) {
+          return;
+        }
         cancellationAlreadyTerminal = cancellationStatus === 'terminal' || tracked.terminalObserved;
         tracked.retainUntilTerminal = !cancellationAlreadyTerminal;
       }
     }
-    await waitForDownloadComplete(browserApi.downloads, downloadId);
+    await waitForDownloadComplete(browserApi.downloads, downloadId, ownedZip?.objectUrl);
   } catch (error: unknown) {
-    let terminal = true;
+    let terminal = !retainTrackingAfterFailure;
     if (downloadId !== undefined) {
       const tracked = requestId ? activeDownloadIds.get(requestId) : undefined;
+      if (tracked?.downloadId === downloadId && tracked.firefoxZipCompleted) {
+        return;
+      }
       const terminalObserved =
         cancellationAlreadyTerminal ||
         (tracked?.downloadId === downloadId && tracked.terminalObserved);
@@ -936,8 +1452,15 @@ async function runTrackedDownload(
         const cancellationStatus = await cancelDownloadWithRetry(
           downloadId,
           reason,
-          () => tracked?.downloadId === downloadId && tracked?.terminalObserved === true
+          () => tracked?.downloadId === downloadId && tracked?.terminalObserved === true,
+          ownedZip?.objectUrl
         );
+        if (
+          cancellationStatus === 'complete' ||
+          (tracked?.downloadId === downloadId && tracked.firefoxZipCompleted)
+        ) {
+          return;
+        }
         terminal = cancellationStatus === 'terminal';
         retainTrackingAfterFailure = !terminal;
       }
@@ -945,7 +1468,14 @@ async function runTrackedDownload(
     operationFailure = new DownloadOperationError(error, requestId, terminal);
     throw operationFailure;
   } finally {
-    if (requestId) {
+    if (
+      ownedZip &&
+      requestId &&
+      (!retainTrackingAfterFailure || activeDownloadIds.get(requestId)?.terminalObserved)
+    ) {
+      releaseFirefoxZip(requestId, ownedZip);
+    }
+    if (requestId && (!ownedZip || registered)) {
       if (downloadId !== undefined) {
         const tracked = activeDownloadIds.get(requestId);
         if (tracked?.downloadId === downloadId) {
@@ -953,7 +1483,10 @@ async function runTrackedDownload(
           if (!retainTrackingAfterFailure || tracked.terminalObserved) {
             activeDownloadIds.delete(requestId);
             try {
-              await downloadTracking.remove(requestId);
+              await finishTrackedBlob(
+                requestId,
+                ownedZip && !operationFailure ? downloadId : undefined
+              );
             } catch (cleanupError: unknown) {
               cleanupFailure = cleanupError;
               log.warn('download-tracking-cleanup-failed', {
@@ -963,10 +1496,8 @@ async function runTrackedDownload(
             }
           }
         }
-      } else {
-        // A request that never received a Chrome download ID cannot be
-        // recovered after this operation ends. Do not retain its cancellation
-        // marker for a later request that happens to reuse the ID.
+      } else if (!retainTrackingAfterFailure) {
+        // The operation stopped before dispatch, or the native API rejected startup.
         try {
           await downloadTracking.remove(requestId);
         } catch (cleanupError: unknown) {
@@ -979,17 +1510,31 @@ async function runTrackedDownload(
       }
     }
   }
-  if (cleanupFailure !== undefined && operationFailure === undefined) {
+  // A recovery receipt write cannot undo a confirmed native Firefox save.
+  if (cleanupFailure !== undefined && operationFailure === undefined && !ownedZip) {
     throw cleanupFailure;
   }
 }
 
 async function cancelAndInspectDownload(
   downloadId: number,
-  reason: 'failure' | 'request' | 'timeout'
+  reason: 'failure' | 'request' | 'timeout',
+  expectedUrl?: string
 ): Promise<DownloadCancellationStatus> {
   let cancelError: unknown;
   try {
+    if (expectedUrl !== undefined) {
+      const [item] = await browserApi.downloads.search({ id: downloadId });
+      if (item?.id !== downloadId || item.url !== expectedUrl) {
+        return 'unknown';
+      }
+      if (isTerminalDownloadState(item.state)) {
+        return item.state === 'complete' ? 'complete' : 'terminal';
+      }
+      if (item.state !== 'in_progress') {
+        return 'unknown';
+      }
+    }
     await browserApi.downloads.cancel(downloadId);
   } catch (error: unknown) {
     cancelError = error;
@@ -1004,8 +1549,11 @@ async function cancelAndInspectDownload(
 
   try {
     const [item] = await browserApi.downloads.search({ id: downloadId });
+    if (expectedUrl !== undefined && (item?.id !== downloadId || item.url !== expectedUrl)) {
+      return 'unknown';
+    }
     if (isTerminalDownloadState(item?.state)) {
-      return 'terminal';
+      return expectedUrl !== undefined && item?.state === 'complete' ? 'complete' : 'terminal';
     }
     if (item?.state === 'in_progress') {
       log.warn(`download.${reason}-cancellation-unconfirmed`, { downloadId });
@@ -1025,7 +1573,8 @@ async function cancelAndInspectDownload(
 async function cancelDownloadWithRetry(
   downloadId: number,
   reason: 'failure' | 'request' | 'timeout',
-  terminalObserved: () => boolean = () => false
+  terminalObserved: () => boolean = () => false,
+  expectedUrl?: string
 ): Promise<DownloadCancellationStatus> {
   if (terminalObserved()) {
     return 'terminal';
@@ -1041,8 +1590,11 @@ async function cancelDownloadWithRetry(
         return 'terminal';
       }
     }
-    status = await cancelAndInspectDownload(downloadId, reason);
-    if (status === 'terminal' || terminalObserved()) {
+    status = await cancelAndInspectDownload(downloadId, reason, expectedUrl);
+    if (isTerminalCancellation(status)) {
+      return status;
+    }
+    if (terminalObserved()) {
       return 'terminal';
     }
   }

@@ -99,6 +99,8 @@ memory/
 /validation/windows/inputs/native-browser-ui.json
 /validation/windows/inputs/media-api-reuse.json
 /validation/windows/inputs/attachment-filenames.json
+/validation/windows/inputs/native-zip.json
+/validation/windows/inputs/native-zip-fixture/
 /validation/windows/inputs/ux-details.json
 /validation/windows/inputs/live-acceptance.json
 /validation/windows/inputs/reported-live-filename.json

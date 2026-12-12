@@ -16,14 +16,20 @@ type ProxyEvent = {
 };
 
 /** A CONNECT target is an exact authority, never a URL or a DNS destination. */
-export function allowedFirefoxConnect(authority: unknown, hostHeader: unknown): boolean {
+export function allowedFirefoxConnect(
+  authority: unknown,
+  hostHeader: unknown,
+  allowZipVideo = false
+): boolean {
   return (
-    typeof authority === 'string' && ALLOWED_AUTHORITIES.has(authority) && hostHeader === authority
+    typeof authority === 'string' &&
+    hostHeader === authority &&
+    (ALLOWED_AUTHORITIES.has(authority) || (allowZipVideo && authority === 'video.twimg.com:443'))
   );
 }
 
-/** Tunnels only two declared HTTPS origins to a task-owned 127.0.0.1 TLS listener. */
-export async function startFirefoxNativeProxy(nativePort: number) {
+/** Tunnels only the declared HTTPS origins to a task-owned 127.0.0.1 TLS listener. */
+export async function startFirefoxNativeProxy(nativePort: number, allowZipVideo = false) {
   assert(Number.isSafeInteger(nativePort) && nativePort > 0 && nativePort <= 65_535);
   const events: ProxyEvent[] = [];
   let omittedEvents = 0;
@@ -63,7 +69,7 @@ export async function startFirefoxNativeProxy(nativePort: number) {
   server.on('connect', (request, client, head) => {
     const authority = typeof request.url === 'string' ? request.url : '';
     if (
-      !allowedFirefoxConnect(authority, request.headers.host) ||
+      !allowedFirefoxConnect(authority, request.headers.host, allowZipVideo) ||
       activeTunnels >= MAX_CONNECTIONS
     ) {
       record(authority.slice(0, 100), 'rejected');

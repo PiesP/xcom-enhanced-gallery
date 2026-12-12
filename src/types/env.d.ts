@@ -6,6 +6,9 @@
 /** Development mode flag injected by Vite build. */
 declare const __DEV__: boolean;
 
+/** True only in the Firefox extension bundles. */
+declare const __FIREFOX_EXTENSION__: boolean;
+
 /** Application version string from package.json. */
 declare const __VERSION__: string;
 

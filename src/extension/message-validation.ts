@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2026 PiesP
+
+import { ZIP_MAX_ARCHIVE_BYTES } from '@constants/performance';
 import { isAllowedUrl } from '@shared/utils/url/url-safety';
 import { isValidMediaUrl } from '@shared/utils/url/validator';
 import type { IncomingMessage } from './extension-message-types';
@@ -104,6 +108,26 @@ export function isValidIncomingMessage(message: unknown): message is IncomingMes
         (payload.requestId === undefined || isSafeText(payload.requestId, 128))
       );
     }
+    case 'PREPARE_FIREFOX_ZIP_REQUEST':
+      return Object.keys(message.payload).length === 0;
+    case 'DOWNLOAD_FIREFOX_ZIP_REQUEST': {
+      const payload = message.payload;
+      return (
+        payload.blob instanceof Blob &&
+        payload.blob.type === 'application/zip' &&
+        payload.blob.size > 0 &&
+        payload.blob.size <= ZIP_MAX_ARCHIVE_BYTES &&
+        isSafeFilename(payload.filename) &&
+        payload.filename.toLowerCase().endsWith('.zip') &&
+        isSafeText(payload.requestId, 128)
+      );
+    }
+    case 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST':
+      return (
+        isSafeText(message.payload.requestId, 128) &&
+        (message.payload.cancelRequested === undefined ||
+          typeof message.payload.cancelRequested === 'boolean')
+      );
     case 'DOWNLOAD_CANCEL_REQUEST':
       return (
         isSafeText(message.payload.requestId, 128) &&
