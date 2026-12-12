@@ -37,7 +37,11 @@ import { createLogger } from '@shared/logging/logger';
 import { isAllowedUrl } from '@shared/utils/url/url-safety';
 import { waitForDownloadComplete } from './download-completion';
 import { observeDownloadFilename } from './download-filename';
-import { DownloadTrackingStore, type PersistedDownloadRecord } from './download-tracking';
+import {
+  DownloadTrackingStore,
+  MAX_RECORDS_PER_OWNED_ROUTE,
+  type PersistedDownloadRecord,
+} from './download-tracking';
 import { ARCHIVE_ADMISSION_WINDOW_MS } from './extension-message-types';
 import type {
   DownloadArchiveStatusResponse,
@@ -505,6 +509,13 @@ async function handleDownloadRequest(
 
 type ArchiveIdentity = { requestId: string; objectUrl: string };
 
+// Only authorized start messages have an entry. Stop can reach the worker while
+// that start is still hashing its URL or waiting for the ownership write.
+const pendingArchiveAdmissions = new Map<
+  string,
+  { owner: number; objectUrl: string; cancelRequested: boolean }
+>();
+
 function getArchiveOwner(identity: ArchiveIdentity, sender: MessageSender): number | undefined {
   const owner = getContentTabId(sender);
   return owner !== undefined &&
@@ -611,6 +622,10 @@ async function inspectArchiveDownload(
   const owner = getArchiveOwner(identity, sender);
   if (owner === undefined) {
     return unknown;
+  }
+  const pending = pendingArchiveAdmissions.get(requestId);
+  if (identity.cancelRequested && pending?.owner === owner && pending.objectUrl === objectUrl) {
+    pending.cancelRequested = true;
   }
 
   try {
@@ -770,27 +785,62 @@ async function runArchiveDownload(
   if (owner === undefined) {
     return archiveStatus(identity, 'unknown');
   }
-  await hydrateDownloadTracking();
-  const urlHash = await hashDownloadUrl(objectUrl);
-  if (!isOpenArchiveAdmission(requestId, Date.now())) {
+  if (pendingArchiveAdmissions.has(requestId) || !isOpenArchiveAdmission(requestId, Date.now())) {
     return inspectArchiveDownload(identity, sender);
   }
-  let registered = await downloadTracking.registerOwnedRequest(requestId, owner, urlHash, 'blob');
-  if (registered === 'capacity') {
-    await reclaimOrphanedArchives(owner);
-    if (!isOpenArchiveAdmission(requestId, Date.now())) {
-      return archiveStatus(identity, 'never-started');
+  if (pendingArchiveAdmissions.size >= MAX_RECORDS_PER_OWNED_ROUTE) {
+    await hydrateDownloadTracking();
+    if (downloadTracking.get(requestId) || pendingArchiveAdmissions.has(requestId)) {
+      return inspectArchiveDownload(identity, sender);
     }
-    registered = await downloadTracking.registerOwnedRequest(requestId, owner, urlHash, 'blob');
+    return archiveStatus(identity, 'never-started');
   }
-  if (registered === 'capacity') {
+  const admission = { owner, objectUrl, cancelRequested: false };
+  pendingArchiveAdmissions.set(requestId, admission);
+  let urlHash: string;
+  let registered: Awaited<ReturnType<DownloadTrackingStore['registerOwnedRequest']>> | undefined;
+  try {
+    await hydrateDownloadTracking();
+    urlHash = await hashDownloadUrl(objectUrl);
+    if (isOpenArchiveAdmission(requestId, Date.now())) {
+      const register = () =>
+        downloadTracking.registerOwnedRequest(
+          requestId,
+          owner,
+          urlHash,
+          'blob',
+          () => admission.cancelRequested
+        );
+      registered = await register();
+      if (registered === 'capacity') {
+        await reclaimOrphanedArchives(owner);
+        if (isOpenArchiveAdmission(requestId, Date.now())) {
+          registered = await register();
+        }
+      }
+    }
+  } finally {
+    pendingArchiveAdmissions.delete(requestId);
+  }
+  if (registered === 'capacity' || registered === 'never-started') {
     return archiveStatus(identity, 'never-started');
   }
   if (registered !== 'new') {
-    return inspectArchiveDownload(identity, sender);
+    return inspectArchiveDownload(
+      { ...identity, cancelRequested: admission.cancelRequested },
+      sender
+    );
   }
 
   try {
+    if (admission.cancelRequested) {
+      const cancelled = await downloadTracking.cancelOwnedArchiveAdmission(
+        requestId,
+        owner,
+        urlHash
+      );
+      return archiveStatus(identity, cancelled ? 'never-started' : 'unknown');
+    }
     let downloadId: number;
     try {
       downloadId = await browserApi.downloads.download({ url: objectUrl, filename, saveAs: false });

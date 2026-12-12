@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   storageValues: {} as Record<string, unknown>,
   storageSetError: null as unknown,
   storageSetFailuresRemaining: 1,
+  storageWritesRemaining: undefined as number | undefined,
 }));
 
 vi.mock('@platform/chrome-runtime', () => ({
@@ -63,6 +64,9 @@ vi.mock('@platform/chrome-runtime', () => ({
           );
         }),
         set: vi.fn(async (items: Record<string, unknown>) => {
+          if (state.storageWritesRemaining !== undefined && state.storageWritesRemaining-- <= 0) {
+            throw new Error('Only the first ownership write is available');
+          }
           if (state.storageSetError !== null) {
             const error = state.storageSetError;
             state.storageSetFailuresRemaining -= 1;
@@ -138,6 +142,7 @@ beforeEach(() => {
   state.waitForDownloadComplete.mockReset().mockResolvedValue(undefined);
   state.storageSetError = null;
   state.storageSetFailuresRemaining = 1;
+  state.storageWritesRemaining = undefined;
 });
 
 describe('background direct download ownership', () => {
@@ -1043,6 +1048,170 @@ describe('background native archive handoff', () => {
     delete state.storageValues['xeg.download-tracking.v1'];
     vi.resetModules();
     await import('@extension/background');
+  });
+
+  function holdNextArchiveDigest() {
+    const digestStarted = deferred<void>();
+    const resumeDigest = deferred<void>();
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const heldDigest = vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(async (...args) => {
+      digestStarted.resolve();
+      await resumeDigest.promise;
+      return digest(...args);
+    });
+    return { digest, digestStarted, heldDigest, resumeDigest };
+  }
+
+  it.each(['exact', 'other tab', 'other URL', 'other request'] as const)(
+    'honors only exact Stop before archive registration (%s)',
+    async (target) => {
+      const requestId = freshRequestId();
+      const storageKey = 'xeg.download-tracking.v1';
+      const { digest, digestStarted, heldDigest, resumeDigest } = holdNextArchiveDigest();
+      state.download.mockResolvedValue(1300);
+      state.searchDownload.mockResolvedValue([
+        { id: 1300, byExtensionId: 'extension-id', url: objectUrl, state: 'complete' },
+      ]);
+
+      const start = sendMessage(request(requestId), owner);
+      try {
+        await digestStarted.promise;
+        const stopId = target === 'other request' ? freshRequestId() : requestId;
+        const stopUrl = target === 'other URL' ? objectUrl + '-other' : objectUrl;
+        expect(
+          await sendMessage(status(stopId, true, stopUrl), target === 'other tab' ? peer : owner)
+        ).toMatchObject({ data: { status: 'unknown' } });
+        expect(state.storageValues[storageKey]).toBeUndefined();
+        expect(state.searchDownload).not.toHaveBeenCalled();
+        expect(state.cancelDownload).not.toHaveBeenCalled();
+        if (target === 'exact') {
+          state.storageWritesRemaining = 1;
+          state.searchDownload.mockResolvedValue([]);
+        }
+        resumeDigest.resolve();
+
+        if (target === 'exact') {
+          const terminal = { requestId, objectUrl, status: 'never-started' };
+          const started = await start;
+          vi.resetModules();
+          await import('@extension/background');
+          const polled = await sendMessage(status(requestId), owner);
+          const replayed = await sendMessage(request(requestId), owner);
+          expect({ started, polled, replayed }).toEqual({
+            started: { success: false, data: terminal },
+            polled: { success: true, data: terminal },
+            replayed: { success: false, data: terminal },
+          });
+          expect(state.storageWritesRemaining).toBe(0);
+          expect(state.storageValues[storageKey]).toMatchObject({
+            [requestId]: {
+              route: 'blob',
+              ownerTabId: owner.tab.id,
+              urlHash: Buffer.from(
+                await digest('SHA-256', new TextEncoder().encode(objectUrl))
+              ).toString('hex'),
+              cancellationRequested: true,
+              terminalState: 'never-started',
+            },
+          });
+          expect(state.download).not.toHaveBeenCalled();
+          expect(state.searchDownload).not.toHaveBeenCalled();
+        } else {
+          expect(await start).toMatchObject({ data: { status: 'complete', downloadId: 1300 } });
+          expect(state.download).toHaveBeenCalledOnce();
+          expect(state.storageValues[storageKey]).toMatchObject({
+            [requestId]: { cancellationRequested: false },
+          });
+        }
+        expect(state.cancelDownload).not.toHaveBeenCalled();
+      } finally {
+        resumeDigest.resolve();
+        await start;
+        heldDigest.mockRestore();
+      }
+    }
+  );
+
+  it('settles an archive stopped after its ownership write and before native entry', async () => {
+    const { DownloadTrackingStore } = await import('@extension/download-tracking');
+    const requestId = freshRequestId();
+    const registered = deferred<void>();
+    const resume = deferred<void>();
+    const register = DownloadTrackingStore.prototype.registerOwnedRequest;
+    const heldRegistration = vi
+      .spyOn(DownloadTrackingStore.prototype, 'registerOwnedRequest')
+      .mockImplementationOnce(async function (
+        this: InstanceType<typeof DownloadTrackingStore>,
+        ...args
+      ) {
+        const result = await register.apply(this, args);
+        registered.resolve();
+        await resume.promise;
+        return result;
+      });
+
+    const start = sendMessage(request(requestId), owner);
+    try {
+      await registered.promise;
+      expect(await sendMessage(status(requestId, true), owner)).toMatchObject({
+        data: { status: 'unknown' },
+      });
+      expect(state.download).not.toHaveBeenCalled();
+      resume.resolve();
+      expect(await start).toMatchObject({ data: { status: 'never-started' } });
+      expect(state.download).not.toHaveBeenCalled();
+      expect(state.searchDownload).not.toHaveBeenCalled();
+      expect(state.cancelDownload).not.toHaveBeenCalled();
+    } finally {
+      resume.resolve();
+      await start;
+      heldRegistration.mockRestore();
+    }
+  });
+
+  it('cancels an already bound archive while a duplicate start is hashing', async () => {
+    const requestId = freshRequestId();
+    const completion = deferred<void>();
+    const downloadId = 1306;
+    let item = {
+      id: downloadId,
+      url: objectUrl,
+      byExtensionId: 'extension-id',
+      state: 'in_progress',
+      error: '',
+    };
+    state.download.mockResolvedValue(downloadId);
+    state.waitForDownloadComplete.mockReturnValueOnce(completion.promise);
+    state.searchDownload.mockImplementation(async ({ id }: { id: number }) =>
+      id === downloadId ? [item] : []
+    );
+    state.cancelDownload.mockImplementation(async () => {
+      item = { ...item, state: 'interrupted', error: 'USER_CANCELED' };
+    });
+    const start = sendMessage(request(requestId), owner);
+    await vi.waitFor(() => expect(state.waitForDownloadComplete).toHaveBeenCalledOnce());
+
+    const { digestStarted, heldDigest, resumeDigest } = holdNextArchiveDigest();
+    const duplicate = sendMessage(request(requestId), owner);
+    try {
+      await digestStarted.promise;
+      const terminal = { requestId, objectUrl, status: 'cancelled', downloadId };
+      expect(await sendMessage(status(requestId, true), owner)).toEqual({
+        success: true,
+        data: terminal,
+      });
+      expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(downloadId);
+      resumeDigest.resolve();
+      completion.resolve();
+      expect(await duplicate).toEqual({ success: false, data: terminal });
+      expect(await start).toEqual({ success: false, data: terminal });
+      expect(state.download).toHaveBeenCalledOnce();
+    } finally {
+      resumeDigest.resolve();
+      completion.resolve();
+      await Promise.all([start, duplicate]);
+      heldDigest.mockRestore();
+    }
   });
 
   it('recovers the exact native ID after restart before binding without allocating again', async () => {

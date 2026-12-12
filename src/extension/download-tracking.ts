@@ -8,7 +8,7 @@ import { isSafeFilename } from './message-validation';
 const DOWNLOAD_TRACKING_STORAGE_KEY = 'xeg.download-tracking.v1';
 const OWNED_TERMINAL_TTL_MS = 10 * 60_000;
 const DIRECT_UNASSIGNED_TTL_MS = 10 * 60_000;
-const MAX_RECORDS_PER_OWNED_ROUTE = 200;
+export const MAX_RECORDS_PER_OWNED_ROUTE = 200;
 
 export type OwnedDownloadRoute = 'direct' | 'blob';
 
@@ -192,6 +192,19 @@ function isExpiredPreIdCancellation(record: PersistedDownloadRecord, nowMs: numb
   );
 }
 
+function stopUnallocatedArchive(
+  record: PersistedDownloadRecord,
+  now: number
+): PersistedDownloadRecord {
+  return {
+    ...record,
+    cancellationRequested: true,
+    cancellationRequestedAt: record.cancellationRequestedAt ?? now,
+    terminalState: 'never-started',
+    terminalAt: now,
+  };
+}
+
 /**
  * Persists only the request-to-download relationship and cancellation intent.
  * Runtime ownership and completion observers remain process-local; a new MV3
@@ -265,8 +278,9 @@ export class DownloadTrackingStore {
     requestId: string,
     ownerTabId: number,
     urlHash: string,
-    route: OwnedDownloadRoute = 'direct'
-  ): Promise<'new' | 'cancelled' | 'existing' | 'wrong-owner' | 'capacity'> {
+    route: OwnedDownloadRoute = 'direct',
+    isArchiveStopped?: () => boolean
+  ): Promise<'new' | 'never-started' | 'cancelled' | 'existing' | 'wrong-owner' | 'capacity'> {
     return this.enqueue(async () => {
       await this.ensureLoaded();
       this.pruneOwnedRecords();
@@ -293,21 +307,27 @@ export class DownloadTrackingStore {
       if (ownedCount >= MAX_RECORDS_PER_OWNED_ROUTE) {
         return 'capacity';
       }
-      this.records.set(requestId, {
+      const now = this.now();
+      const record = {
         route,
         ownerTabId,
         urlHash,
-        createdAt: this.now(),
+        createdAt: now,
         cancellationRequested: false,
-      });
-      this.liveOwnedAllocations.add(requestId);
+      };
+      // Check Stop at the serialized write boundary, including time spent waiting for the store.
+      const stopped = route === 'blob' && isArchiveStopped?.() === true;
+      this.records.set(requestId, stopped ? stopUnallocatedArchive(record, now) : record);
+      if (!stopped) {
+        this.liveOwnedAllocations.add(requestId);
+      }
       try {
         await this.persist();
       } catch (error: unknown) {
         this.liveOwnedAllocations.delete(requestId);
         throw error;
       }
-      return 'new';
+      return stopped ? 'never-started' : 'new';
     });
   }
 
@@ -317,6 +337,31 @@ export class DownloadTrackingStore {
 
   finishOwnedAllocation(requestId: string): void {
     this.liveOwnedAllocations.delete(requestId);
+  }
+
+  /** The caller must still hold the reservation and have made no native call. */
+  async cancelOwnedArchiveAdmission(
+    requestId: string,
+    ownerTabId: number,
+    urlHash: string
+  ): Promise<boolean> {
+    return this.enqueue(async () => {
+      await this.ensureLoaded();
+      const current = this.records.get(requestId);
+      if (
+        current?.route !== 'blob' ||
+        current.ownerTabId !== ownerTabId ||
+        current.urlHash !== urlHash ||
+        current.downloadId !== undefined ||
+        current.terminalState !== undefined ||
+        !this.liveOwnedAllocations.has(requestId)
+      ) {
+        return false;
+      }
+      this.records.set(requestId, stopUnallocatedArchive(current, this.now()));
+      await this.persist();
+      return true;
+    });
   }
 
   /** An owned ID must never recreate a missing or differently owned record. */
