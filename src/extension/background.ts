@@ -1837,8 +1837,8 @@ async function handleDownloadCancelRequest(
  * Always logs in production (warn level) so operational issues are visible;
  * dev mode uses finer detail via console.log.
  *
- * The download tracking record is versioned and storage-backed, so no
- * migration is needed for the current shape. Future shape changes belong here.
+ * DownloadTrackingStore migrates legacy archive records during hydration,
+ * including worker starts without an install event.
  */
 browserApi.runtime.onInstalled.addListener((details: ChromeInstalledDetails) => {
   if (__DEV__) {

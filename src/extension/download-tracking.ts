@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 PiesP
 
 import { DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS } from '@constants/performance';
-import type { StorageAdapter } from '@platform/types';
+import type { MV3StorageAdapter } from '@platform/mv3-storage-adapters';
 import { isSafeFilename } from './message-validation';
 
 const DOWNLOAD_TRACKING_STORAGE_KEY = 'xeg.download-tracking.v1';
@@ -291,7 +291,7 @@ export class DownloadTrackingStore {
   private readonly dirty = new Set<string>();
 
   constructor(
-    private readonly storage: StorageAdapter,
+    private readonly storage: Pick<MV3StorageAdapter, 'get' | 'getMany' | 'set'>,
     private readonly onStorageError: StorageErrorHandler = () => undefined,
     private readonly now: () => number = () => Date.now()
   ) {}
@@ -716,8 +716,12 @@ export class DownloadTrackingStore {
     this.loaded = false;
     let operation: 'read' | 'write' = 'read';
     try {
-      const shared = await this.storage.get<unknown>(DOWNLOAD_TRACKING_STORAGE_KEY);
-      const dedicated = await this.storage.get<unknown>(ARCHIVE_TRACKING_STORAGE_KEY);
+      const partitions = await this.storage.getMany([
+        DOWNLOAD_TRACKING_STORAGE_KEY,
+        ARCHIVE_TRACKING_STORAGE_KEY,
+      ]);
+      const shared = partitions[DOWNLOAD_TRACKING_STORAGE_KEY];
+      const dedicated = partitions[ARCHIVE_TRACKING_STORAGE_KEY];
       const { legacy, archives, migrate } = restoreTracking(
         shared,
         dedicated,

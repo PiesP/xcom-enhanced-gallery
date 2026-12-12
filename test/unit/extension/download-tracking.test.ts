@@ -3,14 +3,14 @@
 
 import { DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS } from '@constants/performance';
 import { DownloadTrackingStore, type PersistedDownloadRecord } from '@extension/download-tracking';
-import type { StorageAdapter } from '@platform/types';
+import type { MV3StorageAdapter } from '@platform/mv3-storage-adapters';
 import { describe, expect, it } from 'vite-plus/test';
 
 const SHARED_KEY = 'xeg.download-tracking.v1';
 const ARCHIVE_KEY = 'xeg.archive-tracking.v1';
 
 function createStorage(): {
-  storage: StorageAdapter;
+  storage: MV3StorageAdapter;
   values: Record<string, unknown>;
   failNextRead: (error: unknown) => void;
   failNextWrite: (error: unknown, key?: string) => void;
@@ -49,7 +49,8 @@ function createStorage(): {
     deferNextRead,
     resolveDeferredRead,
     storage: {
-      get: async <T>(key: string, defaultValue?: T): Promise<T | undefined> => {
+      get: async <T>(key: string): Promise<T | undefined> => values[key] as T | undefined,
+      getMany: async (keys) => {
         if (readError !== undefined) {
           const error = readError;
           readError = undefined;
@@ -60,9 +61,9 @@ function createStorage(): {
           pendingRead.resolveStarted();
           return (await new Promise<unknown>((resolve) => {
             pendingRead.resolveValue = resolve;
-          })) as T | undefined;
+          })) as Record<string, unknown>;
         }
-        return key in values ? (values[key] as T) : defaultValue;
+        return Object.fromEntries(keys.map((key) => [key, values[key]]));
       },
       set: async <T>(key: string, value: T): Promise<void> => {
         if (writeFailure && (writeFailure.key === undefined || writeFailure.key === key)) {
@@ -218,7 +219,7 @@ describe('DownloadTrackingStore', () => {
 
     const register = store.registerRequest('request-new');
     worker.resolveDeferredRead({
-      'request-existing': { cancellationRequested: false },
+      [SHARED_KEY]: { 'request-existing': { cancellationRequested: false } },
     });
 
     await Promise.all([reload, register]);

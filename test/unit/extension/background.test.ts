@@ -1301,31 +1301,24 @@ describe('background native archive handoff', () => {
     }
   );
 
-  it.each([sharedStorageKey, archiveStorageKey])(
-    'contains a restore failure reading %s on install and retries on startup',
-    async (failureKey) => {
-      vi.resetModules();
-      const { browserApi } = await import('@platform/chrome-runtime');
-      const read = vi.mocked(browserApi.storage.local.get);
-      const pending = deferred<Record<string, unknown>>();
-      const readOrder = [sharedStorageKey, archiveStorageKey];
-      const initialReads = failureKey === sharedStorageKey ? [sharedStorageKey] : readOrder;
-      read.mockClear();
-      if (failureKey === archiveStorageKey) {
-        read.mockResolvedValueOnce({});
-      }
-      read.mockReturnValueOnce(pending.promise);
-      await import('@extension/background');
-      const installed = state.installedListener?.({ reason: 'install' });
-      await vi.waitFor(() => expect(read).toHaveBeenLastCalledWith(failureKey));
-      pending.reject(new Error('storage unavailable'));
-      await expect(installed).resolves.toBeUndefined();
-      expect(read.mock.calls).toEqual(initialReads.map((key) => [key]));
-      await state.startupListener?.();
-      expect(read.mock.calls).toEqual([...initialReads, ...readOrder].map((key) => [key]));
-      expect(state.cancelDownload).not.toHaveBeenCalled();
-    }
-  );
+  it('retries both tracking partitions together after an install read failure', async () => {
+    vi.resetModules();
+    const { browserApi } = await import('@platform/chrome-runtime');
+    const read = vi.mocked(browserApi.storage.local.get);
+    const pending = deferred<Record<string, unknown>>();
+    const keys = [sharedStorageKey, archiveStorageKey];
+    read.mockClear();
+    read.mockReturnValueOnce(pending.promise);
+    await import('@extension/background');
+    const installed = state.installedListener?.({ reason: 'install' });
+    await vi.waitFor(() => expect(read).toHaveBeenLastCalledWith(keys));
+    pending.reject(new Error('storage unavailable'));
+    await expect(installed).resolves.toBeUndefined();
+    expect(read.mock.calls).toEqual([[keys]]);
+    await state.startupListener?.();
+    expect(read.mock.calls).toEqual([[keys], [keys]]);
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+  });
 
   it.each([
     'complete',
