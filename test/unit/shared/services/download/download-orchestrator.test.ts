@@ -953,7 +953,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
         expect(budget.usedBytes).toBe(archive.size);
         expect(revoke).not.toHaveBeenCalled();
 
-        const { requestId } = state.sendMessage.mock.calls[0]![0].payload;
+        const { requestId } = state.sendMessage.mock.calls[1]![0].payload;
         if (source === 'caller') {
           caller.abort();
         } else {
@@ -1109,7 +1109,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       expect(revoke).toHaveBeenCalledExactlyOnceWith(peerUrl);
       expect(budget.usedBytes).toBe(baselineCharge);
 
-      const { requestId } = state.sendMessage.mock.calls[0]![0].payload;
+      const { requestId } = state.sendMessage.mock.calls[1]![0].payload;
       ownerReply.resolve({
         success: true,
         data: { requestId, objectUrl: ownerUrl, downloadId: 1404, status: 'complete' },

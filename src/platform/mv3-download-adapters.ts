@@ -217,14 +217,15 @@ export class MV3DownloadAdapter implements DownloadAdapter {
     let requestId: string;
     try {
       const nonce = crypto.randomUUID();
-      requestId = archiveKey === undefined ? nonce : `${Date.now()}:${nonce}`;
       if (archiveKey !== undefined) {
         this.pendingArchives.add(archiveKey);
-        await requireArchiveSupport(requestId, signal);
+        await requireArchiveSupport(nonce, signal);
         if (signal?.aborted) {
           throw getUserCancelledAbortErrorFromSignal(signal);
         }
       }
+      // A suspended tab may resume after the admission window would have expired.
+      requestId = archiveKey === undefined ? nonce : `${Date.now()}:${nonce}`;
       objectUrl = URL.createObjectURL(blob);
     } catch (error: unknown) {
       if (archiveKey !== undefined) {

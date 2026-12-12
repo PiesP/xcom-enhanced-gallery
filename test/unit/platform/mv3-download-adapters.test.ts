@@ -692,6 +692,39 @@ it.each([
   }
 });
 
+it('starts the archive admission window after a suspended discovery', async () => {
+  vi.useFakeTimers();
+  const objectUrl = 'blob:https://x.com/after-suspend';
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue(objectUrl);
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  const reply = Promise.withResolvers<unknown>();
+  sendMessage
+    .mockReset()
+    .mockReturnValueOnce(reply.promise)
+    .mockImplementationOnce(async ({ payload }: DownloadBlobUrlRequestMessage) => ({
+      success: true,
+      data: { requestId: payload.requestId, objectUrl, downloadId: 901, status: 'complete' },
+    }));
+  try {
+    const result = new MV3DownloadAdapter().downloadBlob(
+      new Blob(['zip'], { type: 'application/zip' }),
+      'resume.zip'
+    );
+    const [probe] = sendMessage.mock.calls[0]!;
+    vi.setSystemTime(Date.now() + 60_001);
+    reply.resolve(await supported(probe));
+    await result;
+    expect(sendMessage.mock.calls[1]![0]).toMatchObject({
+      type: 'DOWNLOAD_ARCHIVE_REQUEST',
+      payload: { requestId: String(Date.now()) + ':' + probe.payload.requestId },
+    });
+    await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
 it('reconciles a lost archive response and releases the original Blob URL exactly once', async () => {
   vi.useFakeTimers();
   const archiveType = 'application/zip';
@@ -702,26 +735,28 @@ it('reconciles a lost archive response and releases the original Blob URL exactl
   vi.spyOn(URL, 'createObjectURL').mockReturnValue(objectUrl);
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(revoke);
   let terminal = false;
-  sendMessage.mockImplementation(
-    async (message: { type: string; payload: { requestId: string; archive?: boolean } }) => {
-      if (message.type === capability) {
-        return supported(message);
+  sendMessage
+    .mockReset()
+    .mockImplementation(
+      async (message: { type: string; payload: { requestId: string; archive?: boolean } }) => {
+        if (message.type === capability) {
+          return supported(message);
+        }
+        expect(message.payload.archive).toBe(true);
+        if (message.type === 'DOWNLOAD_ARCHIVE_REQUEST') {
+          throw new Error('Worker restarted while browser held allocation');
+        }
+        return {
+          success: true,
+          data: {
+            requestId: message.payload.requestId,
+            objectUrl: terminal ? objectUrl : objectUrl + '-peer',
+            downloadId: 1401,
+            status: 'complete',
+          },
+        };
       }
-      expect(message.payload.archive).toBe(true);
-      if (message.type === 'DOWNLOAD_ARCHIVE_REQUEST') {
-        throw new Error('Worker restarted while browser held allocation');
-      }
-      return {
-        success: true,
-        data: {
-          requestId: message.payload.requestId,
-          objectUrl: terminal ? objectUrl : objectUrl + '-peer',
-          downloadId: 1401,
-          status: 'complete',
-        },
-      };
-    }
-  );
+    );
   try {
     const adapter = new MV3DownloadAdapter();
     const archive = new Blob(['zip'], { type: archiveType });
@@ -769,7 +804,10 @@ it('never retries an unknown archive command as an ordinary Blob save', async ()
     expect(revoke).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
     const [probe, first, ...polls] = sendMessage.mock.calls.map(([message]) => message);
-    expect(probe).toEqual({ type: capability, payload: { requestId: first.payload.requestId } });
+    expect(probe).toEqual({
+      type: capability,
+      payload: { requestId: first.payload.requestId.split(':')[1] },
+    });
     expect(first.type).toBe('DOWNLOAD_ARCHIVE_REQUEST');
     expect(polls.length).toBeGreaterThan(0);
     for (const poll of polls) {
@@ -823,7 +861,8 @@ it.each(['cancel reply first', 'ordinary reply first', 'terminal before Stop'] a
       const zip = new Blob(['zip'], { type: 'application/zip' });
       const result = adapter.downloadBlob(zip, 'Owner.zip', abort.signal, release);
       const outcome = result.catch((error: unknown) => error);
-      const { requestId } = sendMessage.mock.calls[0]![0].payload;
+      await vi.advanceTimersByTimeAsync(0);
+      const { requestId } = sendMessage.mock.calls[1]![0].payload;
       const statusRequest = {
         type: 'DOWNLOAD_ARCHIVE_STATUS_REQUEST',
         payload: { requestId, objectUrl, archive: true },
