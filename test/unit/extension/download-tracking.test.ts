@@ -314,6 +314,59 @@ describe('DownloadTrackingStore', () => {
     });
   });
 
+  it.each([1, 2])('bounds the retry after %i failed archive terminal writes', async (failures) => {
+    const worker = createStorage();
+    const store = new DownloadTrackingStore(worker.storage);
+    await store.registerOwnedRequest('save', 2, urlHash, 'blob');
+    await store.bindOwnedDownload('save', 42, 2, urlHash, undefined, 'blob');
+    await store.registerOwnedRequest('peer', 3, 'b'.repeat(64), 'blob');
+    const peer = store.get('peer');
+    const observed = store.get('save');
+    const set = worker.storage.set;
+    const writes: string[] = [];
+    worker.storage.set = async (key, value) => {
+      writes.push(key);
+      if (writes.length <= failures) {
+        throw new Error('write refused');
+      }
+      await set(key, value);
+    };
+
+    const mark = store.markOwnedTerminal('save', 'complete', 'blob', observed);
+    if (failures === 1) {
+      await expect(mark).resolves.toBe(true);
+    } else {
+      await expect(mark).rejects.toThrow('write refused');
+      expect(worker.values[ARCHIVE_KEY]).not.toHaveProperty(['save', 'terminalState']);
+    }
+    expect(writes).toEqual([ARCHIVE_KEY, ARCHIVE_KEY]);
+    expect(store.get('save')).toMatchObject({ downloadId: 42, terminalState: 'complete' });
+    if (failures === 2) {
+      await store.ready();
+      expect(writes).toHaveLength(3);
+    }
+    const restored = new DownloadTrackingStore(worker.storage);
+    await restored.ready();
+    expect(restored.get('save')).toEqual(store.get('save'));
+    expect(restored.get('peer')).toEqual(peer);
+  });
+
+  it.each(['direct', 'blob'] as const)(
+    'does not retry a %s write without a bound archive',
+    async (route) => {
+      const worker = createStorage();
+      const store = new DownloadTrackingStore(worker.storage);
+      await store.registerOwnedRequest('other', 2, urlHash, route);
+      if (route === 'direct') {
+        await store.bindOwnedDownload('other', 42, 2, urlHash);
+      }
+      worker.failNextWrite(new Error('write refused'));
+      await expect(
+        store.markOwnedTerminal('other', route === 'direct' ? 'complete' : 'never-started', route)
+      ).rejects.toThrow('write refused');
+    }
+  );
+
   it('rejects a stale archive observation queued behind Stop', async () => {
     const { storage } = createStorage();
     const store = new DownloadTrackingStore(storage);

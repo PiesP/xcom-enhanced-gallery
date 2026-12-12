@@ -581,7 +581,16 @@ export class DownloadTrackingStore {
         return false;
       }
       this.setRecord(requestId, { ...current, terminalState, terminalAt: this.now() });
-      await this.persist();
+      try {
+        await this.persist();
+      } catch (error) {
+        if (route !== 'blob' || current.downloadId === undefined) {
+          throw error;
+        }
+        // The next status read can release the Blob from memory without another write.
+        // Retry the same terminal snapshot once while this mutation still owns the queue.
+        await this.persist();
+      }
       return true;
     });
   }
