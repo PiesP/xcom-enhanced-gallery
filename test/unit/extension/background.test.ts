@@ -1264,6 +1264,120 @@ describe('background native archive handoff', () => {
   );
 
   it.each([
+    'complete',
+    'interrupted',
+    'in progress',
+    'changed state',
+    'changed ID',
+    'changed URL',
+    'changed extension',
+    'ambiguous',
+    'ambiguous ID',
+    'wrong hash',
+    'missing',
+    'query failed',
+    'live owner',
+    'no tabs',
+    'unknown tab',
+    'invalid tab',
+    'tabs failed',
+    'other browser',
+  ])(
+    'reconciles only a closed owner’s exact terminal item on browser startup (%s)',
+    async (scenario) => {
+      const requestId = freshRequestId();
+      const key = 'xeg.download-tracking.v1';
+      const archiveNonce = crypto.randomUUID();
+      const record = {
+        route: 'blob',
+        ownerTabId: owner.tab.id,
+        archiveNonce,
+        createdAt: Date.now(),
+        cancellationRequested: false,
+        urlHash: Buffer.from(
+          await crypto.subtle.digest('SHA-256', new TextEncoder().encode(objectUrl))
+        ).toString('hex'),
+      };
+      state.storageValues[key] = { [requestId]: record };
+      const item = {
+        id: 827,
+        byExtensionId: owner.id,
+        url:
+          (scenario === 'wrong hash' ? objectUrl + '-peer' : objectUrl) +
+          '#xeg-archive-' +
+          archiveNonce,
+        state:
+          scenario === 'in progress'
+            ? 'in_progress'
+            : scenario === 'complete'
+              ? 'complete'
+              : 'interrupted',
+        error: 'USER_CANCELED',
+      };
+      const tabs: Record<string, unknown[]> = {
+        'live owner': [owner.tab],
+        'no tabs': [],
+        'unknown tab': [peer.tab, {}],
+        'invalid tab': [{ id: -1 }],
+      };
+      state.queryTabs.mockResolvedValue(tabs[scenario] ?? [peer.tab]);
+      if (scenario === 'tabs failed') {
+        state.queryTabs.mockRejectedValue(new Error('unavailable'));
+      }
+      const changes: Record<string, unknown> = {
+        'changed state': { state: 'complete' },
+        'changed ID': { id: 828 },
+        'changed URL': { url: objectUrl },
+        'changed extension': { byExtensionId: 'another' },
+      };
+      state.searchDownload.mockImplementation(async ({ id }: { id?: number }) => {
+        if (scenario === 'query failed') {
+          throw new Error('unavailable');
+        }
+        if (scenario === 'missing') {
+          return [];
+        }
+        if (scenario === (id === undefined ? 'ambiguous' : 'ambiguous ID')) {
+          return [item, item];
+        }
+        return id === undefined ? [item] : [Object.assign({}, item, changes[scenario])];
+      });
+      vi.stubGlobal('location', {
+        protocol: scenario === 'other browser' ? 'moz-extension:' : 'chrome-extension:',
+      });
+      try {
+        vi.resetModules();
+        await import('@extension/background');
+        expect(state.searchDownload).not.toHaveBeenCalled();
+        await state.startupListener?.();
+        expect(state.download).not.toHaveBeenCalled();
+        expect(state.cancelDownload).not.toHaveBeenCalled();
+        if (scenario === 'complete' || scenario === 'interrupted') {
+          expect(state.searchDownload.mock.calls).toEqual([
+            [{ urlRegex: '#xeg-archive-' + archiveNonce + '$', limit: 2 }],
+            [{ id: item.id }],
+          ]);
+          expect(state.storageValues[key]).toEqual({
+            [requestId]: {
+              ...record,
+              downloadId: item.id,
+              terminalState: scenario,
+              terminalAt: expect.any(Number),
+            },
+          });
+        } else {
+          expect(state.storageValues[key]).toEqual({ [requestId]: record });
+          if (scenario in tabs || scenario === 'tabs failed' || scenario === 'other browser') {
+            expect(state.searchDownload).not.toHaveBeenCalled();
+          }
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
+  it.each([
     'missing',
     'other extension',
     'other Blob',

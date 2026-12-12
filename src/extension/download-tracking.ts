@@ -467,6 +467,44 @@ export class DownloadTrackingStore {
     });
   }
 
+  /** Publish the recovered ID and terminal together, never an actionable intermediate binding. */
+  async recordClosedArchiveTerminal(
+    requestId: string,
+    observed: PersistedDownloadRecord,
+    downloadId: number,
+    terminalState: 'complete' | 'interrupted'
+  ): Promise<void> {
+    await this.enqueue(async () => {
+      await this.ensureLoaded();
+      if (
+        this.records.get(requestId) !== observed ||
+        observed.route !== 'blob' ||
+        !observed.archiveNonce ||
+        observed.cancellationRequested ||
+        observed.downloadId !== undefined ||
+        observed.terminalState !== undefined ||
+        this.liveOwnedAllocations.has(requestId)
+      ) {
+        return;
+      }
+      for (const [otherId, row] of this.records) {
+        if (
+          otherId !== requestId &&
+          (row.archiveNonce === observed.archiveNonce || row.downloadId === downloadId)
+        ) {
+          return;
+        }
+      }
+      this.records.set(requestId, {
+        ...observed,
+        downloadId,
+        terminalState,
+        terminalAt: this.now(),
+      });
+      await this.persist();
+    });
+  }
+
   async markOwnedTerminal(
     requestId: string,
     terminalState: OwnedTerminalState,

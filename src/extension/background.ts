@@ -659,39 +659,100 @@ async function matchesArchiveUrl(record: PersistedDownloadRecord, url: string): 
   );
 }
 
-// A lost document cannot resend its object URL. Only a marker allocated by
-// this worker before dispatch may join an unbound Stop to download history.
-async function recoverUnboundArchive(
-  requestId: string,
-  record: PersistedDownloadRecord,
-  pendingReasons: Promise<void>[]
-): Promise<void> {
+// A lost document cannot resend its object URL. Match only the dispatch
+// marker minted by this extension and verify the original page URL hash.
+async function findUnboundArchive(
+  record: PersistedDownloadRecord
+): Promise<ChromeDownloadItem | undefined> {
   if (
     !record.archiveNonce ||
     record.ownerTabId === undefined ||
     !record.urlHash ||
     !browserApi.runtime.id
   ) {
-    return;
+    return undefined;
   }
+  const items = await browserApi.downloads.search({
+    urlRegex: ARCHIVE_FRAGMENT + record.archiveNonce + '$',
+    limit: 2,
+  });
+  const [item] = items;
+  return items.length === 1 &&
+    item?.url &&
+    item.byExtensionId === browserApi.runtime.id &&
+    isValidDownloadId(item.id) &&
+    (await matchesArchiveUrl(record, item.url))
+    ? item
+    : undefined;
+}
+
+async function recoverUnboundArchive(
+  requestId: string,
+  record: PersistedDownloadRecord,
+  pendingReasons: Promise<void>[]
+): Promise<void> {
   try {
-    const items = await browserApi.downloads.search({
-      urlRegex: ARCHIVE_FRAGMENT + record.archiveNonce + '$',
-      limit: 2,
-    });
-    const [item] = items;
-    if (
-      items.length !== 1 ||
-      !item?.url ||
-      item.byExtensionId !== browserApi.runtime.id ||
-      !isValidDownloadId(item.id) ||
-      !(await matchesArchiveUrl(record, item.url))
-    ) {
-      return;
+    const item = await findUnboundArchive(record);
+    if (item) {
+      await restoreArchiveDownload(requestId, record, item.id, pendingReasons);
     }
-    await restoreArchiveDownload(requestId, record, item.id, pendingReasons);
   } catch {
     log.warn('download-archive-unbound-restore-failed', { requestId });
+  }
+}
+
+// Only a full browser startup may inspect a missing owner's non-Stop record.
+// Never grant cancellation authority or bind an active item on this path.
+async function recoverClosedArchiveTerminals(): Promise<void> {
+  if (globalThis.location?.protocol !== 'chrome-extension:') {
+    return;
+  }
+  const candidates = downloadTracking
+    .entries()
+    .filter(
+      ([requestId, record]) =>
+        record.route === 'blob' &&
+        record.archiveNonce &&
+        !record.cancellationRequested &&
+        record.downloadId === undefined &&
+        !record.terminalState &&
+        !downloadTracking.hasLiveAllocation(requestId)
+    );
+  if (candidates.length === 0) {
+    return;
+  }
+  const tabs = await browserApi.tabs.query({}).catch(() => []);
+  if (
+    !tabs.length ||
+    tabs.some(({ id }) => id === undefined || !Number.isSafeInteger(id) || id < 0)
+  ) {
+    return;
+  }
+  const live = new Set(tabs.map(({ id }) => id));
+  for (const [requestId, record] of candidates) {
+    if (live.has(record.ownerTabId) || downloadTracking.get(requestId) !== record) {
+      continue;
+    }
+    try {
+      const item = await findUnboundArchive(record);
+      if (!item || (item.state !== 'complete' && item.state !== 'interrupted')) {
+        continue;
+      }
+      const matches = await browserApi.downloads.search({ id: item.id });
+      const [fresh] = matches;
+      if (
+        matches.length !== 1 ||
+        fresh?.id !== item.id ||
+        fresh.url !== item.url ||
+        fresh.byExtensionId !== item.byExtensionId ||
+        fresh.state !== item.state
+      ) {
+        continue;
+      }
+      await downloadTracking.recordClosedArchiveTerminal(requestId, record, item.id, item.state);
+    } catch {
+      log.warn('download-archive-terminal-restore-failed', { requestId });
+    }
   }
 }
 
@@ -1773,7 +1834,7 @@ browserApi.runtime.onInstalled.addListener((details: ChromeInstalledDetails) => 
  */
 browserApi.runtime.onStartup?.addListener(() => {
   log.warn('sw.started');
-  return restoreTrackedDownloads();
+  return restoreTrackedDownloads().then(recoverClosedArchiveTerminals);
 });
 
 /**

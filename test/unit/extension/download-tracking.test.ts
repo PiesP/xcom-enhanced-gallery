@@ -245,6 +245,74 @@ describe('DownloadTrackingStore', () => {
     );
   });
 
+  it.each(['live allocation', 'queued Stop', 'same nonce', 'same ID', 'reloaded row'])(
+    'refuses closed archive recovery after %s',
+    async (condition) => {
+      const { storage } = createStorage();
+      const store = new DownloadTrackingStore(storage);
+      const hash = 'a'.repeat(64);
+      const nonce = crypto.randomUUID();
+      await store.registerOwnedRequest('save', 2, hash, 'blob', undefined, nonce);
+      const observed = store.get('save')!;
+      if (condition !== 'live allocation') {
+        store.finishOwnedAllocation('save');
+      }
+      if (condition === 'same nonce') {
+        await store.registerOwnedRequest('peer', 3, 'b'.repeat(64), 'blob', undefined, nonce);
+      }
+      if (condition === 'same ID') {
+        await store.registerRequest('peer');
+        await store.bindDownload('peer', 42);
+      }
+      if (condition === 'reloaded row') {
+        await store.reload();
+      }
+      const stop =
+        condition === 'queued Stop'
+          ? store.requestOwnedCancellation('save', 2, hash, 'blob')
+          : undefined;
+      await store.recordClosedArchiveTerminal('save', observed, 42, 'interrupted');
+      await stop;
+      const restored = new DownloadTrackingStore(storage);
+      await restored.ready();
+      expect(restored.get('save')).toMatchObject({
+        cancellationRequested: condition === 'queued Stop',
+        archiveNonce: nonce,
+      });
+      expect(restored.get('save')).not.toHaveProperty('downloadId');
+      expect(restored.get('save')).not.toHaveProperty('terminalState');
+    }
+  );
+
+  it('retries the complete ID and terminal pair after a failed recovery write', async () => {
+    const worker = createStorage();
+    const store = new DownloadTrackingStore(worker.storage);
+    await store.registerOwnedRequest(
+      'save',
+      2,
+      'a'.repeat(64),
+      'blob',
+      undefined,
+      crypto.randomUUID()
+    );
+    store.finishOwnedAllocation('save');
+    worker.failNextWrite(new Error('quota exceeded'));
+    await expect(
+      store.recordClosedArchiveTerminal('save', store.get('save')!, 42, 'complete')
+    ).rejects.toThrow('quota exceeded');
+    const cold = new DownloadTrackingStore(worker.storage);
+    await cold.ready();
+    expect(cold.get('save')).not.toHaveProperty('downloadId');
+    expect(cold.get('save')).not.toHaveProperty('terminalState');
+    await store.reload();
+    await cold.reload();
+    expect(cold.get('save')).toMatchObject({
+      downloadId: 42,
+      terminalState: 'complete',
+      cancellationRequested: false,
+    });
+  });
+
   it('rejects a stale archive observation queued behind Stop', async () => {
     const { storage } = createStorage();
     const store = new DownloadTrackingStore(storage);
