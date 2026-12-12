@@ -13,6 +13,10 @@ import {
   getFilenameStemKey,
 } from '@shared/core/filename/filename-utils';
 import { normalizeErrorMessage } from '@shared/error/app-error-reporter';
+import {
+  ArchiveConfirmationPending,
+  type ArchiveTerminal,
+} from '@shared/error/archive-confirmation';
 import { getUserCancelledAbortErrorFromSignal, isAbortError } from '@shared/error/cancellation';
 import { DownloadSourceUnavailableError } from '@shared/error/download-source-unavailable-error';
 import { downloadSingleFile } from '@shared/services/download/single-download';
@@ -90,6 +94,30 @@ function createErrorResponse(
       : {}),
     code,
   };
+}
+
+// The observer may outlive the gallery. Keep only result metadata here,
+// never the ZIP builder, Blob, media providers or caller options.
+function confirmArchive(
+  terminal: Promise<ArchiveTerminal>,
+  accepted: BulkDownloadResult,
+  failure: BulkDownloadResult
+): Promise<BulkDownloadResult> {
+  return terminal.then((status) => {
+    if (status === 'complete') {
+      return accepted;
+    }
+    if (status === 'cancelled') {
+      return { ...failure, code: ErrorCode.CANCELLED, error: 'Download cancelled' };
+    }
+    return {
+      ...failure,
+      error:
+        status === 'never-started'
+          ? 'Browser rejected the archive download'
+          : 'Browser archive download was interrupted',
+    };
+  });
 }
 
 export class DownloadOrchestrator {
@@ -255,34 +283,7 @@ export class DownloadOrchestrator {
           archiveOperationKey
         );
 
-        if (!saveResult.success) {
-          if (mergedSignal.aborted) {
-            return createErrorResponse(
-              normalizeErrorMessage(getUserCancelledAbortErrorFromSignal(mergedSignal)),
-              ErrorCode.CANCELLED,
-              items.length,
-              {
-                filesSuccessful: result.filesSuccessful,
-                failures: result.failures,
-                failedEntries: result.failedEntries,
-                sourceFetchStatuses: result.sourceFetchStatuses,
-              }
-            );
-          }
-          return createErrorResponse(
-            saveResult.error || 'Failed to save ZIP file',
-            ErrorCode.ALL_FAILED,
-            items.length,
-            {
-              filesSuccessful: result.filesSuccessful,
-              failures: result.failures,
-              failedEntries: result.failedEntries,
-              sourceFetchStatuses: result.sourceFetchStatuses,
-            }
-          );
-        }
-
-        return {
+        const accepted: BulkDownloadResult = {
           success: true,
           status: result.filesSuccessful === items.length ? 'success' : 'partial',
           filesProcessed: items.length,
@@ -300,6 +301,32 @@ export class DownloadOrchestrator {
             : result.sourceUnavailable
               ? ErrorCode.SOURCE_UNAVAILABLE
               : ErrorCode.NONE,
+        };
+        if (saveResult.success) {
+          return accepted;
+        }
+
+        const cancelled = mergedSignal.aborted;
+        const failure = createErrorResponse(
+          cancelled
+            ? normalizeErrorMessage(getUserCancelledAbortErrorFromSignal(mergedSignal))
+            : saveResult.error || 'Failed to save ZIP file',
+          cancelled ? ErrorCode.CANCELLED : ErrorCode.ALL_FAILED,
+          items.length,
+          {
+            filesSuccessful: result.filesSuccessful,
+            failures: result.failures,
+            failedEntries: result.failedEntries,
+            sourceFetchStatuses: result.sourceFetchStatuses,
+          }
+        );
+        if (!saveResult.terminal || cancelled) {
+          return failure;
+        }
+        return {
+          ...failure,
+          status: 'unconfirmed',
+          confirmation: confirmArchive(saveResult.terminal, accepted, failure),
         };
       } finally {
         result.dispose();
@@ -407,7 +434,7 @@ export class DownloadOrchestrator {
     filename: string,
     signal: AbortSignal,
     archiveOperationKey: string
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{ success: boolean; error?: string; terminal?: Promise<ArchiveTerminal> }> {
     const adapter = getDownloadAdapter();
     try {
       // A timed-out browser message can outlive a later terminal receipt.
@@ -425,6 +452,7 @@ export class DownloadOrchestrator {
       return {
         success: false,
         error: normalizeErrorMessage(error),
+        ...(error instanceof ArchiveConfirmationPending ? { terminal: error.terminal } : {}),
       };
     }
   }

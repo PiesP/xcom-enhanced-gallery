@@ -1,3 +1,4 @@
+import { ArchiveConfirmationPending } from '@shared/error/archive-confirmation';
 import { BLOB_URL_REVOKE_DELAY_MS, DOWNLOAD_TIMEOUT_MS } from '@constants/performance';
 import type {
   DownloadArchiveStatusResponse,
@@ -799,7 +800,9 @@ it('never retries an unknown archive command as an ordinary Blob save', async ()
       .downloadBlob(zip, 'Owner.zip', undefined, release)
       .catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(DOWNLOAD_TIMEOUT_MS + 1);
-    expect(await result).toEqual(new Error('Browser archive download state is unknown'));
+    const pending = await result;
+    expect(pending).toBeInstanceOf(ArchiveConfirmationPending);
+    expect(pending).toMatchObject({ message: 'Browser archive download state is unknown' });
     await expect(adapter.downloadBlob(zip, 'Owner.zip')).rejects.toThrow('still being reconciled');
     expect(revoke).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
@@ -821,6 +824,7 @@ it('never retries an unknown archive command as an ordinary Blob save', async ()
       data: { requestId: first.payload.requestId, objectUrl, downloadId: 1402, status: 'complete' },
     });
     await vi.advanceTimersByTimeAsync(5000 + BLOB_URL_REVOKE_DELAY_MS);
+    await expect((pending as ArchiveConfirmationPending).terminal).resolves.toBe('complete');
     expect(revoke).toHaveBeenCalledExactlyOnceWith(objectUrl);
     expect(release).toHaveBeenCalledOnce();
   } finally {

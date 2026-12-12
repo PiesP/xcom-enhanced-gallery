@@ -46,6 +46,18 @@ interface RecoveryJob {
   readonly attempt: number;
 }
 
+// Detach the UI independently of the native lease and Stop channel.
+function observeConfirmation(
+  confirmation: Promise<BulkDownloadResult>,
+  onReceipt: (result: BulkDownloadResult) => void
+): () => void {
+  let publish: typeof onReceipt | undefined = onReceipt;
+  void confirmation.then((result) => publish?.(result));
+  return () => {
+    publish = undefined;
+  };
+}
+
 function withoutRecoveryOffer(outcome: BulkDownloadOutcome): BulkDownloadOutcome {
   const next = { ...outcome };
   delete next.recoverableCount;
@@ -174,6 +186,44 @@ export function createDownloadHandler(): GalleryDownloadHandler {
   const notify = getNotificationAdapter();
   let abortController = new AbortController();
   let operationGeneration = 0;
+  let detachConfirmation: (() => void) | undefined;
+  const forgetConfirmation = (): void => {
+    detachConfirmation?.();
+    detachConfirmation = undefined;
+  };
+  const presentArchive = (
+    result: BulkDownloadResult,
+    total: number,
+    supplementary: boolean,
+    isCurrent: () => boolean,
+    publish: (receipt: BulkDownloadResult) => void
+  ): void => {
+    if (!result.confirmation) {
+      publish(result);
+      return;
+    }
+    detachConfirmation = observeConfirmation(result.confirmation, (receipt) => {
+      if (!isCurrent()) {
+        return;
+      }
+      forgetConfirmation();
+      if (receipt.code === 'CANCELLED') {
+        setBulkDownloadOutcome(null);
+        return;
+      }
+      publish(receipt);
+    });
+    setBulkDownloadOutcome({
+      total,
+      included: 0,
+      omitted: 0,
+      handedOff: false,
+      reason: 'zipSaveUnconfirmed',
+      sourceUnavailable: false,
+      ...(supplementary ? { supplementary: true } : {}),
+    });
+    setDownloadStatus('idle');
+  };
   let recoveryJob: RecoveryJob | null = null;
   let activeRecoveryController: AbortController | null = null;
 
@@ -215,6 +265,7 @@ export function createDownloadHandler(): GalleryDownloadHandler {
         gallerySignals.recoveryScope === 'visible-article');
     const knownSubset = type === 'all' && gallerySignals.recoveryScope === 'api-supported-subset';
     const sessionRevision = gallerySignals.sessionRevision;
+    forgetConfirmation();
     const operationId = ++operationGeneration;
     const isCurrentOperation = (): boolean =>
       operationId === operationGeneration &&
@@ -328,7 +379,7 @@ export function createDownloadHandler(): GalleryDownloadHandler {
         const largePhotoScan =
           resolvedMediaItems.length > DOWNLOAD_CACHE_MAX_ENTRIES &&
           resolvedMediaItems.every((item) => item.type === 'image');
-        const result = await downloadService.downloadBulk(resolvedMediaItems, {
+        const prepared = await downloadService.downloadBulk(resolvedMediaItems, {
           mediaBlobProvider: Object.assign(
             (item: MediaInfo, requestSignal?: AbortSignal, maxResponseBytes?: number) =>
               largePhotoScan
@@ -348,116 +399,118 @@ export function createDownloadHandler(): GalleryDownloadHandler {
           return;
         }
 
-        if (result.code === 'CANCELLED') {
-          publishStatus('idle');
-          return;
-        }
-        recoveryJob = result.filename
-          ? nextRecoveryJob(
-              result,
-              snapshot.map((media, index) => ({ media, index })),
-              result.filename,
-              sessionRevision,
-              1
-            )
-          : null;
-        const handedOff = result.success;
-        const included = handedOff ? result.filesSuccessful : 0;
-        setBulkDownloadOutcome({
-          total: bulkTotal,
-          ...(unknownPostTotal ? { unknownPostTotal: true } : {}),
-          ...(knownSubset ? { knownSubset: true } : {}),
-          included,
-          omitted: Math.max(0, bulkTotal - included),
-          handedOff,
-          reason:
-            result.code === 'RESOURCE_LIMIT'
-              ? 'resourceLimit'
-              : result.code === 'SOURCE_UNAVAILABLE'
-                ? 'sourceUnavailable'
-                : !handedOff && result.filesSuccessful > 0
-                  ? 'zipSaveFailed'
-                  : result.sourceFetchStatuses?.length
-                    ? 'sourceFetchFailed'
-                    : result.status === 'partial' || !handedOff
-                      ? 'other'
-                      : 'none',
-          sourceUnavailable:
-            result.sourceUnavailable === true || result.code === 'SOURCE_UNAVAILABLE',
-          ...(result.sourceFetchStatuses?.length
-            ? { sourceFetchStatuses: result.sourceFetchStatuses }
-            : {}),
-          ...(recoveryJob ? { recoverableCount: recoveryJob.entries.length } : {}),
-        });
-        if (result.code === 'RESOURCE_LIMIT' && result.success && result.status === 'partial') {
-          publishStatus('handedOff');
-          const failures = Math.max(0, result.filesProcessed - result.filesSuccessful);
-          const title = languageService.translate('msg.dl.part.t');
-          const body =
-            languageService.translate('msg.dl.part.resourceLimit', {
-              count: result.filesSuccessful,
-              failed: failures,
-            }) +
-            (result.sourceUnavailable
-              ? ` ${languageService.translate('msg.dl.sourceUnavailable')}`
-              : '');
-          setError(body, 'bulkDownload');
-          notifyError(title, body);
-          return;
-        }
-        if (result.code === 'RESOURCE_LIMIT') {
-          publishStatus('error');
-          const title = languageService.translate('msg.dl.one.err.t');
-          const body =
-            languageService.translate('msg.dl.resourceLimit') +
-            (result.sourceUnavailable
-              ? ` ${languageService.translate('msg.dl.sourceUnavailable')}`
-              : '');
-          setError(body, 'bulkDownload');
-          notifyError(title, body);
-          return;
-        }
-        if (result.code === 'SOURCE_UNAVAILABLE') {
-          publishStatus(result.success ? 'handedOff' : 'error');
-          const title = languageService.translate(
-            result.success ? 'msg.dl.part.t' : 'msg.dl.one.err.t'
-          );
-          const body =
-            (result.success
-              ? `${languageService.translate('msg.dl.part.b', { count: result.filesProcessed - result.filesSuccessful })} `
-              : '') + languageService.translate('msg.dl.sourceUnavailable');
-          setError(body, 'bulkDownload');
-          notifyError(title, body);
-          return;
-        }
-
-        if (!result.success) {
-          publishStatus('error');
-          if (result.filesSuccessful === 0) {
-            const title = languageService.translate('msg.dl.allFail.t');
-            const body = languageService.translate('msg.dl.allFail.b');
-            setError(body, 'bulkDownload');
-            notifyError(title, body);
-          } else {
-            const error = result.error || languageService.translate('msg.dl.zipFail');
-            const title = languageService.translate('msg.dl.one.err.t');
-            const body = languageService.translate('msg.dl.one.err.b', { error });
-            setError(body, 'bulkDownload');
-            notifyError(title, body);
+        presentArchive(prepared, bulkTotal, false, isCurrentOperation, (result) => {
+          if (result.code === 'CANCELLED') {
+            publishStatus('idle');
+            return;
           }
-          return;
-        }
-
-        if (result.status === 'partial') {
-          const failures = Math.max(0, result.filesProcessed - result.filesSuccessful);
-          if (failures > 0) {
+          recoveryJob = result.filename
+            ? nextRecoveryJob(
+                result,
+                snapshot.map((media, index) => ({ media, index })),
+                result.filename,
+                sessionRevision,
+                1
+              )
+            : null;
+          const handedOff = result.success;
+          const included = handedOff ? result.filesSuccessful : 0;
+          setBulkDownloadOutcome({
+            total: bulkTotal,
+            ...(unknownPostTotal ? { unknownPostTotal: true } : {}),
+            ...(knownSubset ? { knownSubset: true } : {}),
+            included,
+            omitted: Math.max(0, bulkTotal - included),
+            handedOff,
+            reason:
+              result.code === 'RESOURCE_LIMIT'
+                ? 'resourceLimit'
+                : result.code === 'SOURCE_UNAVAILABLE'
+                  ? 'sourceUnavailable'
+                  : !handedOff && result.filesSuccessful > 0
+                    ? 'zipSaveFailed'
+                    : result.sourceFetchStatuses?.length
+                      ? 'sourceFetchFailed'
+                      : result.status === 'partial' || !handedOff
+                        ? 'other'
+                        : 'none',
+            sourceUnavailable:
+              result.sourceUnavailable === true || result.code === 'SOURCE_UNAVAILABLE',
+            ...(result.sourceFetchStatuses?.length
+              ? { sourceFetchStatuses: result.sourceFetchStatuses }
+              : {}),
+            ...(recoveryJob ? { recoverableCount: recoveryJob.entries.length } : {}),
+          });
+          if (result.code === 'RESOURCE_LIMIT' && result.success && result.status === 'partial') {
+            publishStatus('handedOff');
+            const failures = Math.max(0, result.filesProcessed - result.filesSuccessful);
             const title = languageService.translate('msg.dl.part.t');
-            const body = languageService.translate('msg.dl.part.b', { count: failures });
+            const body =
+              languageService.translate('msg.dl.part.resourceLimit', {
+                count: result.filesSuccessful,
+                failed: failures,
+              }) +
+              (result.sourceUnavailable
+                ? ` ${languageService.translate('msg.dl.sourceUnavailable')}`
+                : '');
             setError(body, 'bulkDownload');
             notifyError(title, body);
+            return;
           }
-        }
-        publishStatus('handedOff');
+          if (result.code === 'RESOURCE_LIMIT') {
+            publishStatus('error');
+            const title = languageService.translate('msg.dl.one.err.t');
+            const body =
+              languageService.translate('msg.dl.resourceLimit') +
+              (result.sourceUnavailable
+                ? ` ${languageService.translate('msg.dl.sourceUnavailable')}`
+                : '');
+            setError(body, 'bulkDownload');
+            notifyError(title, body);
+            return;
+          }
+          if (result.code === 'SOURCE_UNAVAILABLE') {
+            publishStatus(result.success ? 'handedOff' : 'error');
+            const title = languageService.translate(
+              result.success ? 'msg.dl.part.t' : 'msg.dl.one.err.t'
+            );
+            const body =
+              (result.success
+                ? `${languageService.translate('msg.dl.part.b', { count: result.filesProcessed - result.filesSuccessful })} `
+                : '') + languageService.translate('msg.dl.sourceUnavailable');
+            setError(body, 'bulkDownload');
+            notifyError(title, body);
+            return;
+          }
+
+          if (!result.success) {
+            publishStatus('error');
+            if (result.filesSuccessful === 0) {
+              const title = languageService.translate('msg.dl.allFail.t');
+              const body = languageService.translate('msg.dl.allFail.b');
+              setError(body, 'bulkDownload');
+              notifyError(title, body);
+            } else {
+              const error = result.error || languageService.translate('msg.dl.zipFail');
+              const title = languageService.translate('msg.dl.one.err.t');
+              const body = languageService.translate('msg.dl.one.err.b', { error });
+              setError(body, 'bulkDownload');
+              notifyError(title, body);
+            }
+            return;
+          }
+
+          if (result.status === 'partial') {
+            const failures = Math.max(0, result.filesProcessed - result.filesSuccessful);
+            if (failures > 0) {
+              const title = languageService.translate('msg.dl.part.t');
+              const body = languageService.translate('msg.dl.part.b', { count: failures });
+              setError(body, 'bulkDownload');
+              notifyError(title, body);
+            }
+          }
+          publishStatus('handedOff');
+        });
       }
     } catch (error) {
       if (!isCurrentOperation()) {
@@ -497,6 +550,7 @@ export function createDownloadHandler(): GalleryDownloadHandler {
     activeRecoveryController = controller;
     // The session can still stop a native archive once the recovery UI returns.
     const signal = AbortSignal.any([abortController.signal, controller.signal]);
+    forgetConfirmation();
     const operationId = ++operationGeneration;
     recoveryJob = null;
     const previousOutcome = downloadState.bulkOutcome;
@@ -513,7 +567,7 @@ export function createDownloadHandler(): GalleryDownloadHandler {
       gallerySignals.sessionRevision === job.sessionRevision;
 
     try {
-      let result: BulkDownloadResult;
+      let prepared: BulkDownloadResult;
       let retryEntries: FailedEntryRecovery[] = [...job.entries];
       try {
         const resolvedMedia = await resolveDomImagesForDownload(
@@ -558,7 +612,7 @@ export function createDownloadHandler(): GalleryDownloadHandler {
           };
         }
         applyObservedDownloadSources(liveItems, observed, job.sessionRevision);
-        result = await getDownloadOrchestrator().downloadFailedEntries(
+        prepared = await getDownloadOrchestrator().downloadFailedEntries(
           retryEntries,
           job.originalFilename,
           job.attempt,
@@ -586,50 +640,52 @@ export function createDownloadHandler(): GalleryDownloadHandler {
       if (!isCurrent()) {
         return;
       }
-      if (result.code === 'CANCELLED') {
-        if (previousOutcome) {
-          setBulkDownloadOutcome(withoutRecoveryOffer(previousOutcome));
+      presentArchive(prepared, job.entries.length, true, isCurrent, (result) => {
+        if (result.code === 'CANCELLED') {
+          if (previousOutcome) {
+            setBulkDownloadOutcome(withoutRecoveryOffer(previousOutcome));
+          }
+          setDownloadStatus('idle');
+          return;
         }
-        setDownloadStatus('idle');
-        return;
-      }
-      recoveryJob = nextRecoveryJob(
-        result,
-        retryEntries,
-        job.originalFilename,
-        job.sessionRevision,
-        job.attempt + 1,
-        job.reservedFilenames
-      );
-      const handedOff = result.success;
-      const included = handedOff ? result.filesSuccessful : 0;
-      setBulkDownloadOutcome({
-        total: job.entries.length,
-        ...(previousOutcome?.unknownPostTotal ? { unknownPostTotal: true } : {}),
-        ...(previousOutcome?.knownSubset ? { knownSubset: true } : {}),
-        included,
-        omitted: job.entries.length - included,
-        handedOff,
-        reason:
-          result.code === 'RESOURCE_LIMIT'
-            ? 'resourceLimit'
-            : result.code === 'SOURCE_UNAVAILABLE'
-              ? 'sourceUnavailable'
-              : !handedOff && result.filesSuccessful > 0
-                ? 'zipSaveFailed'
-                : result.sourceFetchStatuses?.length
-                  ? 'sourceFetchFailed'
-                  : result.status === 'partial' || !handedOff
-                    ? 'other'
-                    : 'none',
-        sourceUnavailable: result.sourceUnavailable === true,
-        ...(result.sourceFetchStatuses?.length
-          ? { sourceFetchStatuses: result.sourceFetchStatuses }
-          : {}),
-        ...(recoveryJob ? { recoverableCount: recoveryJob.entries.length } : {}),
-        supplementary: true,
+        recoveryJob = nextRecoveryJob(
+          result,
+          retryEntries,
+          job.originalFilename,
+          job.sessionRevision,
+          job.attempt + 1,
+          job.reservedFilenames
+        );
+        const handedOff = result.success;
+        const included = handedOff ? result.filesSuccessful : 0;
+        setBulkDownloadOutcome({
+          total: job.entries.length,
+          ...(previousOutcome?.unknownPostTotal ? { unknownPostTotal: true } : {}),
+          ...(previousOutcome?.knownSubset ? { knownSubset: true } : {}),
+          included,
+          omitted: job.entries.length - included,
+          handedOff,
+          reason:
+            result.code === 'RESOURCE_LIMIT'
+              ? 'resourceLimit'
+              : result.code === 'SOURCE_UNAVAILABLE'
+                ? 'sourceUnavailable'
+                : !handedOff && result.filesSuccessful > 0
+                  ? 'zipSaveFailed'
+                  : result.sourceFetchStatuses?.length
+                    ? 'sourceFetchFailed'
+                    : result.status === 'partial' || !handedOff
+                      ? 'other'
+                      : 'none',
+          sourceUnavailable: result.sourceUnavailable === true,
+          ...(result.sourceFetchStatuses?.length
+            ? { sourceFetchStatuses: result.sourceFetchStatuses }
+            : {}),
+          ...(recoveryJob ? { recoverableCount: recoveryJob.entries.length } : {}),
+          supplementary: true,
+        });
+        setDownloadStatus(handedOff ? 'handedOff' : 'error');
       });
-      setDownloadStatus(handedOff ? 'handedOff' : 'error');
     } finally {
       if (activeRecoveryController === controller) {
         activeRecoveryController = null;
@@ -638,6 +694,7 @@ export function createDownloadHandler(): GalleryDownloadHandler {
   };
 
   const dismissOutcome = (): void => {
+    forgetConfirmation();
     const activeRecovery = activeRecoveryController;
     if (activeRecovery) {
       operationGeneration += 1;
@@ -652,6 +709,7 @@ export function createDownloadHandler(): GalleryDownloadHandler {
   };
 
   const cancelDownloads = (): void => {
+    forgetConfirmation();
     operationGeneration += 1;
     recoveryJob = null;
     activeRecoveryController?.abort();

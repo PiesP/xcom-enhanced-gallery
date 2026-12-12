@@ -34,6 +34,10 @@ import type {
   DownloadRequestMessage,
   ExtensionMessageResponse,
 } from '@extension/extension-message-types';
+import {
+  ArchiveConfirmationPending,
+  type ArchiveTerminal,
+} from '@shared/error/archive-confirmation';
 import { getUserCancelledAbortErrorFromSignal } from '@shared/error/cancellation';
 import { browserApi } from './chrome-runtime';
 import type { DownloadAdapter, DownloadReceipt } from './types';
@@ -153,7 +157,7 @@ function readArchiveTerminal(
   response: unknown,
   requestId: string,
   objectUrl: string
-): DownloadArchiveStatusResponse['status'] | undefined {
+): ArchiveTerminal | undefined {
   const data = (response as ExtensionMessageResponse | undefined)?.data as
     | Partial<DownloadArchiveStatusResponse>
     | undefined;
@@ -230,11 +234,11 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       onObjectUrlReleased?.();
       throw error;
     }
-    let resolveArchiveTerminal: (status: DownloadArchiveStatusResponse['status']) => void;
+    let resolveArchiveTerminal: (status: ArchiveTerminal) => void;
     const archiveTerminal =
       archiveKey === undefined
         ? undefined
-        : new Promise<DownloadArchiveStatusResponse['status']>((resolve) => {
+        : new Promise<ArchiveTerminal>((resolve) => {
             resolveArchiveTerminal = resolve;
           });
     let released = false;
@@ -395,7 +399,7 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeout = setTimeout(
-          () => reject(new Error('Browser archive download state is unknown')),
+          () => reject(new ArchiveConfirmationPending(archiveTerminal)),
           DOWNLOAD_TIMEOUT_MS
         );
       });

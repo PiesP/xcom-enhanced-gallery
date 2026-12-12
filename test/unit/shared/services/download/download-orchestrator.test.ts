@@ -980,6 +980,10 @@ describe('DownloadOrchestrator bulk resource limits', () => {
           expect(budget.usedBytes).toBe(archive.size);
         }
         stopped.resolve(terminal);
+        await expect((await pending).confirmation).resolves.toMatchObject({
+          success: false,
+          code: 'CANCELLED',
+        });
         await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
         expect(budget.usedBytes).toBe(0);
         dispatched.resolve(terminal);
@@ -1127,6 +1131,12 @@ describe('DownloadOrchestrator bulk resource limits', () => {
         data: { requestId, objectUrl: ownerUrl, downloadId: 1404, status: 'complete' },
       });
       await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+      await expect((await first).confirmation).resolves.toMatchObject({
+        success: true,
+        status: 'success',
+        filename: ownerFilename,
+        filesSuccessful: 1,
+      });
       expect(revoke.mock.calls).toEqual([[peerUrl], [ownerUrl]]);
       expect(budget.usedBytes).toBe(baselineCharge - (ownerBlob as Blob).size);
 

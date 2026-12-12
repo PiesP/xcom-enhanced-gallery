@@ -477,6 +477,113 @@ describe('createDownloadHandler bulk resource limits', () => {
     });
   });
 
+  it.each(['complete', 'dismiss', 'cancel', 'replace', 'revision', 'interrupted'])(
+    'reconciles an unconfirmed ZIP only for the current owner (%s)',
+    async (action) => {
+      const terminal = Promise.withResolvers<unknown>();
+      state.downloadBulk.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        filesProcessed: 2,
+        filesSuccessful: 2,
+        confirmation: terminal.promise,
+      });
+      const handler = createDownloadHandler();
+      await handler.handleDownload('all');
+      expect(state.bulkOutcome).toMatchObject({ reason: 'zipSaveUnconfirmed' });
+      expect(state.notifySafely).not.toHaveBeenCalled();
+      expect(state.status).toBe('idle');
+      if (action === 'dismiss') {
+        handler.dismissOutcome();
+      }
+      if (action === 'cancel') {
+        handler.cancelDownloads();
+      }
+      if (action === 'revision') {
+        state.sessionRevision++;
+      }
+      if (action === 'replace') {
+        state.downloadBulk.mockResolvedValueOnce({
+          success: false,
+          status: 'error',
+          filesProcessed: 2,
+          filesSuccessful: 0,
+          code: 'RESOURCE_LIMIT',
+        });
+        await handler.handleDownload('all');
+      }
+      const previous = state.bulkOutcome;
+      terminal.resolve({
+        success: action !== 'interrupted',
+        status: action === 'interrupted' ? 'error' : 'success',
+        filesProcessed: 2,
+        filesSuccessful: 2,
+        code: 'NONE',
+      });
+      await Promise.resolve();
+      if (action === 'complete') {
+        expect(state.bulkOutcome).toMatchObject({ handedOff: true, included: 2, omitted: 0 });
+      } else if (action === 'interrupted') {
+        expect(state.bulkOutcome).toMatchObject({ handedOff: false, reason: 'zipSaveFailed' });
+      } else {
+        expect(state.bulkOutcome).toBe(previous);
+      }
+    }
+  );
+
+  it('offers recovery only after a confirmed partial ZIP and reconciles the supplementary ZIP', async () => {
+    const handler = createDownloadHandler();
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    state.downloadBulk.mockResolvedValueOnce({
+      success: false,
+      status: 'unconfirmed',
+      confirmation: first.promise,
+    });
+    await handler.handleDownload('all');
+    await handler.recoverFailedEntries();
+    expect(state.downloadFailedEntries).not.toHaveBeenCalled();
+    first.resolve({
+      success: true,
+      status: 'partial',
+      filesProcessed: 2,
+      filesSuccessful: 1,
+      filename: 'gallery.zip',
+      failedEntries: [
+        {
+          index: 0,
+          url: 'https://example.test/first.jpg',
+          filename: 'first-1.jpg',
+          error: 'HTTP:503',
+        },
+      ],
+      code: 'NONE',
+    });
+    await Promise.resolve();
+    expect(state.bulkOutcome).toMatchObject({ recoverableCount: 1 });
+    state.downloadFailedEntries.mockResolvedValueOnce({
+      success: false,
+      status: 'unconfirmed',
+      confirmation: second.promise,
+    });
+    await handler.recoverFailedEntries();
+    expect(state.bulkOutcome).toMatchObject({ reason: 'zipSaveUnconfirmed', supplementary: true });
+    second.resolve({
+      success: true,
+      status: 'success',
+      filesProcessed: 1,
+      filesSuccessful: 1,
+      code: 'NONE',
+    });
+    await Promise.resolve();
+    expect(state.bulkOutcome).toMatchObject({
+      handedOff: true,
+      supplementary: true,
+      included: 1,
+      omitted: 0,
+    });
+  });
+
   it('does not count prepared ZIP files as included when the browser rejects the save', async () => {
     state.downloadBulk.mockResolvedValue({
       success: false,
