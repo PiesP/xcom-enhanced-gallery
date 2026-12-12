@@ -720,8 +720,8 @@ export class DownloadTrackingStore {
         DOWNLOAD_TRACKING_STORAGE_KEY,
         ARCHIVE_TRACKING_STORAGE_KEY,
       ]);
-      const shared = partitions[DOWNLOAD_TRACKING_STORAGE_KEY];
-      const dedicated = partitions[ARCHIVE_TRACKING_STORAGE_KEY];
+      const shared = partitions[DOWNLOAD_TRACKING_STORAGE_KEY] ?? undefined;
+      const dedicated = partitions[ARCHIVE_TRACKING_STORAGE_KEY] ?? undefined;
       const { legacy, archives, migrate } = restoreTracking(
         shared,
         dedicated,

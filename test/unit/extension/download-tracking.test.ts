@@ -777,6 +777,30 @@ describe('DownloadTrackingStore archive persistence', () => {
     }
   );
 
+  it('treats a null archive partition as absent when restoring legacy owners', async () => {
+    const worker = createStorage();
+    worker.values[SHARED_KEY] = { owner };
+    worker.values[ARCHIVE_KEY] = null;
+    const store = new DownloadTrackingStore(worker.storage, undefined, now);
+    await store.ready();
+    expect(worker.values).toEqual({ [ARCHIVE_KEY]: { owner }, [SHARED_KEY]: {} });
+  });
+
+  it('preserves both copies when the migration recheck fails and retries cleanup', async () => {
+    const worker = createStorage();
+    worker.values[SHARED_KEY] = { owner, direct };
+    const read = worker.storage.get;
+    worker.storage.get = async () => {
+      throw new Error('recheck failed');
+    };
+    const store = new DownloadTrackingStore(worker.storage, undefined, now);
+    await expect(store.ready()).rejects.toThrow('storage read failed: recheck failed');
+    expect(worker.values).toEqual({ [ARCHIVE_KEY]: { owner }, [SHARED_KEY]: { owner, direct } });
+    worker.storage.get = read;
+    await store.ready();
+    expect(worker.values).toEqual({ [ARCHIVE_KEY]: { owner }, [SHARED_KEY]: { direct } });
+  });
+
   it('keeps an intervening legacy write and retries interrupted cleanup from storage', async () => {
     const worker = createStorage();
     worker.values[SHARED_KEY] = { owner };
