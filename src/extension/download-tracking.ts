@@ -470,16 +470,22 @@ export class DownloadTrackingStore {
   async markOwnedTerminal(
     requestId: string,
     terminalState: OwnedTerminalState,
-    route: OwnedDownloadRoute = 'direct'
-  ): Promise<void> {
-    await this.enqueue(async () => {
+    route: OwnedDownloadRoute = 'direct',
+    expected?: PersistedDownloadRecord
+  ): Promise<boolean> {
+    return this.enqueue(async () => {
       await this.ensureLoaded();
       const current = this.records.get(requestId);
-      if (current?.route !== route || current.terminalState !== undefined) {
-        return;
+      if (
+        current?.route !== route ||
+        current.terminalState !== undefined ||
+        (expected !== undefined && current !== expected)
+      ) {
+        return false;
       }
       this.records.set(requestId, { ...current, terminalState, terminalAt: this.now() });
       await this.persist();
+      return true;
     });
   }
 

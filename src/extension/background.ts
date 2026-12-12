@@ -184,6 +184,7 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
   await hydrateDownloadTracking();
   const records = downloadTracking.entries();
   const restored = new Map<string, TrackedDownload>();
+  const pendingReasons: Promise<void>[] = [];
   activeDownloadIds.clear();
 
   for (const [requestId, record] of records) {
@@ -195,7 +196,7 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
         record.archiveNonce &&
         !downloadTracking.hasLiveAllocation(requestId)
       ) {
-        await recoverUnboundArchive(requestId, record);
+        await recoverUnboundArchive(requestId, record, pendingReasons);
       }
       continue;
     }
@@ -244,7 +245,7 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
 
     if (record.route === 'blob') {
       if (record.terminalState === undefined) {
-        await restoreArchiveDownload(requestId, record, record.downloadId);
+        await restoreArchiveDownload(requestId, record, record.downloadId, pendingReasons);
       }
       continue;
     }
@@ -319,6 +320,7 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
       await downloadTracking.remove(requestId);
     }
   }
+  await Promise.all(pendingReasons);
 }
 
 let downloadStateRestored = false;
@@ -546,17 +548,85 @@ function archiveStatus(
   };
 }
 
-function archiveTerminalState(
-  item: ChromeDownloadItem,
-  cancellationRequested: boolean
-): 'complete' | 'interrupted' | 'cancelled' | undefined {
-  if (item.state === 'complete') {
-    return 'complete';
+// Firefox can expose interruption and its error in separate notifications.
+// Share one delayed native read per binding. Time alone never proves cancellation.
+const ARCHIVE_REASON_LOOKUP_TIMEOUT_MS = 1_000;
+const archiveReasonChecks = new WeakMap<
+  PersistedDownloadRecord,
+  Promise<ChromeDownloadItem | undefined>
+>();
+
+function needsArchiveReason(item: ChromeDownloadItem, record: PersistedDownloadRecord): boolean {
+  return record.cancellationRequested && item.state === 'interrupted' && !item.error;
+}
+
+function recheckArchiveReason(record: PersistedDownloadRecord, item: ChromeDownloadItem) {
+  const pending = archiveReasonChecks.get(record);
+  if (pending) {
+    return pending;
   }
-  if (item.state === 'interrupted') {
-    return cancellationRequested && item.error === 'USER_CANCELED' ? 'cancelled' : 'interrupted';
+  const check = new Promise<void>((resolve) => {
+    setTimeout(resolve, DOWNLOAD_CANCEL_RETRY_DELAY_MS);
+  })
+    .then(async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ARCHIVE_REASON_LOOKUP_TIMEOUT_MS);
+      });
+      try {
+        const matches = await Promise.race([browserApi.downloads.search({ id: item.id }), timeout]);
+        if (!matches) {
+          return undefined;
+        }
+        const [fresh] = matches;
+        return matches.length === 1 &&
+          fresh?.id === item.id &&
+          fresh.url === item.url &&
+          fresh.byExtensionId === browserApi.runtime.id
+          ? fresh
+          : undefined;
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+    .finally(() => archiveReasonChecks.delete(record));
+  archiveReasonChecks.set(record, check);
+  return check;
+}
+
+async function reconcileArchiveItem(
+  requestId: string,
+  record: PersistedDownloadRecord,
+  observed: ChromeDownloadItem
+): Promise<DownloadArchiveStatusResponse['status']> {
+  const item = needsArchiveReason(observed, record)
+    ? await recheckArchiveReason(record, observed)
+    : observed;
+  if (!item) {
+    return 'unknown';
   }
-  return undefined;
+  if (item.state !== 'complete' && item.state !== 'interrupted') {
+    return item.state === 'in_progress' ? 'active' : 'unknown';
+  }
+  const terminal =
+    item.state === 'complete'
+      ? 'complete'
+      : record.cancellationRequested && item.error === 'USER_CANCELED'
+        ? 'cancelled'
+        : 'interrupted';
+  // A concurrent Stop can replace the record while a lookup or queued write waits.
+  const saved = await downloadTracking.markOwnedTerminal(requestId, terminal, 'blob', record);
+  if (saved) {
+    return terminal;
+  }
+  const current = downloadTracking.get(requestId);
+  return current?.route === 'blob' &&
+    current.downloadId === item.id &&
+    current.urlHash === record.urlHash &&
+    current.ownerTabId === record.ownerTabId &&
+    current.archiveNonce === record.archiveNonce
+    ? (current.terminalState ?? 'unknown')
+    : 'unknown';
 }
 
 function cancelArchiveDownload(downloadId: number): Promise<DownloadCancellationStatus> {
@@ -591,7 +661,8 @@ async function matchesArchiveUrl(record: PersistedDownloadRecord, url: string): 
 // this worker before dispatch may join an unbound Stop to download history.
 async function recoverUnboundArchive(
   requestId: string,
-  record: PersistedDownloadRecord
+  record: PersistedDownloadRecord,
+  pendingReasons: Promise<void>[]
 ): Promise<void> {
   if (
     !record.archiveNonce ||
@@ -616,7 +687,7 @@ async function recoverUnboundArchive(
     ) {
       return;
     }
-    await restoreArchiveDownload(requestId, record, item.id);
+    await restoreArchiveDownload(requestId, record, item.id, pendingReasons);
   } catch {
     log.warn('download-archive-unbound-restore-failed', { requestId });
   }
@@ -625,7 +696,8 @@ async function recoverUnboundArchive(
 async function restoreArchiveDownload(
   requestId: string,
   record: PersistedDownloadRecord,
-  downloadId: number
+  downloadId: number,
+  pendingReasons: Promise<void>[]
 ): Promise<void> {
   const lookup = async () => {
     const [item] = await browserApi.downloads.search({ id: downloadId });
@@ -691,9 +763,22 @@ async function restoreArchiveDownload(
       item = await lookup();
       current = getCurrent();
     }
-    const terminal = current && item && archiveTerminalState(item, current.cancellationRequested);
-    if (terminal) {
-      await downloadTracking.markOwnedTerminal(requestId, terminal, 'blob');
+    if (!current || !item) {
+      return;
+    }
+    const result = reconcileArchiveItem(requestId, current, item);
+    if (needsArchiveReason(item, current)) {
+      // Overlap only the grace periods, keeping allocation recovery serialized.
+      pendingReasons.push(
+        result.then(
+          () => {},
+          () => {
+            log.warn('download-archive-reason-check-failed', { requestId });
+          }
+        )
+      );
+    } else {
+      await result;
     }
   } catch (error: unknown) {
     log.warn('download-archive-restore-check-failed', {
@@ -789,7 +874,20 @@ async function inspectArchiveDownload(
         return unknown;
       }
     }
-    const cancellationRequested = identity.cancelRequested || record.cancellationRequested;
+    const bound = downloadTracking.get(requestId);
+    if (
+      bound?.route !== 'blob' ||
+      bound.ownerTabId !== owner ||
+      bound.urlHash !== urlHash ||
+      bound.archiveNonce !== record.archiveNonce ||
+      bound.downloadId !== downloadId
+    ) {
+      return unknown;
+    }
+    if (bound.terminalState) {
+      return archiveStatus(identity, bound.terminalState, downloadId);
+    }
+    const cancellationRequested = identity.cancelRequested || bound.cancellationRequested;
     if (item.state === 'in_progress' && cancellationRequested) {
       await cancelArchiveDownload(downloadId);
       const [settled] = await browserApi.downloads.search({ id: downloadId });
@@ -802,12 +900,13 @@ async function inspectArchiveDownload(
       }
       item = settled;
     }
-    const terminal = archiveTerminalState(item, cancellationRequested === true);
-    if (terminal) {
-      await downloadTracking.markOwnedTerminal(requestId, terminal, 'blob');
-      return archiveStatus(identity, terminal, downloadId);
+    // A failed storage retry can leave the Stop intent unrecorded even
+    // though the caller still owns this exact native download.
+    if (identity.cancelRequested && !bound.cancellationRequested) {
+      return unknown;
     }
-    return archiveStatus(identity, item.state === 'in_progress' ? 'active' : 'unknown', downloadId);
+    const result = await reconcileArchiveItem(requestId, bound, item);
+    return archiveStatus(identity, result, downloadId);
   } catch (error: unknown) {
     log.warn('download-archive-status-check-failed', {
       requestId,

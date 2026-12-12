@@ -245,6 +245,24 @@ describe('DownloadTrackingStore', () => {
     );
   });
 
+  it('rejects a stale archive observation queued behind Stop', async () => {
+    const { storage } = createStorage();
+    const store = new DownloadTrackingStore(storage);
+    const hash = 'a'.repeat(64);
+    await store.registerOwnedRequest('save', 2, hash, 'blob');
+    await store.bindOwnedDownload('save', 42, 2, hash, undefined, 'blob');
+    const observed = store.get('save');
+    expect(observed).toBeDefined();
+    const stop = store.requestOwnedCancellation('save', 2, hash, 'blob');
+    const stale = store.markOwnedTerminal('save', 'interrupted', 'blob', observed);
+    await expect(stop).resolves.toBe(true);
+    await expect(stale).resolves.toBe(false);
+    const restored = new DownloadTrackingStore(storage);
+    await restored.ready();
+    expect(restored.get('save')).toMatchObject({ cancellationRequested: true, downloadId: 42 });
+    expect(restored.get('save')).not.toHaveProperty('terminalState');
+  });
+
   it.each([true, false])(
     'durably retires a refused fresh archive registration with Stop=%s',
     async (stopped) => {

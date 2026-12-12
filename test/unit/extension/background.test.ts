@@ -1050,6 +1050,172 @@ describe('background native archive handoff', () => {
     await import('@extension/background');
   });
 
+  it.each([
+    ['late cancellation', { error: 'USER_CANCELED' }, 'cancelled'],
+    ['late failure', { error: 'NETWORK_FAILED' }, 'interrupted'],
+    ['still no reason', {}, 'interrupted'],
+    ['completion wins', { state: 'complete' }, 'complete'],
+    ['resumed', { state: 'in_progress' }, 'active'],
+    ['different URL', { url: objectUrl + '-other' }, 'unknown'],
+    ['different owner', { byExtensionId: 'foreign' }, 'unknown'],
+    ['different ID', { id: 1901 }, 'unknown'],
+  ] as const)(
+    'rechecks an interruption before classifying Stop (%s)',
+    async (_, delta, expected) => {
+      const requestId = freshRequestId();
+      const completion = deferred<void>();
+      const native = { id: 1900, url: objectUrl, byExtensionId: owner.id };
+      const interrupted = { ...native, state: 'interrupted' };
+      state.download.mockResolvedValueOnce(native.id);
+      state.waitForDownloadComplete.mockReturnValueOnce(completion.promise);
+      state.searchDownload
+        .mockResolvedValueOnce([{ ...native, state: 'in_progress' }])
+        .mockResolvedValueOnce([interrupted])
+        .mockResolvedValueOnce([interrupted])
+        .mockResolvedValue([{ ...interrupted, ...delta }]);
+      const pending = sendMessage(request(requestId), owner);
+      try {
+        await vi.waitFor(() => expect(state.waitForDownloadComplete).toHaveBeenCalledOnce());
+        await expect(sendMessage(status(requestId, true), owner)).resolves.toMatchObject({
+          data: { status: expected },
+        });
+        expect(state.searchDownload).toHaveBeenCalledTimes(4);
+        expect(state.searchDownload).toHaveBeenLastCalledWith({ id: native.id });
+        expect(state.cancelDownload).toHaveBeenCalledOnce();
+        const records = state.storageValues['xeg.download-tracking.v1'] as Record<string, unknown>;
+        expect(records[requestId]).toMatchObject({
+          cancellationRequested: true,
+          downloadId: native.id,
+        });
+        if (expected === 'unknown' || expected === 'active') {
+          expect(records[requestId]).not.toHaveProperty('terminalState');
+          state.searchDownload.mockResolvedValue([{ ...native, state: 'complete' }]);
+        } else {
+          expect(records[requestId]).toMatchObject({ terminalState: expected });
+        }
+      } finally {
+        completion.resolve();
+        await pending;
+      }
+    }
+  );
+
+  it('shares the reason check when a Stop overtakes an earlier status lookup', async () => {
+    const requestId = freshRequestId();
+    const completion = deferred<void>();
+    const lookupStarted = deferred<void>();
+    const item = { id: 1900, url: objectUrl, byExtensionId: owner.id, state: 'interrupted' };
+    const earlier = deferred<(typeof item)[]>();
+    const reason = deferred<(typeof item & { error: string })[]>();
+    state.download.mockResolvedValueOnce(item.id);
+    state.waitForDownloadComplete.mockReturnValueOnce(completion.promise);
+    state.searchDownload
+      .mockImplementationOnce(() => {
+        lookupStarted.resolve();
+        return earlier.promise;
+      })
+      .mockResolvedValueOnce([item])
+      .mockReturnValue(reason.promise);
+    const pending = sendMessage(request(requestId), owner);
+    try {
+      await vi.waitFor(() => expect(state.waitForDownloadComplete).toHaveBeenCalledOnce());
+      const first = sendMessage(status(requestId), owner);
+      await lookupStarted.promise;
+      const stop = sendMessage(status(requestId, true), owner);
+      await vi.waitFor(() => expect(state.searchDownload).toHaveBeenCalledTimes(3));
+      earlier.resolve([item]);
+      await vi.waitFor(() =>
+        expect(state.storageValues['xeg.download-tracking.v1']).toMatchObject({
+          [requestId]: { cancellationRequested: true },
+        })
+      );
+      reason.resolve([{ ...item, error: 'USER_CANCELED' }]);
+      for (const reply of await Promise.all([first, stop])) {
+        expect(reply).toMatchObject({ data: { status: 'cancelled' } });
+      }
+      expect(state.searchDownload).toHaveBeenCalledTimes(3);
+      expect(state.cancelDownload).not.toHaveBeenCalled();
+    } finally {
+      earlier.resolve([item]);
+      reason.resolve([{ ...item, error: 'USER_CANCELED' }]);
+      completion.resolve();
+      await pending;
+    }
+  });
+
+  it('still attempts an owned Stop when storage stays unavailable after registration', async () => {
+    const requestId = freshRequestId();
+    const native = { id: 1900, url: objectUrl, byExtensionId: owner.id };
+    state.storageWritesRemaining = 1;
+    state.download.mockResolvedValueOnce(native.id);
+    state.searchDownload
+      .mockResolvedValueOnce([{ ...native, state: 'in_progress' }])
+      .mockResolvedValue([{ ...native, state: 'interrupted', error: 'USER_CANCELED' }]);
+    await sendMessage(request(requestId), owner);
+    await expect(sendMessage(status(requestId, true), owner)).resolves.toMatchObject({
+      data: { status: 'unknown' },
+    });
+    expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(native.id);
+    expect(state.storageValues['xeg.download-tracking.v1']).toMatchObject({
+      [requestId]: { cancellationRequested: false },
+    });
+  });
+
+  async function restoreStoppedArchive(requestId: string, downloadId: number) {
+    const key = 'xeg.download-tracking.v1';
+    state.storageValues[key] = {
+      [requestId]: {
+        route: 'blob',
+        ownerTabId: owner.tab.id,
+        downloadId,
+        urlHash: Buffer.from(
+          await crypto.subtle.digest('SHA-256', new TextEncoder().encode(objectUrl))
+        ).toString('hex'),
+        cancellationRequested: true,
+        cancellationRequestedAt: Date.now(),
+        createdAt: Date.now(),
+      },
+    };
+    vi.resetModules();
+    await import('@extension/background');
+    await state.startupListener?.();
+  }
+
+  it('drops a late native reason after a bounded startup check and allows a new check', async () => {
+    const requestId = freshRequestId();
+    const item = { id: 1900, url: objectUrl, byExtensionId: owner.id, state: 'interrupted' };
+    const started = deferred<void>();
+    const late = deferred<(typeof item & { error: string })[]>();
+    state.searchDownload
+      .mockResolvedValueOnce([item])
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return late.promise;
+      })
+      .mockResolvedValueOnce([item])
+      .mockResolvedValue([{ ...item, error: 'USER_CANCELED' }]);
+    const restoring = restoreStoppedArchive(requestId, item.id);
+    await started.promise;
+    await restoring;
+    late.resolve([{ ...item, error: 'NETWORK_FAILED' }]);
+    await expect(sendMessage(status(requestId), owner)).resolves.toMatchObject({
+      data: { status: 'cancelled' },
+    });
+    expect(state.searchDownload).toHaveBeenCalledTimes(4);
+  });
+
+  it('reconciles a delayed cancellation reason on restart without the owner document', async () => {
+    const requestId = freshRequestId();
+    const key = 'xeg.download-tracking.v1';
+    const item = { id: 1900, url: objectUrl, byExtensionId: owner.id, state: 'interrupted' };
+    state.searchDownload
+      .mockResolvedValueOnce([item])
+      .mockResolvedValue([{ ...item, error: 'USER_CANCELED' }]);
+    await restoreStoppedArchive(requestId, item.id);
+    expect(state.storageValues[key]).toMatchObject({ [requestId]: { terminalState: 'cancelled' } });
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+  });
+
   it.each(['in_progress', 'complete', 'binding write failure'])(
     'recovers a dispatch-specific Stop without its document (%s)',
     async (scenario) => {
