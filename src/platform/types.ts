@@ -36,6 +36,8 @@ export interface DownloadAdapter {
     headers?: Record<string, string>,
     signal?: AbortSignal
   ): Promise<void | DownloadReceipt>;
+  /** Only the cleanup delay of an already terminal ZIP for this selection. */
+  archiveRelease?(operationKey: string): Promise<void> | undefined;
   downloadBlob(
     blob: Blob,
     filename: string,

@@ -177,6 +177,11 @@ function readArchiveTerminal(
 
 export class MV3DownloadAdapter implements DownloadAdapter {
   private readonly pendingArchives = new Set<string>();
+  private readonly retiringArchives = new Map<string, Promise<void>>();
+
+  archiveRelease(operationKey: string): Promise<void> | undefined {
+    return this.retiringArchives.get(operationKey);
+  }
 
   /** Browser-managed URL downloads do not materialize a full response in the page. */
   needsBlobFallback(): boolean {
@@ -271,7 +276,24 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       if (pollTimer !== undefined) {
         clearTimeout(pollTimer);
       }
-      setTimeout(release, BLOB_URL_REVOKE_DELAY_MS);
+      if (archiveKey === undefined || archiveOperationKey === undefined) {
+        setTimeout(release, BLOB_URL_REVOKE_DELAY_MS);
+        return;
+      }
+      // The terminal reply ends reconciliation, but the ZIP is still charged until release.
+      const retirement = new Promise<void>((resolve) => {
+        setTimeout(() => {
+          try {
+            release();
+          } finally {
+            if (this.retiringArchives.get(archiveOperationKey) === retirement) {
+              this.retiringArchives.delete(archiveOperationKey);
+            }
+            resolve();
+          }
+        }, BLOB_URL_REVOKE_DELAY_MS);
+      });
+      this.retiringArchives.set(archiveOperationKey, retirement);
     };
     const observeArchiveTerminal = (response: unknown): void => {
       if (terminalObserved) {

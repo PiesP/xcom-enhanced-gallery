@@ -11,6 +11,7 @@ import { markDomImageOriginalProbeLimit } from '@shared/services/media-extractio
 
 const state = vi.hoisted(() => ({
   downloadBlob: vi.fn(),
+  archiveRelease: vi.fn(),
   headRequest: vi.fn(),
   sendMessage: vi.fn(),
 }));
@@ -20,6 +21,7 @@ vi.mock('@platform/index', () => ({
   getDownloadAdapter: () => ({
     download: vi.fn(),
     downloadBlob: state.downloadBlob,
+    archiveRelease: state.archiveRelease,
     needsBlobFallback: () => false,
   }),
 }));
@@ -1042,6 +1044,94 @@ describe('DownloadOrchestrator bulk resource limits', () => {
     }
     expect(budget.usedBytes).toBe(0);
   });
+
+  it.each(['cancelled', 'interrupted', 'complete', 'never-started'])(
+    'waits for ZIP bytes after %s before admitting the same selection',
+    async (status) => {
+      vi.useFakeTimers();
+      const adapter = new MV3DownloadAdapter();
+      const budget = new LiveByteBudget(4096);
+      const orchestrator = new DownloadOrchestrator();
+      const media: MediaInfo = {
+        id: 'one',
+        type: 'image',
+        url: 'https://pbs.twimg.com/media/one.jpg',
+      };
+      const peer: MediaInfo = {
+        id: 'two',
+        type: 'image',
+        url: 'https://pbs.twimg.com/media/two.jpg',
+      };
+      const options = {
+        domOriginalsResolved: true,
+        liveBudget: budget,
+        cachedBlobs: new Map(
+          [media, peer].map((item) => [item.url, ownedBlob(new Blob(['one']), budget)])
+        ),
+      };
+      const reserve = vi.spyOn(budget, 'reserve');
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+      let count = 0;
+      vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:https://x.com/' + ++count);
+      state.downloadBlob.mockImplementation(adapter.downloadBlob.bind(adapter));
+      state.archiveRelease.mockImplementation((key: string) => adapter.archiveRelease(key));
+      state.sendMessage.mockImplementation(
+        async (
+          message: DownloadArchiveCapabilityRequestMessage | DownloadBlobUrlRequestMessage
+        ) => {
+          if (message.type === 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST') {
+            return {
+              success: true,
+              data: { requestId: message.payload.requestId, archiveProtocol: 1 },
+            };
+          }
+          const { requestId, objectUrl } = message.payload;
+          return {
+            success: true,
+            data: {
+              requestId,
+              objectUrl,
+              downloadId: count,
+              status: count === 1 ? status : 'complete',
+            },
+          };
+        }
+      );
+      try {
+        const first = orchestrator.downloadBulk([media], options);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(await first).toMatchObject({ success: status === 'complete' });
+        expect(count).toBe(1);
+        reserve.mockClear();
+        const stop = new AbortController();
+        const waiting = orchestrator.downloadBulk([{ ...media }], {
+          ...options,
+          signal: stop.signal,
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(reserve).not.toHaveBeenCalled();
+        stop.abort();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await waiting).toMatchObject({ success: false, code: 'CANCELLED' });
+        const retry = orchestrator.downloadBulk([media], options);
+        const other = orchestrator.downloadBulk([peer], options);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(await other).toMatchObject({ success: true });
+        expect(count).toBe(2);
+        expect(revoke).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+        expect(await retry).toMatchObject({ success: true });
+        expect(count).toBe(3);
+        await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+        expect(revoke).toHaveBeenCalledTimes(3);
+        expect(budget.usedBytes).toBe(6);
+      } finally {
+        state.archiveRelease.mockReset();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it('reconciles a metadata-free archive retry even when the planner changes its fallback filename', async () => {
     vi.useFakeTimers();

@@ -19,7 +19,7 @@ import {
 } from '@shared/error/archive-confirmation';
 import { getUserCancelledAbortErrorFromSignal, isAbortError } from '@shared/error/cancellation';
 import { DownloadSourceUnavailableError } from '@shared/error/download-source-unavailable-error';
-import { downloadSingleFile } from '@shared/services/download/single-download';
+import { downloadSingleFile, raceWithAbort } from '@shared/services/download/single-download';
 import {
   getDomImageOriginalProbeUrl,
   resolveDomImagesForDownload,
@@ -226,6 +226,16 @@ export class DownloadOrchestrator {
     const adapter = getDownloadAdapter();
     if (!adapter) {
       return createErrorResponse('No download method', ErrorCode.ALL_FAILED, mediaItems.length);
+    }
+
+    // Starting a retry while its previous Blob is still charged can truncate entry admission.
+    const retirement = adapter.archiveRelease?.(archiveOperationKey);
+    if (retirement) {
+      await raceWithAbort(retirement, mergedSignal, () => undefined);
+      if (mergedSignal.aborted) {
+        const abortError = getUserCancelledAbortErrorFromSignal(mergedSignal);
+        return createErrorResponse(normalizeErrorMessage(abortError), ErrorCode.CANCELLED, 0);
+      }
     }
 
     const resolvedMediaItems = options.domOriginalsResolved
