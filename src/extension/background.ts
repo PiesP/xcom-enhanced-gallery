@@ -701,7 +701,13 @@ async function recoverUnboundArchive(
   }
 }
 
-// Only a full browser startup may inspect a missing owner's non-Stop record.
+// Unpacked extensions can receive onInstalled without onStartup on relaunch.
+// Keep ordinary worker wakes out of the closed-owner recovery path.
+async function restoreAfterBrowserEvent(): Promise<void> {
+  await restoreTrackedDownloads();
+  await recoverClosedArchiveTerminals();
+}
+
 // Never grant cancellation authority or bind an active item on this path.
 async function recoverClosedArchiveTerminals(): Promise<void> {
   if (globalThis.location?.protocol !== 'chrome-extension:') {
@@ -1826,6 +1832,7 @@ browserApi.runtime.onInstalled.addListener((details: ChromeInstalledDetails) => 
       previousVersion: details.previousVersion ?? null,
     });
   }
+  return restoreAfterBrowserEvent();
 });
 
 /**
@@ -1834,7 +1841,7 @@ browserApi.runtime.onInstalled.addListener((details: ChromeInstalledDetails) => 
  */
 browserApi.runtime.onStartup?.addListener(() => {
   log.warn('sw.started');
-  return restoreTrackedDownloads().then(recoverClosedArchiveTerminals);
+  return restoreAfterBrowserEvent();
 });
 
 /**

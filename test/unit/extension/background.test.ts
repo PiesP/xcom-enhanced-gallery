@@ -23,6 +23,9 @@ const state = vi.hoisted(() => ({
   waitForDownloadComplete: vi.fn(),
   queryTabs: vi.fn(),
   downloadChangedListener: null as DownloadChangedListener | null,
+  installedListener: null as
+    | ((details: { reason: 'install' | 'update' }) => void | Promise<void>)
+    | null,
   startupListener: null as StartupListener | null,
   storageValues: {} as Record<string, unknown>,
   storageSetError: null as unknown,
@@ -40,7 +43,12 @@ vi.mock('@platform/chrome-runtime', () => ({
         }),
         removeListener: vi.fn(),
       },
-      onInstalled: { addListener: vi.fn(), removeListener: vi.fn() },
+      onInstalled: {
+        addListener: vi.fn((listener: NonNullable<typeof state.installedListener>) => {
+          state.installedListener = listener;
+        }),
+        removeListener: vi.fn(),
+      },
       onStartup: {
         addListener: vi.fn((listener: StartupListener) => {
           state.startupListener = listener;
@@ -1267,6 +1275,8 @@ describe('background native archive handoff', () => {
     'complete',
     'interrupted',
     'in progress',
+    'reinstalled',
+    'updated',
     'changed state',
     'changed ID',
     'changed URL',
@@ -1283,7 +1293,7 @@ describe('background native archive handoff', () => {
     'tabs failed',
     'other browser',
   ])(
-    'reconciles only a closed owner’s exact terminal item on browser startup (%s)',
+    'reconciles only a closed owner’s exact terminal item after a browser lifecycle event (%s)',
     async (scenario) => {
       const requestId = freshRequestId();
       const key = 'xeg.download-tracking.v1';
@@ -1349,10 +1359,17 @@ describe('background native archive handoff', () => {
         vi.resetModules();
         await import('@extension/background');
         expect(state.searchDownload).not.toHaveBeenCalled();
-        await state.startupListener?.();
+        const installed = scenario === 'reinstalled' || scenario === 'updated';
+        if (installed) {
+          await state.installedListener?.({
+            reason: scenario === 'updated' ? 'update' : 'install',
+          });
+        } else {
+          await state.startupListener?.();
+        }
         expect(state.download).not.toHaveBeenCalled();
         expect(state.cancelDownload).not.toHaveBeenCalled();
-        if (scenario === 'complete' || scenario === 'interrupted') {
+        if (scenario === 'complete' || scenario === 'interrupted' || installed) {
           expect(state.searchDownload.mock.calls).toEqual([
             [{ urlRegex: '#xeg-archive-' + archiveNonce + '$', limit: 2 }],
             [{ id: item.id }],
@@ -1361,7 +1378,7 @@ describe('background native archive handoff', () => {
             [requestId]: {
               ...record,
               downloadId: item.id,
-              terminalState: scenario,
+              terminalState: item.state,
               terminalAt: expect.any(Number),
             },
           });
