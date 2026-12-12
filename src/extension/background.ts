@@ -715,12 +715,18 @@ async function recoverUnboundArchive(
   }
 }
 
+let closedArchiveRecovery: Promise<void> | undefined;
+
 // Unpacked extensions can receive onInstalled without onStartup on relaunch.
 // Keep ordinary worker wakes out of the closed-owner recovery path.
 async function restoreAfterBrowserEvent(): Promise<void> {
   try {
-    await restoreTrackedDownloads();
-    await recoverClosedArchiveTerminals();
+    // Share only the scan. A stalled native lookup in the general restore
+    // must not prevent a later lifecycle event from retrying a missed owner.
+    closedArchiveRecovery ??= recoverClosedArchiveTerminals().finally(() => {
+      closedArchiveRecovery = undefined;
+    });
+    await Promise.all([restoreTrackedDownloads(), closedArchiveRecovery]);
   } catch (error) {
     log.warn('download-tracking-lifecycle-restore-failed', {
       error: error instanceof Error ? error.message : String(error),
@@ -733,6 +739,9 @@ async function recoverClosedArchiveTerminals(): Promise<void> {
   if (globalThis.location?.protocol !== 'chrome-extension:') {
     return;
   }
+  await hydrateDownloadTracking();
+  // Retry a failed commit before filtering already-terminal in-memory rows.
+  await downloadTracking.ready();
   const candidates = downloadTracking
     .entries()
     .filter(

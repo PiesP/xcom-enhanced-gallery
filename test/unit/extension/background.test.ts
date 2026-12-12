@@ -1320,6 +1320,168 @@ describe('background native archive handoff', () => {
     expect(state.cancelDownload).not.toHaveBeenCalled();
   });
 
+  async function seedUnboundArchive() {
+    const requestId = freshRequestId();
+    const archiveNonce = crypto.randomUUID();
+    const record = {
+      route: 'blob',
+      ownerTabId: owner.tab.id,
+      archiveNonce,
+      createdAt: Date.now(),
+      cancellationRequested: false,
+      urlHash: Buffer.from(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(objectUrl))
+      ).toString('hex'),
+    };
+    state.storageValues[archiveStorageKey] = { [requestId]: record };
+    return {
+      requestId,
+      record,
+      archiveNonce,
+      item: {
+        id: 827,
+        byExtensionId: owner.id,
+        url: objectUrl + '#xeg-archive-' + archiveNonce,
+        state: 'interrupted',
+        error: 'USER_CANCELED',
+      },
+    };
+  }
+
+  it('recovers a closed archive during a stalled direct lookup and joins both lifecycle events', async () => {
+    const { requestId, record, item } = await seedUnboundArchive();
+    const direct = {
+      route: 'direct',
+      downloadId: 826,
+      ownerTabId: peer.tab.id,
+      urlHash: 'a'.repeat(64),
+      cancellationRequested: false,
+      createdAt: Date.now(),
+    };
+    state.storageValues[sharedStorageKey] = { direct };
+    const held = deferred<unknown[]>();
+    const started = deferred<void>();
+    state.queryTabs.mockResolvedValue([peer.tab]);
+    state.searchDownload.mockImplementation(async ({ id }: { id?: number }) => {
+      if (id === direct.downloadId) {
+        started.resolve();
+        return held.promise;
+      }
+      return [item];
+    });
+    vi.stubGlobal('location', { protocol: 'chrome-extension:' });
+    vi.resetModules();
+    await import('@extension/background');
+    await started.promise;
+    expect(state.queryTabs).not.toHaveBeenCalled();
+    const settled = vi.fn();
+    const lifecycle = Promise.all([
+      state.startupListener?.(),
+      state.installedListener?.({ reason: 'update' }),
+    ]).then(settled);
+    try {
+      await vi.waitFor(() =>
+        expect(state.storageValues[archiveStorageKey]).toEqual({
+          [requestId]: {
+            ...record,
+            downloadId: item.id,
+            terminalState: item.state,
+            terminalAt: expect.any(Number),
+          },
+        })
+      );
+      expect(settled).not.toHaveBeenCalled();
+    } finally {
+      held.resolve([]);
+      await lifecycle;
+      vi.unstubAllGlobals();
+    }
+    expect(state.queryTabs).toHaveBeenCalledTimes(1);
+    expect(state.searchDownload.mock.calls).toEqual([
+      [{ id: direct.downloadId }],
+      [{ urlRegex: '#xeg-archive-' + record.archiveNonce + '$', limit: 2 }],
+      [{ id: item.id }],
+    ]);
+    expect(state.storageValues[sharedStorageKey]).toEqual({ direct });
+    expect(state.download).not.toHaveBeenCalled();
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+  });
+
+  it('discards a closed-owner observation when an owner Stop arrives during the ID recheck', async () => {
+    const { requestId, record, item } = await seedUnboundArchive();
+    const held = deferred<unknown[]>();
+    const started = deferred<void>();
+    state.queryTabs.mockResolvedValue([peer.tab]);
+    state.searchDownload.mockImplementation(async ({ id, url }: { id?: number; url?: string }) => {
+      if (id === item.id) {
+        started.resolve();
+        return held.promise;
+      }
+      return url ? [] : [item];
+    });
+    vi.stubGlobal('location', { protocol: 'chrome-extension:' });
+    vi.resetModules();
+    await import('@extension/background');
+    const recovery = state.startupListener?.();
+    try {
+      await started.promise;
+      await sendMessage(status(requestId, true), owner);
+      expect(state.storageValues[archiveStorageKey]).toMatchObject({
+        [requestId]: { ...record, cancellationRequested: true },
+      });
+    } finally {
+      held.resolve([item]);
+      await recovery;
+      vi.unstubAllGlobals();
+    }
+    expect(state.storageValues[archiveStorageKey]).toEqual({
+      [requestId]: {
+        ...record,
+        cancellationRequested: true,
+        cancellationRequestedAt: expect.any(Number),
+      },
+    });
+    expect(state.download).not.toHaveBeenCalled();
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+  });
+
+  it.each(['empty tab census', 'failed write'])(
+    'retries closed archive recovery on a later lifecycle event after a %s',
+    async (failure) => {
+      const { requestId, record, item } = await seedUnboundArchive();
+      state.queryTabs.mockResolvedValue([peer.tab]);
+      state.searchDownload.mockResolvedValue([item]);
+      if (failure === 'failed write') {
+        state.storageSetError = new Error('temporary failure');
+      } else {
+        state.queryTabs.mockResolvedValueOnce([]);
+      }
+      vi.stubGlobal('location', { protocol: 'chrome-extension:' });
+      try {
+        vi.resetModules();
+        await import('@extension/background');
+        await state.startupListener?.();
+        expect(state.storageValues[archiveStorageKey]).toEqual({ [requestId]: record });
+        expect(state.storageSetError).toBeNull();
+        expect(state.searchDownload).toHaveBeenCalledTimes(failure === 'failed write' ? 2 : 0);
+        await state.installedListener?.({ reason: 'update' });
+        expect(state.storageValues[archiveStorageKey]).toEqual({
+          [requestId]: {
+            ...record,
+            downloadId: item.id,
+            terminalState: item.state,
+            terminalAt: expect.any(Number),
+          },
+        });
+        expect(state.searchDownload).toHaveBeenCalledTimes(2);
+        expect(state.download).not.toHaveBeenCalled();
+        expect(state.cancelDownload).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
   it.each([
     'complete',
     'interrupted',
@@ -1344,33 +1506,17 @@ describe('background native archive handoff', () => {
   ])(
     'reconciles only a closed owner’s exact terminal item after a browser lifecycle event (%s)',
     async (scenario) => {
-      const requestId = freshRequestId();
-      const archiveNonce = crypto.randomUUID();
-      const record = {
-        route: 'blob',
-        ownerTabId: owner.tab.id,
-        archiveNonce,
-        createdAt: Date.now(),
-        cancellationRequested: false,
-        urlHash: Buffer.from(
-          await crypto.subtle.digest('SHA-256', new TextEncoder().encode(objectUrl))
-        ).toString('hex'),
-      };
-      state.storageValues[archiveStorageKey] = { [requestId]: record };
+      const { requestId, record, archiveNonce, item: native } = await seedUnboundArchive();
       const item = {
-        id: 827,
-        byExtensionId: owner.id,
+        ...native,
         url:
-          (scenario === 'wrong hash' ? objectUrl + '-peer' : objectUrl) +
-          '#xeg-archive-' +
-          archiveNonce,
+          scenario === 'wrong hash' ? objectUrl + '-peer#xeg-archive-' + archiveNonce : native.url,
         state:
           scenario === 'in progress'
             ? 'in_progress'
             : scenario === 'complete'
               ? 'complete'
-              : 'interrupted',
-        error: 'USER_CANCELED',
+              : native.state,
       };
       const tabs: Record<string, unknown[]> = {
         'live owner': [owner.tab],
