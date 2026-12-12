@@ -1348,64 +1348,127 @@ describe('background native archive handoff', () => {
     };
   }
 
-  it('recovers a closed archive during a stalled direct lookup and joins both lifecycle events', async () => {
-    const { requestId, record, item } = await seedUnboundArchive();
-    const direct = {
-      route: 'direct',
-      downloadId: 826,
-      ownerTabId: peer.tab.id,
-      urlHash: 'a'.repeat(64),
-      cancellationRequested: false,
-      createdAt: Date.now(),
-    };
-    state.storageValues[sharedStorageKey] = { direct };
-    const held = deferred<unknown[]>();
-    const started = deferred<void>();
-    state.queryTabs.mockResolvedValue([peer.tab]);
-    state.searchDownload.mockImplementation(async ({ id }: { id?: number }) => {
-      if (id === direct.downloadId) {
-        started.resolve();
-        return held.promise;
+  it.each(['closed', 'pending Stop', 'bound Stop', 'active Stop'])(
+    'recovers an archive (%s) while a direct lookup still blocks startup',
+    async (scenario) => {
+      const { requestId, record: initial, item } = await seedUnboundArchive();
+      const record = {
+        ...initial,
+        cancellationRequested: scenario !== 'closed',
+        ...(scenario === 'bound Stop' ? { downloadId: item.id } : {}),
+      };
+      state.storageValues[archiveStorageKey] = { [requestId]: record };
+      const direct = {
+        route: 'direct',
+        downloadId: 826,
+        ownerTabId: peer.tab.id,
+        urlHash: 'a'.repeat(64),
+        cancellationRequested: false,
+        createdAt: Date.now(),
+      };
+      state.storageValues[sharedStorageKey] = { direct };
+      const held = deferred<unknown[]>();
+      const started = deferred<void>();
+      state.queryTabs.mockResolvedValue([peer.tab]);
+      state.searchDownload.mockImplementation(async ({ id }: { id?: number }) => {
+        if (id === direct.downloadId) {
+          started.resolve();
+          return held.promise;
+        }
+        if (scenario === 'active Stop' && !state.cancelDownload.mock.calls.length) {
+          return [{ ...item, state: 'in_progress', error: undefined }];
+        }
+        return [item];
+      });
+      vi.stubGlobal('location', { protocol: 'chrome-extension:' });
+      vi.resetModules();
+      await import('@extension/background');
+      await started.promise;
+      expect(state.queryTabs).not.toHaveBeenCalled();
+      const settled = vi.fn();
+      const lifecycle = Promise.resolve(state.startupListener?.()).then(settled);
+      try {
+        await vi.waitFor(() =>
+          expect(state.storageValues[archiveStorageKey]).toEqual({
+            [requestId]: {
+              ...record,
+              downloadId: item.id,
+              terminalState: scenario === 'closed' ? item.state : 'cancelled',
+              terminalAt: expect.any(Number),
+            },
+          })
+        );
+        expect(settled).not.toHaveBeenCalled();
+      } finally {
+        held.resolve([]);
+        await lifecycle;
+        vi.unstubAllGlobals();
       }
-      return [item];
-    });
-    vi.stubGlobal('location', { protocol: 'chrome-extension:' });
-    vi.resetModules();
-    await import('@extension/background');
-    await started.promise;
-    expect(state.queryTabs).not.toHaveBeenCalled();
-    const settled = vi.fn();
-    const lifecycle = Promise.all([
-      state.startupListener?.(),
-      state.installedListener?.({ reason: 'update' }),
-    ]).then(settled);
-    try {
-      await vi.waitFor(() =>
-        expect(state.storageValues[archiveStorageKey]).toEqual({
-          [requestId]: {
-            ...record,
-            downloadId: item.id,
-            terminalState: item.state,
-            terminalAt: expect.any(Number),
-          },
-        })
-      );
-      expect(settled).not.toHaveBeenCalled();
-    } finally {
-      held.resolve([]);
-      await lifecycle;
-      vi.unstubAllGlobals();
+      expect(state.queryTabs).toHaveBeenCalledTimes(scenario === 'closed' ? 1 : 0);
+      expect(state.searchDownload.mock.calls).toEqual([
+        [{ id: direct.downloadId }],
+        ...(scenario === 'bound Stop'
+          ? []
+          : [[{ urlRegex: '#xeg-archive-' + record.archiveNonce + '$', limit: 2 }]]),
+        [{ id: item.id }],
+        // Inspect the cancel result, then revalidate the archive identity.
+        ...(scenario === 'active Stop' ? [[{ id: item.id }], [{ id: item.id }]] : []),
+      ]);
+      expect(state.storageValues[sharedStorageKey]).toEqual({ direct });
+      expect(state.download).not.toHaveBeenCalled();
+      if (scenario === 'active Stop') {
+        expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(item.id);
+      } else {
+        expect(state.cancelDownload).not.toHaveBeenCalled();
+      }
     }
-    expect(state.queryTabs).toHaveBeenCalledTimes(1);
-    expect(state.searchDownload.mock.calls).toEqual([
-      [{ id: direct.downloadId }],
-      [{ urlRegex: '#xeg-archive-' + record.archiveNonce + '$', limit: 2 }],
-      [{ id: item.id }],
-    ]);
-    expect(state.storageValues[sharedStorageKey]).toEqual({ direct });
-    expect(state.download).not.toHaveBeenCalled();
-    expect(state.cancelDownload).not.toHaveBeenCalled();
-  });
+  );
+
+  it.each(['empty', 'terminal'])(
+    'keeps a later lifecycle event independent of a held %s tab census',
+    async (result) => {
+      const { requestId, record, item } = await seedUnboundArchive();
+      const held = deferred<unknown[]>();
+      const started = deferred<void>();
+      state.queryTabs
+        .mockImplementationOnce(() => {
+          started.resolve();
+          return held.promise;
+        })
+        .mockResolvedValue([peer.tab]);
+      state.searchDownload.mockResolvedValue([item]);
+      vi.stubGlobal('location', { protocol: 'chrome-extension:' });
+      vi.resetModules();
+      const { browserApi } = await import('@platform/chrome-runtime');
+      const write = vi.mocked(browserApi.storage.local.set);
+      write.mockClear();
+      await import('@extension/background');
+      const first = state.startupListener?.();
+      await started.promise;
+      const second = state.installedListener?.({ reason: 'update' });
+      try {
+        await vi.waitFor(() =>
+          expect(state.storageValues[archiveStorageKey]).toEqual({
+            [requestId]: {
+              ...record,
+              downloadId: item.id,
+              terminalState: item.state,
+              terminalAt: expect.any(Number),
+            },
+          })
+        );
+      } finally {
+        held.resolve(result === 'empty' ? [] : [peer.tab]);
+        await Promise.all([first, second]);
+        vi.unstubAllGlobals();
+      }
+      expect(state.queryTabs).toHaveBeenCalledTimes(2);
+      expect(state.searchDownload).toHaveBeenCalledTimes(2);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(state.download).not.toHaveBeenCalled();
+      expect(state.cancelDownload).not.toHaveBeenCalled();
+    }
+  );
 
   it('discards a closed-owner observation when an owner Stop arrives during the ID recheck', async () => {
     const { requestId, record, item } = await seedUnboundArchive();

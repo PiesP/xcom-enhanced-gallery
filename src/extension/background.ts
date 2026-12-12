@@ -181,24 +181,51 @@ function hydrateDownloadTracking(): Promise<void> {
   return downloadStorageHydration;
 }
 
+// Keep the restore in flight until both paths settle, even if one fails.
+// Otherwise a retry could repeat an outstanding native cancellation.
+async function joinRestores(first: Promise<void>, second: Promise<void>): Promise<void> {
+  const results = await Promise.allSettled([first, second]);
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      throw result.reason;
+    }
+  }
+}
+
 async function restoreTrackedDownloadsFromStorage(): Promise<void> {
   await hydrateDownloadTracking();
   const records = downloadTracking.entries();
-  const restored = new Map<string, TrackedDownload>();
-  const pendingReasons: Promise<void>[] = [];
   activeDownloadIds.clear();
+  // Keep each route ordered without blocking a durable archive Stop on
+  // unrelated direct or legacy native queries.
+  await joinRestores(restoreNonArchiveDownloads(records), restoreArchiveDownloads(records));
+}
 
+type TrackingSnapshot = ReadonlyArray<readonly [string, PersistedDownloadRecord]>;
+
+async function restoreArchiveDownloads(records: TrackingSnapshot): Promise<void> {
+  const pendingReasons: Promise<void>[] = [];
   for (const [requestId, record] of records) {
-    if (record.downloadId === undefined) {
-      if (
-        record.route === 'blob' &&
-        record.cancellationRequested &&
-        !record.terminalState &&
-        record.archiveNonce &&
-        !downloadTracking.hasLiveAllocation(requestId)
-      ) {
-        await recoverUnboundArchive(requestId, record, pendingReasons);
-      }
+    if (record.route !== 'blob' || record.terminalState !== undefined) {
+      continue;
+    }
+    if (record.downloadId !== undefined) {
+      await restoreArchiveDownload(requestId, record, record.downloadId, pendingReasons);
+    } else if (
+      record.cancellationRequested &&
+      record.archiveNonce &&
+      !downloadTracking.hasLiveAllocation(requestId)
+    ) {
+      await recoverUnboundArchive(requestId, record, pendingReasons);
+    }
+  }
+  await Promise.all(pendingReasons);
+}
+
+async function restoreNonArchiveDownloads(records: TrackingSnapshot): Promise<void> {
+  const restored = new Map<string, TrackedDownload>();
+  for (const [requestId, record] of records) {
+    if (record.downloadId === undefined || record.route === 'blob') {
       continue;
     }
 
@@ -240,13 +267,6 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
           requestId,
           error: error instanceof Error ? error.message : String(error),
         });
-      }
-      continue;
-    }
-
-    if (record.route === 'blob') {
-      if (record.terminalState === undefined) {
-        await restoreArchiveDownload(requestId, record, record.downloadId, pendingReasons);
       }
       continue;
     }
@@ -321,7 +341,6 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
       await downloadTracking.remove(requestId);
     }
   }
-  await Promise.all(pendingReasons);
 }
 
 let downloadStateRestored = false;
@@ -715,18 +734,13 @@ async function recoverUnboundArchive(
   }
 }
 
-let closedArchiveRecovery: Promise<void> | undefined;
-
 // Unpacked extensions can receive onInstalled without onStartup on relaunch.
 // Keep ordinary worker wakes out of the closed-owner recovery path.
 async function restoreAfterBrowserEvent(): Promise<void> {
   try {
-    // Share only the scan. A stalled native lookup in the general restore
-    // must not prevent a later lifecycle event from retrying a missed owner.
-    closedArchiveRecovery ??= recoverClosedArchiveTerminals().finally(() => {
-      closedArchiveRecovery = undefined;
-    });
-    await Promise.all([restoreTrackedDownloads(), closedArchiveRecovery]);
+    // Each event gets a fresh tab census even if an earlier lookup stalls.
+    // The store rechecks ownership and serializes terminal commits.
+    await joinRestores(restoreTrackedDownloads(), recoverClosedArchiveTerminals());
   } catch (error) {
     log.warn('download-tracking-lifecycle-restore-failed', {
       error: error instanceof Error ? error.message : String(error),
