@@ -3,6 +3,18 @@ import { describe, expect, it } from 'vite-plus/test';
 import { isValidIncomingMessage } from '../../../src/extension/message-validation';
 
 describe('extension message validation', () => {
+  it('bounds the archive capability challenge', () => {
+    const probe = (requestId: unknown) =>
+      isValidIncomingMessage({
+        type: 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST',
+        payload: { requestId },
+      });
+    expect(probe('request')).toBe(true);
+    for (const invalid of ['', 'x'.repeat(129), undefined, 17, 'a\nb']) {
+      expect(probe(invalid)).toBe(false);
+    }
+  });
+
   it('validates direct request, status and cancellation URLs', () => {
     const url = 'https://pbs.twimg.com/media/example.jpg';
     expect(

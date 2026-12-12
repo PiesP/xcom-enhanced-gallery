@@ -42,8 +42,9 @@ import {
   MAX_RECORDS_PER_OWNED_ROUTE,
   type PersistedDownloadRecord,
 } from './download-tracking';
-import { ARCHIVE_ADMISSION_WINDOW_MS } from './extension-message-types';
+import { ARCHIVE_ADMISSION_WINDOW_MS, ARCHIVE_PROTOCOL_VERSION } from './extension-message-types';
 import type {
+  DownloadArchiveCapabilityResponse,
   DownloadArchiveStatusResponse,
   DownloadBlobStatusRequestMessage,
   DownloadBlobStatusResponse,
@@ -428,6 +429,19 @@ browserApi.runtime.onMessage.addListener(
     switch (msg.type) {
       case 'DOWNLOAD_REQUEST':
         respondAsync(() => handleDownloadRequest(msg, sender), sendResponse);
+        return true;
+
+      case 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST':
+        respondAsync(async () => {
+          if (getContentTabId(sender) === undefined) {
+            throw new Error('Invalid archive sender');
+          }
+          const data: DownloadArchiveCapabilityResponse = {
+            requestId: msg.payload.requestId,
+            archiveProtocol: ARCHIVE_PROTOCOL_VERSION,
+          };
+          return { success: true, data };
+        }, sendResponse);
         return true;
 
       case 'DOWNLOAD_ARCHIVE_REQUEST':

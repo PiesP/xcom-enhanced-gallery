@@ -27,7 +27,10 @@
  */
 
 import { BLOB_URL_REVOKE_DELAY_MS, DOWNLOAD_TIMEOUT_MS } from '@constants/performance';
+import { ARCHIVE_PROTOCOL_VERSION } from '@extension/extension-message-types';
 import type {
+  DownloadArchiveCapabilityRequestMessage,
+  DownloadArchiveCapabilityResponse,
   DownloadArchiveStatusResponse,
   DownloadBlobStatusResponse,
   DownloadBlobUrlRequestMessage,
@@ -115,6 +118,41 @@ function sendCancelRequest(requestId: string, url?: string): void {
   }
 }
 
+// An old receiver may reject a dedicated command without ever storing a row.
+// Probe before creating the URL. Once dispatched, a lost reply remains ambiguous.
+const ARCHIVE_CAPABILITY_TIMEOUT_MS = 5_000;
+
+async function requireArchiveSupport(requestId: string, signal?: AbortSignal): Promise<void> {
+  const probe: DownloadArchiveCapabilityRequestMessage = {
+    type: 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST',
+    payload: { requestId },
+  };
+  const unavailable = new Error('Browser archive protocol unavailable');
+  let rejectProbe!: (error: unknown) => void;
+  const gate = new Promise<never>((_, reject) => {
+    rejectProbe = reject;
+  });
+  const timer = setTimeout(() => rejectProbe(unavailable), ARCHIVE_CAPABILITY_TIMEOUT_MS);
+  const stop = (): void => rejectProbe(getUserCancelledAbortErrorFromSignal(signal));
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    const reply = (await Promise.race([browserApi.runtime.sendMessage(probe), gate])) as
+      | ExtensionMessageResponse
+      | undefined;
+    const data = reply?.data as Partial<DownloadArchiveCapabilityResponse> | undefined;
+    if (
+      reply?.success !== true ||
+      data?.requestId !== requestId ||
+      data.archiveProtocol !== ARCHIVE_PROTOCOL_VERSION
+    ) {
+      throw unavailable;
+    }
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+  }
+}
+
 function readArchiveTerminal(
   response: unknown,
   requestId: string,
@@ -180,13 +218,20 @@ export class MV3DownloadAdapter implements DownloadAdapter {
     try {
       const nonce = crypto.randomUUID();
       requestId = archiveKey === undefined ? nonce : `${Date.now()}:${nonce}`;
+      if (archiveKey !== undefined) {
+        this.pendingArchives.add(archiveKey);
+        await requireArchiveSupport(requestId, signal);
+        if (signal?.aborted) {
+          throw getUserCancelledAbortErrorFromSignal(signal);
+        }
+      }
       objectUrl = URL.createObjectURL(blob);
     } catch (error: unknown) {
+      if (archiveKey !== undefined) {
+        this.pendingArchives.delete(archiveKey);
+      }
       onObjectUrlReleased?.();
       throw error;
-    }
-    if (archiveKey !== undefined) {
-      this.pendingArchives.add(archiveKey);
     }
     let resolveArchiveTerminal: (status: DownloadArchiveStatusResponse['status']) => void;
     const archiveTerminal =

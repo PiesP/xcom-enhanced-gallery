@@ -42,6 +42,18 @@ export interface DownloadRequestMessage {
   };
 }
 
+export const ARCHIVE_PROTOCOL_VERSION = 1;
+
+export interface DownloadArchiveCapabilityRequestMessage {
+  readonly type: 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST';
+  readonly payload: { readonly requestId: string };
+}
+
+export interface DownloadArchiveCapabilityResponse {
+  readonly requestId: string;
+  readonly archiveProtocol: typeof ARCHIVE_PROTOCOL_VERSION;
+}
+
 export interface DownloadBlobUrlRequestMessage {
   readonly type: 'DOWNLOAD_BLOB_URL_REQUEST' | 'DOWNLOAD_ARCHIVE_REQUEST';
   readonly payload: {
@@ -98,6 +110,7 @@ export interface ShowNotificationMessage {
 
 export type IncomingMessage =
   | DownloadRequestMessage
+  | DownloadArchiveCapabilityRequestMessage
   | DownloadBlobUrlRequestMessage
   | DownloadBlobStatusRequestMessage
   | DownloadDirectStatusRequestMessage

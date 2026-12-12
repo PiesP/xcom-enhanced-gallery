@@ -100,6 +100,9 @@ export function isValidIncomingMessage(message: unknown): message is IncomingMes
         (payload.requestId === undefined || isSafeText(payload.requestId, 128))
       );
     }
+    case 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST':
+      return isSafeText(message.payload.requestId, 128);
+
     // Keep accepting marked Blob messages from already-open draft tabs.
     // New senders use dedicated types that pre-archive workers reject.
     case 'DOWNLOAD_ARCHIVE_REQUEST':

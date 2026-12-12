@@ -612,6 +612,86 @@ describe('MV3DownloadAdapter', () => {
   });
 });
 
+const capability = 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST';
+const supported = ({ payload }: { payload: { requestId: string } }) =>
+  Promise.resolve({ success: true, data: { requestId: payload.requestId, archiveProtocol: 1 } });
+
+it.each([
+  'unsupported',
+  'empty',
+  'wrong request',
+  'wrong version',
+  'rejected',
+  'thrown',
+  'timeout',
+  'Stop',
+  'Stop after reply',
+])('releases an archive before URL creation on failed discovery (%s)', async (scenario) => {
+  vi.useFakeTimers();
+  const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:https://x.com/unexpected');
+  const release = vi.fn();
+  const duplicate = vi.fn();
+  const abort = new AbortController();
+  const reply = Promise.withResolvers<unknown>();
+  sendMessage.mockReset().mockImplementationOnce(() => {
+    if (scenario === 'thrown') {
+      throw new Error('runtime unavailable');
+    }
+    return reply.promise;
+  });
+  try {
+    const adapter = new MV3DownloadAdapter();
+    const zip = new Blob(['zip'], { type: 'application/zip' });
+    const outcome = adapter
+      .downloadBlob(zip, 'Owner.zip', abort.signal, release)
+      .catch((error: unknown) => error);
+    const [probe] = sendMessage.mock.calls[0]!;
+    expect(probe).toEqual({ type: capability, payload: { requestId: expect.any(String) } });
+    if (scenario !== 'thrown') {
+      await expect(adapter.downloadBlob(zip, 'owner.zip', undefined, duplicate)).rejects.toThrow(
+        'still being reconciled'
+      );
+      expect(duplicate).toHaveBeenCalledOnce();
+    }
+    const data = { requestId: probe.payload.requestId, archiveProtocol: 1 };
+    if (scenario === 'Stop after reply') {
+      reply.resolve({ success: true, data });
+      abort.abort();
+    } else if (scenario === 'Stop') {
+      abort.abort();
+    } else if (scenario === 'rejected') {
+      reply.reject(new Error('runtime disconnected'));
+    } else if (scenario === 'timeout') {
+      await vi.advanceTimersByTimeAsync(5000);
+    } else if (scenario === 'empty') {
+      reply.resolve(undefined);
+    } else if (scenario === 'wrong version') {
+      reply.resolve({ success: true, data: { ...data, archiveProtocol: 2 } });
+    } else if (scenario === 'wrong request') {
+      reply.resolve({ success: true, data: { ...data, requestId: 'peer' } });
+    } else {
+      reply.resolve({ success: false, error: 'Unknown message type' });
+    }
+    expect(await outcome).toBeInstanceOf(Error);
+    if (scenario.startsWith('Stop')) {
+      expect(await outcome).toMatchObject({ name: 'AbortError' });
+    }
+    reply.resolve({ success: true, data });
+    await vi.advanceTimersByTimeAsync(DOWNLOAD_TIMEOUT_MS);
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    sendMessage.mockResolvedValueOnce({ success: false });
+    await expect(adapter.downloadBlob(zip, 'owner.zip')).rejects.toThrow('archive protocol');
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(create).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
 it('reconciles a lost archive response and releases the original Blob URL exactly once', async () => {
   vi.useFakeTimers();
   const archiveType = 'application/zip';
@@ -624,6 +704,9 @@ it('reconciles a lost archive response and releases the original Blob URL exactl
   let terminal = false;
   sendMessage.mockImplementation(
     async (message: { type: string; payload: { requestId: string; archive?: boolean } }) => {
+      if (message.type === capability) {
+        return supported(message);
+      }
       expect(message.payload.archive).toBe(true);
       if (message.type === 'DOWNLOAD_ARCHIVE_REQUEST') {
         throw new Error('Worker restarted while browser held allocation');
@@ -670,7 +753,10 @@ it('never retries an unknown archive command as an ordinary Blob save', async ()
   const objectUrl = 'blob:https://x.com/mixed-version';
   vi.spyOn(URL, 'createObjectURL').mockReturnValue(objectUrl);
   const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-  sendMessage.mockReset().mockResolvedValue({ success: false, error: 'Unknown message type' });
+  sendMessage
+    .mockReset()
+    .mockImplementationOnce(supported)
+    .mockResolvedValue({ success: false, error: 'Unknown message type' });
   try {
     const adapter = new MV3DownloadAdapter();
     const zip = new Blob(['zip'], { type: 'application/zip' });
@@ -682,7 +768,8 @@ it('never retries an unknown archive command as an ordinary Blob save', async ()
     await expect(adapter.downloadBlob(zip, 'Owner.zip')).rejects.toThrow('still being reconciled');
     expect(revoke).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
-    const [first, ...polls] = sendMessage.mock.calls.map(([message]) => message);
+    const [probe, first, ...polls] = sendMessage.mock.calls.map(([message]) => message);
+    expect(probe).toEqual({ type: capability, payload: { requestId: first.payload.requestId } });
     expect(first.type).toBe('DOWNLOAD_ARCHIVE_REQUEST');
     expect(polls.length).toBeGreaterThan(0);
     for (const poll of polls) {
@@ -718,6 +805,7 @@ it.each(['cancel reply first', 'ordinary reply first', 'terminal before Stop'] a
     const dispatched = Promise.withResolvers<unknown>();
     sendMessage
       .mockReset()
+      .mockImplementationOnce(supported)
       .mockImplementation(
         (message: DownloadBlobStatusRequestMessage | DownloadBlobUrlRequestMessage) => {
           if (message.type === 'DOWNLOAD_ARCHIVE_REQUEST') {
@@ -751,7 +839,7 @@ it.each(['cancel reply first', 'ordinary reply first', 'terminal before Stop'] a
         heldStatus.resolve(terminal('complete'));
         expect(await outcome).toBeUndefined();
         abort.abort();
-        expect(sendMessage).toHaveBeenCalledTimes(2);
+        expect(sendMessage).toHaveBeenCalledTimes(3);
       } else {
         abort.abort();
         expect(await outcome).toMatchObject({ name: 'AbortError' });

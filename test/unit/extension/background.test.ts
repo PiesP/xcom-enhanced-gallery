@@ -1058,6 +1058,23 @@ describe('background native archive handoff', () => {
     await import('@extension/background');
   });
 
+  it('advertises archive support only to verified content tabs without reserving a download', async () => {
+    const requestId = freshRequestId();
+    const message = { type: 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST', payload: { requestId } };
+    await expect(sendMessage(message, owner)).resolves.toEqual({
+      success: true,
+      data: { requestId, archiveProtocol: 1 },
+    });
+    await expect(sendMessage(message, { id: owner.id })).resolves.toMatchObject({ success: false });
+    await expect(
+      sendMessage(message, { ...owner, url: 'https://example.org/' })
+    ).resolves.toMatchObject({ success: false });
+    expect(state.download).not.toHaveBeenCalled();
+    expect(state.searchDownload).not.toHaveBeenCalled();
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+    expect(state.storageValues['xeg.download-tracking.v1']).toBeUndefined();
+  });
+
   it.each([
     ['late cancellation', { error: 'USER_CANCELED' }, 'cancelled'],
     ['late failure', { error: 'NETWORK_FAILED' }, 'interrupted'],
