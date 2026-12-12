@@ -7,6 +7,7 @@ import { cp, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'vite-plus/test';
+import { readChromeWorkerPath } from '../../../tooling/vite/utils/chrome-worker.ts';
 import {
   extensionInventorySha256,
   hashInventoryFile,
@@ -360,7 +361,7 @@ test('same-version candidate requires the pinned complete extension inventory', 
       recursive: true,
     });
     const originalInventory = await extensionInventorySha256(extension);
-    const background = join(extension, 'background.js');
+    const background = join(extension, readChromeWorkerPath(extension));
     const backgroundBytes = await readFile(background);
     await rm(background);
     assert.notEqual(await extensionInventorySha256(extension), originalInventory);
