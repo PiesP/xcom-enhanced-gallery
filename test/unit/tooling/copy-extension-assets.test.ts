@@ -193,6 +193,23 @@ describe('copyExtensionAssetsPlugin', () => {
 });
 
 describe('Chrome worker output', () => {
+  it.skipIf(process.platform === 'win32')('rejects linked input before renaming the worker', () => {
+    const root = mkdtempSync(join(tmpdir(), 'xeg-worker-link-'));
+    try {
+      const template = join(projectRoot, 'extension/manifest.json');
+      const source = join(root, 'background.js');
+      symlinkSync(template, source);
+      expect(() => emitChromeWorker(root, template)).toThrow();
+      expect(readdirSync(root)).toEqual(['background.js']);
+      rmSync(source);
+      writeFileSync(source, 'export {};');
+      symlinkSync(template, join(root, 'manifest.json'));
+      expect(() => readChromeWorkerPath(root, true)).toThrow();
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   it('binds the emitted script to its bytes while leaving the source manifest untouched', () => {
     const root = mkdtempSync(join(tmpdir(), 'xeg-chrome-worker-'));
     try {

@@ -59,12 +59,13 @@ it('binds the current artifact and ignores a previous Gallery worker on the same
   }
 });
 
-it('copies both worker binding modules into the installation bundle', () => {
+it('copies worker binding modules and their file reader into the installation bundle', () => {
   const profile = JSON.parse(readFileSync(new URL('./profile.json', import.meta.url), 'utf8'));
   expect(profile.installation.assets).toEqual(
     expect.arrayContaining([
       'validation/windows/installed-chrome-worker.ts',
       'tooling/vite/utils/chrome-worker.ts',
+      'tooling/vite/utils/read-regular-file.ts',
     ])
   );
 });

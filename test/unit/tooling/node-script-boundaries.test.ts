@@ -31,6 +31,7 @@ const scripts = [
   'scripts/release/artifact-preflight.ts',
   'scripts/release/version.ts',
   'tooling/vite/utils/chrome-worker.ts',
+  'tooling/vite/utils/read-regular-file.ts',
   'tooling/vite/utils/distribution-licenses.ts',
   'tooling/vite/utils/extension-icons.ts',
   'tooling/vite/utils/userscript.ts',

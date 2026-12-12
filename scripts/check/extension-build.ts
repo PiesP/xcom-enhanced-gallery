@@ -6,10 +6,8 @@
 import { readChromeWorkerPath } from '../../tooling/vite/utils/chrome-worker.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import {
-  readDistributionNotices,
-  readRegularNoticeFile,
-} from '../../tooling/vite/utils/distribution-licenses.ts';
+import { readDistributionNotices } from '../../tooling/vite/utils/distribution-licenses.ts';
+import { readRegularFile } from '../../tooling/vite/utils/read-regular-file.ts';
 import {
   type ExtensionIconDeclaration,
   readExtensionIconDeclarations,
@@ -100,7 +98,7 @@ export function verifyExtensionBuild(): void {
       const output = resolve(root, distDir, notice.path);
       let bytes: Buffer;
       try {
-        bytes = readRegularNoticeFile(output);
+        bytes = readRegularFile(output);
       } catch (error: unknown) {
         const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
         fail(

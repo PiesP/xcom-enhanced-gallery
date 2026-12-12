@@ -2,18 +2,16 @@
 // Copyright (c) 2024-2026 PiesP
 
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readRegularFile } from './read-regular-file.ts';
 
 function workerName(bytes: Buffer): string {
   return `background-${createHash('sha256').update(bytes).digest('hex')}.js`;
 }
 
 function readManifest(path: string) {
-  if (!lstatSync(path).isFile()) {
-    throw new Error('Expected a regular Chrome manifest');
-  }
-  const manifest = JSON.parse(readFileSync(path, 'utf8')) as {
+  const manifest = JSON.parse(readRegularFile(path).toString('utf8')) as {
     background?: { service_worker?: unknown; type?: unknown };
   };
   if (
@@ -33,7 +31,7 @@ export function emitChromeWorker(directory: string, template: string): void {
     throw new Error('Unexpected Chrome worker template');
   }
   const source = join(directory, path);
-  const name = workerName(readFileSync(source));
+  const name = workerName(readRegularFile(source));
   renameSync(source, join(directory, name));
   const output = { ...manifest, background: { ...manifest.background, service_worker: name } };
   writeFileSync(join(directory, 'manifest.json'), JSON.stringify(output, null, 2) + '\n');
@@ -52,7 +50,7 @@ export function readChromeWorkerPath(directory: string, allowLegacy = false): st
   if (workers.length !== 1 || workers[0]?.name !== path || !workers[0].isFile()) {
     throw new Error('Missing or ambiguous Chrome worker');
   }
-  const bytes = readFileSync(join(directory, path));
+  const bytes = readRegularFile(join(directory, path));
   if (bytes.length === 0 || (!legacy && workerName(bytes) !== path)) {
     throw new Error('Chrome worker digest mismatch');
   }
