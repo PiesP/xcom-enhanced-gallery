@@ -922,9 +922,18 @@ it.each(['cancel reply first', 'ordinary reply first', 'terminal before Stop'] a
   }
 );
 
-it.each(['complete', 'cancelled', 'interrupted'] as const)(
-  'accepts a late %s archive receipt after the next status lookup starts',
-  async (status) => {
+it.each([
+  'complete',
+  'cancelled',
+  'interrupted',
+  'held',
+  'wrong request',
+  'wrong URL',
+  'invalid ID',
+  'lost',
+] as const)(
+  'reconciles two archive status lookups when the first reply is %s',
+  async (scenario) => {
     vi.useFakeTimers();
     const objectUrl = 'blob:https://x.com/late-archive';
     vi.spyOn(URL, 'createObjectURL').mockReturnValue(objectUrl);
@@ -960,14 +969,38 @@ it.each(['complete', 'cancelled', 'interrupted'] as const)(
       expect(outcome).not.toHaveBeenCalled();
       expect(release).not.toHaveBeenCalled();
 
-      const data = { requestId, objectUrl, downloadId: 1404, status };
-      first.resolve({ success: status === 'complete', data });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(outcome).toHaveBeenCalledExactlyOnceWith(
-        status === 'interrupted' ? 'Browser archive download was interrupted' : status
-      );
+      const data = { requestId, objectUrl, downloadId: 1404, status: 'complete' };
+      const terminal =
+        scenario === 'complete' || scenario === 'interrupted' || scenario === 'cancelled';
+      if (terminal) {
+        first.resolve({ success: true, data: { ...data, status: scenario } });
+      } else {
+        if (scenario === 'lost') {
+          first.reject(new Error('Worker stopped'));
+        } else if (scenario !== 'held') {
+          const mismatch = {
+            'wrong request': { requestId: 'peer' },
+            'wrong URL': { objectUrl: objectUrl + '-peer' },
+            'invalid ID': { downloadId: 0 },
+          }[scenario];
+          first.resolve({ success: true, data: { ...data, ...mismatch } });
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(outcome).not.toHaveBeenCalled();
+        second.resolve({ success: true, data });
+      }
+      await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+      const expected =
+        scenario === 'interrupted'
+          ? 'Browser archive download was interrupted'
+          : scenario === 'cancelled'
+            ? 'cancelled'
+            : 'complete';
+      expect(outcome).toHaveBeenCalledExactlyOnceWith(expected);
       await pending;
-      second.resolve({ success: true, data: { ...data, status: 'complete' } });
+      expect(release).toHaveBeenCalledOnce();
+      const remaining = terminal ? second : first;
+      remaining.resolve({ success: true, data: { ...data, status: 'cancelled' } });
       await vi.advanceTimersByTimeAsync(10_000);
       expect(sendMessage).toHaveBeenCalledTimes(4);
       expect(revoke).toHaveBeenCalledExactlyOnceWith(objectUrl);

@@ -410,11 +410,14 @@ export class DownloadOrchestrator {
   ): Promise<{ success: boolean; error?: string }> {
     const adapter = getDownloadAdapter();
     try {
+      // A timed-out browser message can outlive a later terminal receipt.
+      // Its release callback must not keep the archive payload reachable.
+      const { lease } = blob;
       await adapter.downloadBlob(
         blob.value,
         filename,
         signal,
-        () => blob.lease.release(),
+        () => lease.release(),
         archiveOperationKey
       );
       return { success: true };
