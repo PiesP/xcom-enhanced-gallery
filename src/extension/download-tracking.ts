@@ -325,7 +325,20 @@ export class DownloadTrackingStore {
         await this.persist();
       } catch (error: unknown) {
         this.liveOwnedAllocations.delete(requestId);
-        throw error;
+        if (route !== 'blob') {
+          throw error;
+        }
+
+        // The caller cannot dispatch while registration is awaiting storage.
+        // Retire this exact reservation before the queued status lookup resumes.
+        const terminalAt = this.now();
+        const terminal =
+          stopped || isArchiveStopped?.() === true
+            ? stopUnallocatedArchive(record, terminalAt)
+            : { ...record, terminalState: 'never-started' as const, terminalAt };
+        this.records.set(requestId, terminal);
+        await this.persist();
+        return 'never-started';
       }
       return stopped ? 'never-started' : 'new';
     });

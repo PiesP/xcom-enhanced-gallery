@@ -245,6 +245,84 @@ describe('DownloadTrackingStore', () => {
     );
   });
 
+  it.each([true, false])(
+    'durably retires a refused fresh archive registration with Stop=%s',
+    async (stopped) => {
+      const worker = createStorage();
+      const first = new DownloadTrackingStore(worker.storage);
+      const peerHash = 'b'.repeat(64);
+      await first.registerOwnedRequest('peer', 2, peerHash, 'blob');
+      await first.bindOwnedDownload('peer', 42, 2, peerHash, undefined, 'blob');
+      await first.markOwnedTerminal('peer', 'complete', 'blob');
+      const peer = first.get('peer');
+      const pendingWrite = Promise.withResolvers<void>();
+      const writeStarted = Promise.withResolvers<void>();
+      const set = worker.storage.set;
+      worker.storage.set = () => {
+        worker.storage.set = set;
+        writeStarted.resolve();
+        return pendingWrite.promise;
+      };
+      let cancelled = false;
+
+      const registration = first.registerOwnedRequest(
+        'refused',
+        1,
+        urlHash,
+        'blob',
+        () => cancelled
+      );
+      const result = expect(registration).resolves.toBe('never-started');
+      await writeStarted.promise;
+      cancelled = stopped;
+      const stop = stopped
+        ? first.requestOwnedCancellation('refused', 1, urlHash, 'blob')
+        : undefined;
+      pendingWrite.reject(new Error('transient write failure'));
+
+      await result;
+      if (stop) {
+        expect(await stop).toBe(true);
+      }
+      const restored = new DownloadTrackingStore(worker.storage);
+      await restored.ready();
+      expect(restored.get('refused')).toMatchObject({
+        route: 'blob',
+        ownerTabId: 1,
+        urlHash,
+        cancellationRequested: stopped,
+        terminalState: 'never-started',
+      });
+      expect(restored.get('refused')?.downloadId).toBeUndefined();
+      expect(restored.get('peer')).toEqual(peer);
+      expect(await restored.registerOwnedRequest('refused', 1, urlHash, 'blob')).toBe('existing');
+    }
+  );
+
+  it('does not acknowledge a durable archive transition if recovery storage also refuses', async () => {
+    const worker = createStorage();
+    const store = new DownloadTrackingStore(worker.storage);
+    const set = worker.storage.set;
+    worker.storage.set = async () => {
+      throw new Error('quota exceeded');
+    };
+
+    await expect(
+      store.registerOwnedRequest('refused', 1, urlHash, 'blob', () => false)
+    ).rejects.toThrow('Download tracking storage write failed: quota exceeded');
+    expect(store.hasLiveAllocation('refused')).toBe(false);
+    expect(worker.values).toEqual({});
+
+    worker.storage.set = set;
+    await store.reload();
+    const restored = new DownloadTrackingStore(worker.storage);
+    await restored.ready();
+    expect(restored.get('refused')).toMatchObject({
+      cancellationRequested: false,
+      terminalState: 'never-started',
+    });
+  });
+
   it('preserves storage contents across a read failure and retries later', async () => {
     const worker = createStorage();
     worker.values['xeg.download-tracking.v1'] = {
