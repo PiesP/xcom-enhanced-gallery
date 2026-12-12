@@ -704,8 +704,14 @@ async function recoverUnboundArchive(
 // Unpacked extensions can receive onInstalled without onStartup on relaunch.
 // Keep ordinary worker wakes out of the closed-owner recovery path.
 async function restoreAfterBrowserEvent(): Promise<void> {
-  await restoreTrackedDownloads();
-  await recoverClosedArchiveTerminals();
+  try {
+    await restoreTrackedDownloads();
+    await recoverClosedArchiveTerminals();
+  } catch (error) {
+    log.warn('download-tracking-lifecycle-restore-failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 // Never grant cancellation authority or bind an active item on this path.

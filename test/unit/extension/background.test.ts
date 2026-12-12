@@ -1271,6 +1271,22 @@ describe('background native archive handoff', () => {
     }
   );
 
+  it('contains a shared restore failure on install and retries on startup', async () => {
+    vi.resetModules();
+    const { browserApi } = await import('@platform/chrome-runtime');
+    const read = vi.mocked(browserApi.storage.local.get);
+    const pending = deferred<Record<string, unknown>>();
+    read.mockClear().mockReturnValueOnce(pending.promise);
+    await import('@extension/background');
+    const installed = state.installedListener?.({ reason: 'install' });
+    pending.reject(new Error('storage unavailable'));
+    await expect(installed).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+    await state.startupListener?.();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+  });
+
   it.each([
     'complete',
     'interrupted',
