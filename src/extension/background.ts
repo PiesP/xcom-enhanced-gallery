@@ -929,6 +929,7 @@ async function inspectArchiveDownload(
       return unknown;
     }
     if (record.terminalState !== undefined) {
+      downloadTracking.repairArchiveTerminal(requestId, record);
       return archiveStatus(identity, record.terminalState, record.downloadId);
     }
     if (identity.cancelRequested) {
@@ -997,6 +998,7 @@ async function inspectArchiveDownload(
       return unknown;
     }
     if (bound.terminalState) {
+      downloadTracking.repairArchiveTerminal(requestId, bound);
       return archiveStatus(identity, bound.terminalState, downloadId);
     }
     const cancellationRequested = identity.cancelRequested || bound.cancellationRequested;

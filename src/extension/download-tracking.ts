@@ -320,6 +320,7 @@ export class DownloadTrackingStore {
   private operationQueue: Promise<void> = Promise.resolve();
   private loaded = false;
   private readonly dirty = new Set<string>();
+  private pendingArchiveTerminal: PersistedDownloadRecord | undefined;
 
   constructor(
     private readonly storage: Pick<MV3StorageAdapter, 'get' | 'getMany' | 'set'>,
@@ -611,7 +612,12 @@ export class DownloadTrackingStore {
       ) {
         return false;
       }
-      this.setRecord(requestId, { ...current, terminalState, terminalAt: this.now() });
+      const terminal = { ...current, terminalState, terminalAt: this.now() };
+      this.setRecord(requestId, terminal);
+      // A verified status read can race even the first in-flight write.
+      if (route === 'blob' && current.downloadId !== undefined) {
+        this.pendingArchiveTerminal = terminal;
+      }
       try {
         await this.persist();
       } catch (error) {
@@ -623,6 +629,25 @@ export class DownloadTrackingStore {
         await this.persist();
       }
       return true;
+    });
+  }
+
+  /** The owner stops polling on a terminal reply. Never delay that reply on storage. */
+  repairArchiveTerminal(requestId: string, observed: PersistedDownloadRecord): void {
+    if (observed !== this.pendingArchiveTerminal || this.records.get(requestId) !== observed) {
+      return;
+    }
+    // Consume the opportunity before enqueueing so concurrent reads cannot add retries.
+    this.pendingArchiveTerminal = undefined;
+    void this.enqueue(async () => {
+      if (
+        this.records.get(requestId) === observed &&
+        this.dirty.has(ARCHIVE_TRACKING_STORAGE_KEY)
+      ) {
+        await this.persist();
+      }
+    }).catch(() => {
+      // persist already reported the failure. Keep the dirty snapshot for the next mutation.
     });
   }
 
@@ -818,6 +843,9 @@ export class DownloadTrackingStore {
         );
         await this.storage.set(key, snapshot);
         this.dirty.delete(key);
+        if (archive) {
+          this.pendingArchiveTerminal = undefined;
+        }
       }
     } catch (error: unknown) {
       this.reportStorageError('write', error);

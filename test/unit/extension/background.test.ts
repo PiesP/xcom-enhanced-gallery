@@ -1062,6 +1062,78 @@ describe('background native archive handoff', () => {
     await state.startupListener?.();
   });
 
+  it.each(['recover', 'reject', 'stall'])(
+    'offers one nonblocking repair on the verified archive terminal read (%s)',
+    async (mode) => {
+      const requestId = freshRequestId();
+      const completion = deferred<void>();
+      const held = deferred<void>();
+      const native = { id: 1902, url: objectUrl, byExtensionId: owner.id, state: 'complete' };
+      state.download.mockResolvedValueOnce(native.id);
+      state.waitForDownloadComplete.mockReturnValueOnce(completion.promise);
+      state.searchDownload.mockResolvedValue([native]);
+      const { browserApi } = await import('@platform/chrome-runtime');
+      const write = vi.mocked(browserApi.storage.local.set);
+      const pending = sendMessage(request(requestId), owner);
+      try {
+        await vi.waitFor(() => expect(state.waitForDownloadComplete).toHaveBeenCalledOnce());
+        write.mockClear();
+        state.storageSetError = new Error('storage refused');
+        state.storageSetFailuresRemaining = 2;
+        completion.resolve();
+        await expect(pending).resolves.toMatchObject({ data: { status: 'unknown' } });
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(state.storageValues[archiveStorageKey]).not.toHaveProperty([
+          requestId,
+          'terminalState',
+        ]);
+        state.searchDownload.mockClear();
+        for (const reply of [
+          await sendMessage(status(requestId), peer),
+          await sendMessage(status(requestId, false, objectUrl + '-wrong'), owner),
+        ]) {
+          expect(reply).toMatchObject({ data: { status: 'unknown' } });
+        }
+        expect(write).toHaveBeenCalledTimes(2);
+        if (mode === 'reject') {
+          state.storageSetError = new Error('third refusal');
+        }
+        if (mode === 'stall') {
+          write.mockReturnValueOnce(held.promise);
+        }
+        const replies = await Promise.all([
+          sendMessage(status(requestId), owner),
+          sendMessage(status(requestId, true), owner),
+        ]);
+        for (const reply of replies) {
+          expect(reply).toMatchObject({ data: { status: 'complete', downloadId: native.id } });
+        }
+        await sendMessage(status(requestId), owner);
+        expect(write).toHaveBeenCalledTimes(3);
+        expect(write.mock.calls[2]).toEqual(write.mock.calls[0]);
+        expect(state.storageValues[sharedStorageKey]).toBeUndefined();
+        if (mode === 'recover') {
+          expect(state.storageValues[archiveStorageKey]).toHaveProperty(
+            [requestId, 'terminalState'],
+            'complete'
+          );
+        } else {
+          expect(state.storageValues[archiveStorageKey]).not.toHaveProperty([
+            requestId,
+            'terminalState',
+          ]);
+        }
+        expect(state.download).toHaveBeenCalledOnce();
+        expect(state.cancelDownload).not.toHaveBeenCalled();
+        expect(state.searchDownload).not.toHaveBeenCalled();
+      } finally {
+        completion.resolve();
+        held.resolve();
+        await pending;
+      }
+    }
+  );
+
   it('advertises archive support only to verified content tabs without reserving a download', async () => {
     const requestId = freshRequestId();
     const message = { type: 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST', payload: { requestId } };

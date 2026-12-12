@@ -314,6 +314,50 @@ describe('DownloadTrackingStore', () => {
     });
   });
 
+  it.each([0, 1, 2])(
+    'serializes a status read during the first terminal write with %i refusals',
+    async (failures) => {
+      const worker = createStorage();
+      const store = new DownloadTrackingStore(worker.storage);
+      await store.registerOwnedRequest('save', 2, urlHash, 'blob');
+      await store.bindOwnedDownload('save', 42, 2, urlHash, undefined, 'blob');
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const repaired = Promise.withResolvers<void>();
+      const set = worker.storage.set;
+      const writes: string[] = [];
+      worker.storage.set = async (key, value) => {
+        writes.push(key);
+        started.resolve();
+        await release.promise;
+        if (writes.length <= failures) {
+          throw new Error('write refused');
+        }
+        await set(key, value);
+        repaired.resolve();
+      };
+      const mark = store.markOwnedTerminal('save', 'interrupted', 'blob');
+      await started.promise;
+      const observed = store.get('save');
+      if (!observed) {
+        throw new Error('missing terminal');
+      }
+      store.repairArchiveTerminal('save', observed);
+      store.repairArchiveTerminal('save', observed);
+      expect(writes).toEqual([ARCHIVE_KEY]);
+      release.resolve();
+      if (failures === 2) {
+        await expect(mark).rejects.toThrow('write refused');
+      } else {
+        await expect(mark).resolves.toBe(true);
+      }
+      await repaired.promise;
+      await store.ready();
+      expect(writes).toEqual(Array.from({ length: failures + 1 }, () => ARCHIVE_KEY));
+      expect(worker.values[ARCHIVE_KEY]).toEqual({ save: observed });
+    }
+  );
+
   it.each([1, 2])('bounds the retry after %i failed archive terminal writes', async (failures) => {
     const worker = createStorage();
     const store = new DownloadTrackingStore(worker.storage);
