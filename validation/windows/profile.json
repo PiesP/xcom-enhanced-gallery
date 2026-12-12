@@ -49,6 +49,8 @@
       "validation/windows/extension-native-loopback.ts",
       "validation/windows/filename-decision-control.ts",
       "validation/windows/filename-correlation.ts",
+      "validation/windows/installed-chrome-worker.ts",
+      "tooling/vite/utils/chrome-worker.ts",
       "validation/windows/live-filename-target.ts",
       "validation/windows/live-original-fetch.ts",
       "validation/windows/userscript-live-output.ts",

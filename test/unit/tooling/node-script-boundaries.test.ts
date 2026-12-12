@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
@@ -29,6 +30,7 @@ const scripts = [
   'scripts/release/build-all.ts',
   'scripts/release/artifact-preflight.ts',
   'scripts/release/version.ts',
+  'tooling/vite/utils/chrome-worker.ts',
   'tooling/vite/utils/distribution-licenses.ts',
   'tooling/vite/utils/extension-icons.ts',
   'tooling/vite/utils/userscript.ts',
@@ -66,18 +68,24 @@ function firefoxManifest(version = '2.3.3'): string {
   });
 }
 
+const workerName = `background-${createHash('sha256').update('background').digest('hex')}.js`;
+const chromeManifest = JSON.stringify({
+  version: '2.3.3',
+  icons: { 128: 'icons/icon-128x128.png' },
+  background: { service_worker: workerName, type: 'module' },
+});
+
 function releaseFixture(root: string): { bin: string; calls: string } {
   for (const dir of ['dist', 'dist-extension', 'dist-extension-firefox', 'release-bundle']) {
     mkdirSync(join(root, dir));
   }
   writeFileSync(join(root, 'dist/xcom-enhanced-gallery.user.js'), `${releaseHeader()}\nscript`);
   writeFileSync(join(root, 'dist/xcom-enhanced-gallery.meta.js'), `${releaseHeader()}\n`);
+  writeFileSync(join(root, 'dist-extension', workerName), 'background');
   for (const dir of ['dist-extension', 'dist-extension-firefox']) {
     writeFileSync(
       join(root, dir, 'manifest.json'),
-      dir === 'dist-extension-firefox'
-        ? `${firefoxManifest()}\n`
-        : '{"version":"2.3.3","icons":{"128":"icons/icon-128x128.png"}}\n'
+      dir === 'dist-extension-firefox' ? `${firefoxManifest()}\n` : chromeManifest
     );
   }
   writeFileSync(join(root, 'release-bundle/sentinel'), 'old bundle');
@@ -244,9 +252,7 @@ describe('Node script import boundary', () => {
     ) as {
       installation: { assets: string[] };
     };
-    for (const asset of profile.installation.assets.filter(
-      (path) => path.startsWith('validation/windows/') && /\.(?:ts|mjs)$/u.test(path)
-    )) {
+    for (const asset of profile.installation.assets.filter((path) => /\.(?:ts|mjs)$/u.test(path))) {
       const target = join(root, asset);
       mkdirSync(dirname(target), { recursive: true });
       copyFileSync(join(sourceRoot, asset), target);
@@ -360,8 +366,8 @@ describe('Node script import boundary', () => {
     const dist = join(root, 'dist-extension');
     mkdirSync(join(dist, 'icons'), { recursive: true });
     writeFileSync(join(dist, 'content.js'), '(function() {})();\n');
-    writeFileSync(join(dist, 'background.js'), 'background');
-    writeFileSync(join(dist, 'manifest.json'), '{"icons":{"128":"icons/icon-128x128.png"}}');
+    writeFileSync(join(dist, workerName), 'background');
+    writeFileSync(join(dist, 'manifest.json'), chromeManifest);
     writeFileSync(join(dist, 'icons/icon-128x128.png'), 'icon');
     for (const path of DISTRIBUTION_NOTICE_PATHS) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -591,12 +597,14 @@ describe('Node script import boundary', () => {
     const { root, command } = fixture();
     const { bin, calls } = releaseFixture(root);
     mkdirSync(join(root, 'dist-extension/legacy'));
+    copyFileSync(join(root, 'dist-extension/manifest.json'), join(bin, 'fixture-manifest'));
+    copyFileSync(join(root, 'dist-extension', workerName), join(bin, workerName));
     writeFileSync(join(root, 'dist-extension/legacy/stale.js'), 'stale Chrome build');
     writeFileSync(join(root, 'dist/xcom-enhanced-gallery.dev.user.js'), 'dev userscript');
     const vp = join(bin, 'vp');
     writeFileSync(
       vp,
-      '#!/bin/sh\nif [ "$1" = "exec" ]; then printf "12.15.0\\n"; exit 0; fi\ncase "$2" in\n  build:ci) test -f dist-extension/legacy/stale.js || exit 11 ;;\n  build:extension:ci) test ! -e dist-extension || exit 12; mkdir dist-extension; printf "{\\"version\\":\\"2.3.3\\"}\\n" > dist-extension/manifest.json; printf fresh > dist-extension/content.js ;;\nesac\nfor file in reports/modules-*.json; do sed -i "s/fixture-run/$XCOM_FOOTPRINT_RUN_ID/g" "$file"; done\n'
+      '#!/bin/sh\nif [ "$1" = "exec" ]; then printf "12.15.0\\n"; exit 0; fi\ncase "$2" in\n  build:ci) test -f dist-extension/legacy/stale.js || exit 11 ;;\n  build:extension:ci) test ! -e dist-extension || exit 12; mkdir dist-extension; cp bin/fixture-manifest dist-extension/manifest.json; cp bin/background-*.js dist-extension/; printf fresh > dist-extension/content.js ;;\nesac\nfor file in reports/modules-*.json; do sed -i "s/fixture-run/$XCOM_FOOTPRINT_RUN_ID/g" "$file"; done\n'
     );
     chmodSync(vp, 0o755);
     writeFileSync(join(bin, 'zip'), '#!/bin/sh\nfind . -type f -print | sort > "$3"\n');
@@ -610,7 +618,11 @@ describe('Node script import boundary', () => {
     const report = JSON.parse(
       readFileSync(join(root, 'reports/production-footprint.json'), 'utf8')
     ) as { files: { chrome: { path: string }[] } };
-    expect(report.files.chrome.map((file) => file.path)).toEqual(['content.js', 'manifest.json']);
+    expect(report.files.chrome.map((file) => file.path)).toEqual([
+      workerName,
+      'content.js',
+      'manifest.json',
+    ]);
 
     const prepare = command('scripts/release/prepare.ts', [], releaseEnv(root, bin, calls));
     expect(prepare.status, prepare.stderr).toBe(0);
@@ -827,7 +839,7 @@ describe('Node script import boundary', () => {
     [
       'invalid Chrome manifest',
       'dist-extension/manifest.json',
-      '{"version":"2.3.3","icons":{"128":"icons/icon-128x128.png"}}',
+      chromeManifest,
       '{',
       'Could not read extension manifest',
     ],
@@ -876,6 +888,45 @@ describe('Node script import boundary', () => {
     expect(readFileSync(join(root, 'release-bundle/sentinel'), 'utf8')).toBe('old bundle');
     expect(existsSync(join(root, 'zip-calls'))).toBe(false);
   });
+
+  it.each(['changed', 'extra', 'legacy', 'missing', 'traversal'])(
+    'rejects %s Chrome worker before replacing an existing ZIP',
+    (fault) => {
+      const { root, command } = fixture();
+      const { bin, calls } = releaseFixture(root);
+      const dir = join(root, 'dist-extension');
+      const original = join(dir, workerName);
+      const zip = join(root, 'dist/extension-chrome-v2.3.3.zip');
+      writeFileSync(zip, 'previous archive');
+      if (fault === 'changed') {
+        writeFileSync(original, 'other');
+      }
+      if (fault === 'extra') {
+        writeFileSync(join(dir, `background-${'a'.repeat(64)}.js`), 'old');
+      }
+      if (fault === 'missing') {
+        rmSync(original);
+      }
+      if (fault === 'legacy') {
+        writeFileSync(join(dir, 'background.js'), 'old');
+      }
+      if (fault === 'traversal') {
+        writeFileSync(
+          join(dir, 'manifest.json'),
+          chromeManifest.replace(workerName, '../' + workerName)
+        );
+      }
+      const result = command(
+        'scripts/release/package-extension.ts',
+        [],
+        releaseEnv(root, bin, calls)
+      );
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('Chrome worker');
+      expect(readFileSync(zip, 'utf8')).toBe('previous archive');
+      expect(existsSync(join(root, 'zip-calls'))).toBe(false);
+    }
+  );
 
   it('preserves the package CLI missing-build diagnostic', () => {
     const { command } = fixture();

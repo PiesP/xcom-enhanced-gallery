@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -14,6 +15,10 @@ import { join, resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
 import { copyExtensionAssetsPlugin } from '../../../tooling/vite/plugins/copy-extension-assets.ts';
+import {
+  emitChromeWorker,
+  readChromeWorkerPath,
+} from '../../../tooling/vite/utils/chrome-worker.ts';
 import { DISTRIBUTION_NOTICE_PATHS } from '../../../tooling/vite/utils/distribution-licenses.ts';
 
 const projectRoot = resolve(import.meta.dirname, '../../..');
@@ -187,13 +192,52 @@ describe('copyExtensionAssetsPlugin', () => {
   });
 });
 
+describe('Chrome worker output', () => {
+  it('binds the emitted script to its bytes while leaving the source manifest untouched', () => {
+    const root = mkdtempSync(join(tmpdir(), 'xeg-chrome-worker-'));
+    try {
+      const template = join(projectRoot, 'extension/manifest.json');
+      const original = readFileSync(template, 'utf8');
+      const emit = (name: string, code: string) => {
+        const dir = join(root, name);
+        write(dir, 'background.js', code);
+        emitChromeWorker(dir, template);
+        const path = readChromeWorkerPath(dir);
+        expect(path).toBe(`background-${createHash('sha256').update(code).digest('hex')}.js`);
+        expect(readFileSync(join(dir, path), 'utf8')).toBe(code);
+        expect(existsSync(join(dir, 'background.js'))).toBe(false);
+        const manifest = JSON.parse(original);
+        manifest.background.service_worker = path;
+        expect(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'))).toEqual(manifest);
+        return path;
+      };
+      const first = emit('a', 'export {};');
+      expect(emit('repeat', 'export {};')).toBe(first);
+      expect(emit('changed', 'export {};\n')).not.toBe(first);
+      expect(readFileSync(template, 'utf8')).toBe(original);
+      write(root, 'manifest.json', original);
+      write(root, 'background.js', 'legacy');
+      expect(() => readChromeWorkerPath(root)).toThrow('Invalid Chrome worker path');
+      expect(readChromeWorkerPath(root, true)).toBe('background.js');
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+});
+
 describe('extension build asset check', () => {
+  const worker = `background-${createHash('sha256').update('export {};').digest('hex')}.js`;
+  const background = { service_worker: worker, type: 'module' };
   it('requires canonical distribution notices alongside the built extension assets', () => {
     const outDir = mkdtempSync(join(tmpdir(), 'xeg-extension-check-notices-'));
     try {
       write(outDir, 'content.js', '(function() {})();');
-      write(outDir, 'background.js', 'export {};');
-      write(outDir, 'manifest.json', JSON.stringify({ icons: { 128: 'icons/icon-128x128.png' } }));
+      write(outDir, worker, 'export {};');
+      write(
+        outDir,
+        'manifest.json',
+        JSON.stringify({ background, icons: { 128: 'icons/icon-128x128.png' } })
+      );
       write(outDir, 'icons/icon-128x128.png', Uint8Array.from([128]));
       for (const path of DISTRIBUTION_NOTICE_PATHS) {
         write(outDir, path, readFileSync(join(projectRoot, path)));
@@ -234,11 +278,12 @@ describe('extension build asset check', () => {
 
     try {
       write(outDir, 'content.js', '(function() {})();');
-      write(outDir, 'background.js', 'export {};');
+      write(outDir, worker, 'export {};');
       write(
         outDir,
         'manifest.json',
         JSON.stringify({
+          background,
           icons: {
             16: 'icons/icon-16x16.png',
             128: 'icons/icon-128x128.png',
@@ -261,8 +306,12 @@ describe('extension build asset check', () => {
 
     try {
       write(outDir, 'content.js', '(function() {})();');
-      write(outDir, 'background.js', 'export {};');
-      write(outDir, 'manifest.json', JSON.stringify({ icons: { 128: 'icons/alternate-128.png' } }));
+      write(outDir, worker, 'export {};');
+      write(
+        outDir,
+        'manifest.json',
+        JSON.stringify({ background, icons: { 128: 'icons/alternate-128.png' } })
+      );
       write(outDir, 'icons/alternate-128.png', Uint8Array.from([128]));
 
       const result = runExtensionBuildCheck(outDir);

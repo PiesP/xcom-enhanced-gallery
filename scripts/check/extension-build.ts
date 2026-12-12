@@ -3,6 +3,7 @@
 // Copyright (c) 2024-2026 PiesP
 
 /** Verify that an extension build contains classic IIFE content code and required assets. */
+import { readChromeWorkerPath } from '../../tooling/vite/utils/chrome-worker.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
@@ -60,7 +61,8 @@ export function verifyExtensionBuild(): void {
     );
   }
 
-  for (const file of ['background.js', 'manifest.json']) {
+  const firefox = resolve(root, distDir) === resolve(root, 'dist-extension-firefox');
+  for (const file of firefox ? ['background.js', 'manifest.json'] : ['manifest.json']) {
     if (!existsSync(resolve(root, distDir, file))) {
       fail(`${distDir}/${file} was not produced`);
     } else {
@@ -72,8 +74,10 @@ export function verifyExtensionBuild(): void {
   if (existsSync(manifestJson)) {
     try {
       icons = readExtensionIconDeclarations(manifestJson);
-      if (resolve(root, distDir) === resolve(root, 'dist-extension-firefox')) {
+      if (firefox) {
         assertFirefoxConsentManifestFile(manifestJson);
+      } else {
+        pass(`${readChromeWorkerPath(resolve(root, distDir))} verified`);
       }
     } catch (error: unknown) {
       fail(error instanceof Error ? error.message : String(error));

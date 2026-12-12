@@ -4,6 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { readChromeWorkerPath } from '../../tooling/vite/utils/chrome-worker.ts';
 import { readExtensionManifestVersion } from '../../tooling/vite/utils/extension-icons.ts';
 import { assertFirefoxConsentManifestFile } from '../check/firefox-manifest.ts';
 
@@ -44,6 +45,8 @@ export function packageExtensions(options?: {
     }
     if (name === 'firefox') {
       assertFirefoxConsentManifestFile(manifestPath);
+    } else {
+      readChromeWorkerPath(sourceDir);
     }
   }
 
