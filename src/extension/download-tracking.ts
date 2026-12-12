@@ -6,6 +6,8 @@ import type { StorageAdapter } from '@platform/types';
 import { isSafeFilename } from './message-validation';
 
 const DOWNLOAD_TRACKING_STORAGE_KEY = 'xeg.download-tracking.v1';
+// Older workers replace the shared snapshot without preserving unknown routes.
+const ARCHIVE_TRACKING_STORAGE_KEY = 'xeg.archive-tracking.v1';
 const OWNED_TERMINAL_TTL_MS = 10 * 60_000;
 const DIRECT_UNASSIGNED_TTL_MS = 10 * 60_000;
 export const MAX_RECORDS_PER_OWNED_ROUTE = 200;
@@ -195,6 +197,64 @@ function parseStoredRecords(
   return { records, needsPersistence };
 }
 
+/** Combine a previous writer's snapshot with the archive-only store.
+ * A repeated copy after interrupted migration is safe. Divergent owners
+ * must never replace a newer Stop, binding or terminal observation.
+ */
+function restoreTracking(
+  shared: unknown,
+  dedicated: unknown,
+  now: number,
+  live: ReadonlySet<string>
+) {
+  if (
+    dedicated !== undefined &&
+    (!isRecord(dedicated) ||
+      Object.values(dedicated).some((value) => !isRecord(value) || value.route !== 'blob'))
+  ) {
+    throw new Error('Invalid archive tracking storage');
+  }
+  const legacy = parseStoredRecords(shared, now, live);
+  const archives = parseStoredRecords(dedicated, now, live);
+  let migrate = false;
+  for (const [id, row] of legacy.records) {
+    const existing = archives.records.get(id);
+    if (existing) {
+      // Both records were constructed by the same canonical parser above.
+      if (JSON.stringify(existing) !== JSON.stringify(row)) {
+        throw new Error('Conflicting archive tracking records');
+      }
+    } else if (row.route === 'blob') {
+      for (const other of archives.records.values()) {
+        if (
+          row.urlHash === other.urlHash ||
+          (row.archiveNonce && row.archiveNonce === other.archiveNonce) ||
+          (row.downloadId !== undefined && row.downloadId === other.downloadId)
+        ) {
+          throw new Error('Conflicting archive tracking owners');
+        }
+      }
+      archives.records.set(id, row);
+      archives.needsPersistence = true;
+    }
+    if (row.route === 'blob') {
+      legacy.records.delete(id);
+      migrate = true;
+    }
+  }
+  // A legacy cancellation uses only its native ID. Never let it target a
+  // different request whose archive requires owner and URL verification.
+  const nativeIds = new Set(Array.from(archives.records.values(), (record) => record.downloadId));
+  for (const record of legacy.records.values()) {
+    if (record.downloadId !== undefined && nativeIds.has(record.downloadId)) {
+      throw new Error('Conflicting native download ownership');
+    }
+  }
+  // Existing obligations can span generations. Enforce capacity on new
+  // admission while allowing Stop and orphan recovery for every prior row.
+  return { legacy, archives, migrate };
+}
+
 function isExpiredPreIdCancellation(record: PersistedDownloadRecord, nowMs: number): boolean {
   return (
     record.route === undefined &&
@@ -219,9 +279,8 @@ function stopUnallocatedArchive(
 }
 
 /**
- * Persists only the request-to-download relationship and cancellation intent.
- * Runtime ownership and completion observers remain process-local; a new MV3
- * worker can rebuild those from this small recoverable record.
+ * Persists owner identity, native bindings, cancellation and terminal receipts.
+ * Live allocations and completion observers remain local to the current worker.
  */
 export class DownloadTrackingStore {
   private readonly records = new Map<string, PersistedDownloadRecord>();
@@ -229,7 +288,7 @@ export class DownloadTrackingStore {
   private readonly liveOwnedAllocations = new Set<string>();
   private operationQueue: Promise<void> = Promise.resolve();
   private loaded = false;
-  private dirty = false;
+  private readonly dirty = new Set<string>();
 
   constructor(
     private readonly storage: StorageAdapter,
@@ -247,13 +306,13 @@ export class DownloadTrackingStore {
     return this.enqueue(async () => {
       // A failed write leaves the in-memory snapshot newer than storage. Do
       // not replace it with an older read while the state is still dirty.
-      if (this.dirty) {
+      if (this.dirty.size > 0) {
         await this.persist();
         return this.entries();
       }
 
       await this.loadFromStorage();
-      if (this.dirty) {
+      if (this.dirty.size > 0) {
         await this.persist();
       }
       return this.entries();
@@ -281,7 +340,7 @@ export class DownloadTrackingStore {
         throw new Error('Download request ownership mismatch');
       }
       if (!this.records.has(requestId)) {
-        this.records.set(requestId, { cancellationRequested: false });
+        this.setRecord(requestId, { cancellationRequested: false });
         await this.persist();
       }
     });
@@ -297,7 +356,7 @@ export class DownloadTrackingStore {
   ): Promise<'new' | 'never-started' | 'cancelled' | 'existing' | 'wrong-owner' | 'capacity'> {
     return this.enqueue(async () => {
       await this.ensureLoaded();
-      this.pruneOwnedRecords();
+      this.pruneOwnedRecords(route);
       const current = this.records.get(requestId);
       if (current !== undefined) {
         if (
@@ -332,7 +391,7 @@ export class DownloadTrackingStore {
       };
       // Check Stop at the serialized write boundary, including time spent waiting for the store.
       const stopped = route === 'blob' && isArchiveStopped?.() === true;
-      this.records.set(requestId, stopped ? stopUnallocatedArchive(record, now) : record);
+      this.setRecord(requestId, stopped ? stopUnallocatedArchive(record, now) : record);
       if (!stopped) {
         this.liveOwnedAllocations.add(requestId);
       }
@@ -351,7 +410,7 @@ export class DownloadTrackingStore {
           stopped || isArchiveStopped?.() === true
             ? stopUnallocatedArchive(record, terminalAt)
             : { ...record, terminalState: 'never-started' as const, terminalAt };
-        this.records.set(requestId, terminal);
+        this.setRecord(requestId, terminal);
         await this.persist();
         return 'never-started';
       }
@@ -386,7 +445,7 @@ export class DownloadTrackingStore {
       ) {
         return false;
       }
-      this.records.set(requestId, stopUnallocatedArchive(current, this.now()));
+      this.setRecord(requestId, stopUnallocatedArchive(current, this.now()));
       await this.persist();
       return true;
     });
@@ -418,7 +477,7 @@ export class DownloadTrackingStore {
         downloadId,
         ...(isSafeFilename(requestedFilename) ? { requestedFilename } : {}),
       };
-      this.records.set(requestId, updated);
+      this.setRecord(requestId, updated);
       await this.persist();
       return current.cancellationRequested;
     });
@@ -432,7 +491,7 @@ export class DownloadTrackingStore {
   ): Promise<boolean> {
     return this.enqueue(async () => {
       await this.ensureLoaded();
-      this.pruneOwnedRecords();
+      this.pruneOwnedRecords(route);
       const current = this.records.get(requestId);
       if (
         current !== undefined &&
@@ -453,7 +512,7 @@ export class DownloadTrackingStore {
           return false;
         }
       }
-      this.records.set(requestId, {
+      this.setRecord(requestId, {
         ...current,
         route,
         ownerTabId,
@@ -495,7 +554,7 @@ export class DownloadTrackingStore {
           return;
         }
       }
-      this.records.set(requestId, {
+      this.setRecord(requestId, {
         ...observed,
         downloadId,
         terminalState,
@@ -521,7 +580,7 @@ export class DownloadTrackingStore {
       ) {
         return false;
       }
-      this.records.set(requestId, { ...current, terminalState, terminalAt: this.now() });
+      this.setRecord(requestId, { ...current, terminalState, terminalAt: this.now() });
       await this.persist();
       return true;
     });
@@ -537,7 +596,7 @@ export class DownloadTrackingStore {
       const cancellationRequested =
         current?.cancellationRequested === true && !isExpiredPreIdCancellation(current, this.now());
       const { cancellationRequestedAt: priorCancellationAt, ...retained } = current ?? {};
-      this.records.set(requestId, {
+      this.setRecord(requestId, {
         ...retained,
         downloadId,
         cancellationRequested,
@@ -563,7 +622,7 @@ export class DownloadTrackingStore {
         !isExpiredPreIdCancellation(current, this.now())
           ? current.cancellationRequestedAt
           : this.now();
-      this.records.set(requestId, {
+      this.setRecord(requestId, {
         ...current,
         ...(current?.downloadId === undefined ? {} : { downloadId: current.downloadId }),
         cancellationRequested: true,
@@ -576,7 +635,7 @@ export class DownloadTrackingStore {
   async remove(requestId: string): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded();
-      if (this.records.get(requestId)?.route !== undefined || !this.records.delete(requestId)) {
+      if (this.records.get(requestId)?.route !== undefined || !this.deleteRecord(requestId)) {
         return;
       }
       await this.persist();
@@ -595,7 +654,7 @@ export class DownloadTrackingStore {
           this.records.get(requestId) === observed &&
           !this.liveOwnedAllocations.has(requestId)
         ) {
-          changed = this.records.delete(requestId) || changed;
+          changed = this.deleteRecord(requestId) || changed;
         }
       }
       if (changed) {
@@ -604,10 +663,10 @@ export class DownloadTrackingStore {
     });
   }
 
-  private pruneOwnedRecords(): void {
+  private pruneOwnedRecords(route: OwnedDownloadRoute): void {
     const now = this.now();
     for (const [requestId, record] of this.records) {
-      if (record.route === undefined) {
+      if (record.route !== route) {
         continue;
       }
       const expiredTerminal =
@@ -619,7 +678,7 @@ export class DownloadTrackingStore {
         record.createdAt !== undefined &&
         now - record.createdAt >= DIRECT_UNASSIGNED_TTL_MS;
       if ((expiredTerminal || expiredUnassigned) && !this.liveOwnedAllocations.has(requestId)) {
-        this.records.delete(requestId);
+        this.deleteRecord(requestId);
       }
     }
   }
@@ -628,33 +687,91 @@ export class DownloadTrackingStore {
     if (!this.loaded) {
       await this.loadFromStorage();
     }
-    if (this.dirty) {
+    if (this.dirty.size > 0) {
       await this.persist();
     }
   }
 
+  private setRecord(id: string, record: PersistedDownloadRecord): void {
+    this.records.set(id, record);
+    this.dirty.add(
+      record.route === 'blob' ? ARCHIVE_TRACKING_STORAGE_KEY : DOWNLOAD_TRACKING_STORAGE_KEY
+    );
+  }
+
+  private deleteRecord(id: string): boolean {
+    const record = this.records.get(id);
+    if (!record) {
+      return false;
+    }
+    this.dirty.add(
+      record.route === 'blob' ? ARCHIVE_TRACKING_STORAGE_KEY : DOWNLOAD_TRACKING_STORAGE_KEY
+    );
+    return this.records.delete(id);
+  }
+
   private async loadFromStorage(): Promise<void> {
+    // Retry an interrupted migration from storage. Unlike a live allocation,
+    // no new native action has been admitted against the merged view yet.
+    this.loaded = false;
+    let operation: 'read' | 'write' = 'read';
     try {
-      const stored = await this.storage.get<unknown>(DOWNLOAD_TRACKING_STORAGE_KEY);
-      const parsed = parseStoredRecords(stored, this.now(), this.liveOwnedAllocations);
+      const shared = await this.storage.get<unknown>(DOWNLOAD_TRACKING_STORAGE_KEY);
+      const dedicated = await this.storage.get<unknown>(ARCHIVE_TRACKING_STORAGE_KEY);
+      const { legacy, archives, migrate } = restoreTracking(
+        shared,
+        dedicated,
+        this.now(),
+        this.liveOwnedAllocations
+      );
+      if (migrate) {
+        if (archives.needsPersistence) {
+          operation = 'write';
+          await this.storage.set(
+            ARCHIVE_TRACKING_STORAGE_KEY,
+            Object.fromEntries(archives.records)
+          );
+        }
+        operation = 'read';
+        const latest = await this.storage.get<unknown>(DOWNLOAD_TRACKING_STORAGE_KEY);
+        if (JSON.stringify(latest) !== JSON.stringify(shared)) {
+          throw new Error('Download tracking changed during migration');
+        }
+        operation = 'write';
+        await this.storage.set(DOWNLOAD_TRACKING_STORAGE_KEY, Object.fromEntries(legacy.records));
+      } else {
+        if (archives.needsPersistence) {
+          this.dirty.add(ARCHIVE_TRACKING_STORAGE_KEY);
+        }
+        if (legacy.needsPersistence) {
+          this.dirty.add(DOWNLOAD_TRACKING_STORAGE_KEY);
+        }
+      }
       this.records.clear();
-      for (const [requestId, record] of parsed.records) {
-        this.records.set(requestId, record);
+      for (const partition of [legacy, archives]) {
+        for (const [requestId, record] of partition.records) {
+          this.records.set(requestId, record);
+        }
       }
       this.loaded = true;
-      this.dirty = parsed.needsPersistence;
     } catch (error: unknown) {
-      this.reportStorageError('read', error);
-      throw new DownloadTrackingStorageError('read', error);
+      this.reportStorageError(operation, error);
+      throw new DownloadTrackingStorageError(operation, error);
     }
   }
 
   private async persist(): Promise<void> {
-    const snapshot = Object.fromEntries(this.records.entries());
-    this.dirty = true;
     try {
-      await this.storage.set(DOWNLOAD_TRACKING_STORAGE_KEY, snapshot);
-      this.dirty = false;
+      // A mutation must not overwrite an unrelated writer's newer partition.
+      // Remove only acknowledged writes so retries skip successful partitions.
+      for (const key of this.dirty) {
+        const archive = key === ARCHIVE_TRACKING_STORAGE_KEY;
+        const snapshot = Object.fromEntries(
+          this.entries().filter(([, row]) => (row.route === 'blob') === archive)
+        );
+        await this.storage.set(key, snapshot);
+        this.dirty.delete(key);
+      }
     } catch (error: unknown) {
       this.reportStorageError('write', error);
       throw new DownloadTrackingStorageError('write', error);

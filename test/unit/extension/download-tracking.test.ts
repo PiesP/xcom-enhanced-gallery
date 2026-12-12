@@ -2,21 +2,24 @@
 // Copyright (c) 2024-2026 PiesP
 
 import { DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS } from '@constants/performance';
-import { DownloadTrackingStore } from '@extension/download-tracking';
+import { DownloadTrackingStore, type PersistedDownloadRecord } from '@extension/download-tracking';
 import type { StorageAdapter } from '@platform/types';
 import { describe, expect, it } from 'vite-plus/test';
+
+const SHARED_KEY = 'xeg.download-tracking.v1';
+const ARCHIVE_KEY = 'xeg.archive-tracking.v1';
 
 function createStorage(): {
   storage: StorageAdapter;
   values: Record<string, unknown>;
   failNextRead: (error: unknown) => void;
-  failNextWrite: (error: unknown) => void;
+  failNextWrite: (error: unknown, key?: string) => void;
   deferNextRead: () => Promise<unknown>;
   resolveDeferredRead: (value: unknown) => void;
 } {
   const values: Record<string, unknown> = {};
   let readError: unknown;
-  let writeError: unknown;
+  let writeFailure: { error: unknown; key?: string } | undefined;
   let deferredRead:
     | {
         resolveStarted: () => void;
@@ -26,8 +29,8 @@ function createStorage(): {
   const failNextRead = (error: unknown): void => {
     readError = error;
   };
-  const failNextWrite = (error: unknown): void => {
-    writeError = error;
+  const failNextWrite = (error: unknown, key?: string): void => {
+    writeFailure = { error, ...(key === undefined ? {} : { key }) };
   };
   const deferNextRead = (): Promise<unknown> =>
     new Promise((resolve) => {
@@ -62,9 +65,9 @@ function createStorage(): {
         return key in values ? (values[key] as T) : defaultValue;
       },
       set: async <T>(key: string, value: T): Promise<void> => {
-        if (writeError !== undefined) {
-          const error = writeError;
-          writeError = undefined;
+        if (writeFailure && (writeFailure.key === undefined || writeFailure.key === key)) {
+          const { error } = writeFailure;
+          writeFailure = undefined;
           throw error;
         }
         values[key] = value;
@@ -117,10 +120,7 @@ describe('DownloadTrackingStore', () => {
       urlHash,
       requestedFilename: 'owner_123_1.jpg',
     });
-    const raw = worker.values['xeg.download-tracking.v1'] as Record<
-      string,
-      Record<string, unknown>
-    >;
+    const raw = worker.values[SHARED_KEY] as Record<string, Record<string, unknown>>;
     raw['filename-1']!.requestedFilename = '../unrelated.jpg';
     const invalid = new DownloadTrackingStore(worker.storage);
     await invalid.ready();
@@ -411,7 +411,7 @@ describe('DownloadTrackingStore', () => {
 
   it('preserves storage contents across a read failure and retries later', async () => {
     const worker = createStorage();
-    worker.values['xeg.download-tracking.v1'] = {
+    worker.values[SHARED_KEY] = {
       'request-read-failure': { downloadId: 41, cancellationRequested: false },
     };
     worker.failNextRead(new Error('storage unavailable'));
@@ -420,7 +420,7 @@ describe('DownloadTrackingStore', () => {
     await expect(store.ready()).rejects.toThrow(
       'Download tracking storage read failed: storage unavailable'
     );
-    expect(worker.values['xeg.download-tracking.v1']).toEqual({
+    expect(worker.values[SHARED_KEY]).toEqual({
       'request-read-failure': { downloadId: 41, cancellationRequested: false },
     });
 
@@ -453,7 +453,7 @@ describe('DownloadTrackingStore', () => {
     await restored.ready();
 
     expect(restored.get('request-expired')).toBeUndefined();
-    expect(worker.values['xeg.download-tracking.v1']).toEqual({});
+    expect(worker.values[SHARED_KEY]).toEqual({});
   });
 
   it('does not apply an expired pre-ID cancellation to a late download ID', async () => {
@@ -491,7 +491,7 @@ describe('DownloadTrackingStore', () => {
 
   it('normalizes legacy pre-ID markers with a bounded grace timestamp', async () => {
     const worker = createStorage();
-    worker.values['xeg.download-tracking.v1'] = {
+    worker.values[SHARED_KEY] = {
       'request-legacy': { cancellationRequested: true },
     };
     const now = 4_000;
@@ -503,8 +503,293 @@ describe('DownloadTrackingStore', () => {
       cancellationRequested: true,
       cancellationRequestedAt: now,
     });
-    expect(worker.values['xeg.download-tracking.v1']).toEqual({
+    expect(worker.values[SHARED_KEY]).toEqual({
       'request-legacy': { cancellationRequested: true, cancellationRequestedAt: now },
     });
+  });
+});
+
+describe('DownloadTrackingStore archive persistence', () => {
+  const now = () => 2_000;
+  const urlHash = 'a'.repeat(64);
+  const nonce = '10000000-0000-4000-8000-000000000001';
+  const peerHash = 'b'.repeat(64);
+  const peerNonce = '20000000-0000-4000-8000-000000000002';
+  const owner: PersistedDownloadRecord = {
+    route: 'blob',
+    ownerTabId: 7,
+    urlHash,
+    archiveNonce: nonce,
+    downloadId: 41,
+    cancellationRequested: false,
+    createdAt: 1_000,
+  };
+  const stoppedOwner: PersistedDownloadRecord = {
+    ...owner,
+    cancellationRequested: true,
+    cancellationRequestedAt: now(),
+  };
+  const peer: PersistedDownloadRecord = {
+    ...owner,
+    ownerTabId: 8,
+    urlHash: peerHash,
+    archiveNonce: peerNonce,
+    downloadId: 42,
+    terminalState: 'complete',
+    terminalAt: now(),
+  };
+  const direct: PersistedDownloadRecord = {
+    route: 'direct',
+    ownerTabId: 9,
+    urlHash: 'c'.repeat(64),
+    downloadId: 43,
+    requestedFilename: 'direct.jpg',
+    cancellationRequested: false,
+    createdAt: 1_000,
+  };
+  const legacy = { cancellationRequested: false };
+
+  it('keeps pending archive Stop and peer completion across an old shared-snapshot write', async () => {
+    const worker = createStorage();
+    const first = new DownloadTrackingStore(worker.storage, undefined, now);
+    expect(await first.registerOwnedRequest('owner', 7, urlHash, 'blob', undefined, nonce)).toBe(
+      'new'
+    );
+    await first.bindOwnedDownload('owner', 41, 7, urlHash, undefined, 'blob');
+    first.finishOwnedAllocation('owner');
+    expect(await first.requestOwnedCancellation('owner', 7, urlHash, 'blob')).toBe(true);
+    await first.registerOwnedRequest('peer', 8, peerHash, 'blob', undefined, peerNonce);
+    await first.bindOwnedDownload('peer', 42, 8, peerHash, undefined, 'blob');
+    first.finishOwnedAllocation('peer');
+    await first.markOwnedTerminal('peer', 'complete', 'blob');
+    const expectedArchives = { owner: first.get('owner'), peer: first.get('peer') };
+    expect(worker.values[ARCHIVE_KEY]).toEqual(expectedArchives);
+    expect(worker.values[SHARED_KEY] ?? {}).toEqual({});
+
+    // A master writer replaces the shared snapshot with only records it understands.
+    await worker.storage.set(SHARED_KEY, { unrelated: legacy });
+
+    const restored = new DownloadTrackingStore(worker.storage, undefined, now);
+    await restored.ready();
+    expect(restored.get('owner')).toMatchObject({
+      route: 'blob',
+      ownerTabId: 7,
+      urlHash,
+      archiveNonce: nonce,
+      downloadId: 41,
+      cancellationRequested: true,
+      cancellationRequestedAt: now(),
+    });
+    expect(restored.get('owner')).not.toHaveProperty('terminalState');
+    expect(restored.get('peer')).toEqual(expectedArchives.peer);
+    expect(restored.get('peer')).toMatchObject({ downloadId: 42, terminalState: 'complete' });
+    expect(restored.get('unrelated')).toEqual(legacy);
+    expect(worker.values[ARCHIVE_KEY]).toEqual(expectedArchives);
+    expect(worker.values[SHARED_KEY]).toEqual({ unrelated: legacy });
+  });
+
+  it.each(['shared then archive', 'archive then shared'])(
+    'preserves both updates from separately cached writers with %s',
+    async (order) => {
+      const worker = createStorage();
+      worker.values[ARCHIVE_KEY] = {
+        owner: { ...owner, requestedFilename: 'previous.zip' },
+        peer,
+      };
+      worker.values[SHARED_KEY] = { direct };
+      const archiveWriter = new DownloadTrackingStore(worker.storage, undefined, now);
+      const sharedWriter = new DownloadTrackingStore(worker.storage, undefined, now);
+      await Promise.all([archiveWriter.ready(), sharedWriter.ready()]);
+      // Archives never use this name. A parse-time normalization is not a new archive write.
+      expect(sharedWriter.get('owner')).toEqual(owner);
+
+      if (order === 'shared then archive') {
+        await sharedWriter.registerRequest('unrelated');
+        expect(worker.values[ARCHIVE_KEY]).toEqual({
+          owner: { ...owner, requestedFilename: 'previous.zip' },
+          peer,
+        });
+        expect(await archiveWriter.requestOwnedCancellation('owner', 7, urlHash, 'blob')).toBe(
+          true
+        );
+      } else {
+        expect(await archiveWriter.requestOwnedCancellation('owner', 7, urlHash, 'blob')).toBe(
+          true
+        );
+        expect(worker.values[SHARED_KEY]).toEqual({ direct });
+        await sharedWriter.registerRequest('unrelated');
+      }
+
+      expect(worker.values[ARCHIVE_KEY]).toEqual({ owner: stoppedOwner, peer });
+      expect(worker.values[SHARED_KEY]).toEqual({ direct, unrelated: legacy });
+      const restored = new DownloadTrackingStore(worker.storage, undefined, now);
+      await restored.ready();
+      expect(restored.get('owner')).toEqual(stoppedOwner);
+      expect(restored.get('peer')).toEqual(peer);
+      expect(restored.get('direct')).toEqual(direct);
+      expect(restored.get('unrelated')).toEqual(legacy);
+    }
+  );
+
+  it.each([ARCHIVE_KEY, SHARED_KEY])(
+    'retries migration in a fresh store after a write failure on %s',
+    async (failedKey) => {
+      const worker = createStorage();
+      worker.values[SHARED_KEY] = { owner: stoppedOwner, peer, direct, legacy };
+      worker.failNextWrite(new Error('temporary migration write failure'), failedKey);
+
+      const first = new DownloadTrackingStore(worker.storage, undefined, now);
+      await expect(first.ready()).rejects.toThrow(
+        'Download tracking storage write failed: temporary migration write failure'
+      );
+      expect(worker.values[SHARED_KEY]).toEqual({ owner: stoppedOwner, peer, direct, legacy });
+      if (failedKey === ARCHIVE_KEY) {
+        expect(worker.values[ARCHIVE_KEY]).toBeUndefined();
+      } else {
+        expect(worker.values[ARCHIVE_KEY]).toEqual({ owner: stoppedOwner, peer });
+      }
+
+      const restored = new DownloadTrackingStore(worker.storage, undefined, now);
+      await restored.ready();
+      expect(restored.get('owner')).toEqual(stoppedOwner);
+      expect(restored.get('peer')).toEqual(peer);
+      expect(restored.get('direct')).toEqual(direct);
+      expect(restored.get('legacy')).toEqual(legacy);
+      expect(worker.values).toEqual({
+        [ARCHIVE_KEY]: { owner: stoppedOwner, peer },
+        [SHARED_KEY]: { direct, legacy },
+      });
+    }
+  );
+
+  it.each([false, true])(
+    'migrates a distinct archive written by the previous draft with an existing peer=%s',
+    async (hasPeer) => {
+      const worker = createStorage();
+      worker.values[ARCHIVE_KEY] = hasPeer ? { peer } : {};
+      worker.values[SHARED_KEY] = { owner: stoppedOwner, direct };
+      await new DownloadTrackingStore(worker.storage, undefined, now).ready();
+
+      const restored = new DownloadTrackingStore(worker.storage, undefined, now);
+      await restored.ready();
+      expect(restored.get('owner')).toEqual(stoppedOwner);
+      expect(restored.get('peer')).toEqual(hasPeer ? peer : undefined);
+      expect(restored.get('direct')).toEqual(direct);
+      expect(worker.values).toEqual({
+        [ARCHIVE_KEY]: { owner: stoppedOwner, ...(hasPeer ? { peer } : {}) },
+        [SHARED_KEY]: { direct },
+      });
+    }
+  );
+
+  it.each([
+    { label: 'divergent Stop intent', row: stoppedOwner },
+    { label: 'legacy ownership', row: legacy },
+    { label: 'direct ownership', row: direct },
+  ])('does not mutate either snapshot when one ID has $label', async ({ row }) => {
+    const worker = createStorage();
+    worker.values[ARCHIVE_KEY] = { owner, peer };
+    worker.values[SHARED_KEY] = { owner: row, unrelated: legacy };
+    const oldValues = structuredClone(worker.values);
+
+    const store = new DownloadTrackingStore(worker.storage, undefined, now);
+    await expect(store.ready()).rejects.toThrow('Download tracking storage read failed');
+    expect(worker.values).toEqual(oldValues);
+    await expect(store.registerRequest('would-overwrite')).rejects.toThrow(
+      'Download tracking storage read failed'
+    );
+    expect(worker.values).toEqual(oldValues);
+  });
+  it.each([true, false])(
+    'does not prune another writer’s partition after expiry, archive first=%s',
+    async (archiveFirst) => {
+      const worker = createStorage();
+      let time = now();
+      worker.values[ARCHIVE_KEY] = { owner, peer };
+      worker.values[SHARED_KEY] = {
+        old: { ...direct, terminalState: 'complete', terminalAt: time },
+      };
+      const archiveWriter = new DownloadTrackingStore(worker.storage, undefined, () => time);
+      const directWriter = new DownloadTrackingStore(worker.storage, undefined, () => time);
+      await Promise.all([archiveWriter.ready(), directWriter.ready()]);
+      time += 601_000;
+      const stop = () => archiveWriter.requestOwnedCancellation('owner', 7, urlHash, 'blob');
+      const register = () => directWriter.registerOwnedRequest('fresh', 10, 'd'.repeat(64));
+      if (archiveFirst) {
+        await stop();
+        await register();
+      } else {
+        await register();
+        await stop();
+      }
+      const restored = new DownloadTrackingStore(worker.storage, undefined, () => time);
+      await restored.ready();
+      expect(restored.get('owner')?.cancellationRequested).toBe(true);
+      expect(restored.get('fresh')?.ownerTabId).toBe(10);
+      expect(restored.get('old')).toBeUndefined();
+      expect(restored.get('peer')).toBeUndefined();
+    }
+  );
+
+  it('restores both generations at capacity without allowing a new allocation', async () => {
+    const worker = createStorage();
+    const existing = Object.fromEntries(
+      Array.from({ length: 200 }, (_, i) => [
+        'pending-' + i,
+        {
+          route: 'blob',
+          ownerTabId: 10,
+          createdAt: now(),
+          urlHash: i.toString(16).padStart(64, '0'),
+          cancellationRequested: false,
+        },
+      ])
+    );
+    worker.values[ARCHIVE_KEY] = existing;
+    worker.values[SHARED_KEY] = { owner: stoppedOwner };
+    const store = new DownloadTrackingStore(worker.storage, undefined, now);
+    await store.ready();
+    expect(store.get('owner')).toEqual(stoppedOwner);
+    const register = () => store.registerOwnedRequest('new', 4, peerHash, 'blob');
+    expect(await register()).toBe('capacity');
+    await store.retireOrphanedArchives([['pending-0', store.get('pending-0')!]]);
+    expect(await register()).toBe('capacity');
+    await store.retireOrphanedArchives([['pending-1', store.get('pending-1')!]]);
+    expect(await register()).toBe('new');
+    expect(store.get('owner')).toEqual(stoppedOwner);
+  });
+
+  it.each([true, false])(
+    'refuses legacy cancellation of the same native archive ID after migration=%s',
+    async (migrated) => {
+      const worker = createStorage();
+      worker.values[ARCHIVE_KEY] = migrated ? { owner } : {};
+      worker.values[SHARED_KEY] = {
+        ...(!migrated ? { owner } : {}),
+        other: { downloadId: 41, cancellationRequested: true },
+      };
+      const before = structuredClone(worker.values);
+      await expect(
+        new DownloadTrackingStore(worker.storage, undefined, now).ready()
+      ).rejects.toThrow('Download tracking storage read failed');
+      expect(worker.values).toEqual(before);
+    }
+  );
+
+  it('keeps an intervening legacy write and retries interrupted cleanup from storage', async () => {
+    const worker = createStorage();
+    worker.values[SHARED_KEY] = { owner };
+    const write = worker.storage.set;
+    worker.storage.set = async (key, value) => {
+      await write(key, value);
+      if (key === ARCHIVE_KEY) {
+        worker.values[SHARED_KEY] = { owner, other: legacy };
+      }
+    };
+    const store = new DownloadTrackingStore(worker.storage, undefined, now);
+    await expect(store.ready()).rejects.toThrow('changed during migration');
+    expect(worker.values[SHARED_KEY]).toEqual({ owner, other: legacy });
+    await store.ready();
+    expect(worker.values).toEqual({ [ARCHIVE_KEY]: { owner }, [SHARED_KEY]: { other: legacy } });
   });
 });

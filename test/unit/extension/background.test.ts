@@ -1039,6 +1039,8 @@ describe.each([
 });
 
 describe('background native archive handoff', () => {
+  const archiveStorageKey = 'xeg.archive-tracking.v1';
+  const sharedStorageKey = 'xeg.download-tracking.v1';
   const owner = { id: 'extension-id', tab: { id: 3 }, url: 'https://x.com/home' };
   const peer = { ...owner, tab: { id: 4 } };
   const objectUrl = 'blob:https://x.com/owned-archive';
@@ -1053,9 +1055,11 @@ describe('background native archive handoff', () => {
   });
 
   beforeEach(async () => {
-    delete state.storageValues['xeg.download-tracking.v1'];
+    delete state.storageValues[sharedStorageKey];
+    delete state.storageValues[archiveStorageKey];
     vi.resetModules();
     await import('@extension/background');
+    await state.startupListener?.();
   });
 
   it('advertises archive support only to verified content tabs without reserving a download', async () => {
@@ -1072,7 +1076,8 @@ describe('background native archive handoff', () => {
     expect(state.download).not.toHaveBeenCalled();
     expect(state.searchDownload).not.toHaveBeenCalled();
     expect(state.cancelDownload).not.toHaveBeenCalled();
-    expect(state.storageValues['xeg.download-tracking.v1']).toBeUndefined();
+    expect(state.storageValues[sharedStorageKey]).toBeUndefined();
+    expect(state.storageValues[archiveStorageKey]).toBeUndefined();
   });
 
   it.each([
@@ -1107,7 +1112,7 @@ describe('background native archive handoff', () => {
         expect(state.searchDownload).toHaveBeenCalledTimes(4);
         expect(state.searchDownload).toHaveBeenLastCalledWith({ id: native.id });
         expect(state.cancelDownload).toHaveBeenCalledOnce();
-        const records = state.storageValues['xeg.download-tracking.v1'] as Record<string, unknown>;
+        const records = state.storageValues[archiveStorageKey] as Record<string, unknown>;
         expect(records[requestId]).toMatchObject({
           cancellationRequested: true,
           downloadId: native.id,
@@ -1150,7 +1155,7 @@ describe('background native archive handoff', () => {
       await vi.waitFor(() => expect(state.searchDownload).toHaveBeenCalledTimes(3));
       earlier.resolve([item]);
       await vi.waitFor(() =>
-        expect(state.storageValues['xeg.download-tracking.v1']).toMatchObject({
+        expect(state.storageValues[archiveStorageKey]).toMatchObject({
           [requestId]: { cancellationRequested: true },
         })
       );
@@ -1181,14 +1186,17 @@ describe('background native archive handoff', () => {
       data: { status: 'unknown' },
     });
     expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(native.id);
-    expect(state.storageValues['xeg.download-tracking.v1']).toMatchObject({
+    expect(state.storageValues[archiveStorageKey]).toMatchObject({
       [requestId]: { cancellationRequested: false },
     });
   });
 
-  async function restoreStoppedArchive(requestId: string, downloadId: number) {
-    const key = 'xeg.download-tracking.v1';
-    state.storageValues[key] = {
+  async function restoreStoppedArchive(
+    requestId: string,
+    downloadId: number,
+    storageKey = archiveStorageKey
+  ) {
+    state.storageValues[storageKey] = {
       [requestId]: {
         route: 'blob',
         ownerTabId: owner.tab.id,
@@ -1229,15 +1237,21 @@ describe('background native archive handoff', () => {
     expect(state.searchDownload).toHaveBeenCalledTimes(4);
   });
 
-  it('reconciles a delayed cancellation reason on restart without the owner document', async () => {
+  it('migrates a stopped archive and reconciles its cancellation on restart', async () => {
     const requestId = freshRequestId();
-    const key = 'xeg.download-tracking.v1';
     const item = { id: 1900, url: objectUrl, byExtensionId: owner.id, state: 'interrupted' };
     state.searchDownload
       .mockResolvedValueOnce([item])
       .mockResolvedValue([{ ...item, error: 'USER_CANCELED' }]);
-    await restoreStoppedArchive(requestId, item.id);
-    expect(state.storageValues[key]).toMatchObject({ [requestId]: { terminalState: 'cancelled' } });
+    await restoreStoppedArchive(requestId, item.id, sharedStorageKey);
+    expect(state.storageValues[sharedStorageKey]).toEqual({});
+    expect(state.storageValues[archiveStorageKey]).toMatchObject({
+      [requestId]: {
+        cancellationRequested: true,
+        downloadId: item.id,
+        terminalState: 'cancelled',
+      },
+    });
     expect(state.cancelDownload).not.toHaveBeenCalled();
   });
 
@@ -1249,11 +1263,10 @@ describe('background native archive handoff', () => {
         state.storageSetError = new Error('quota');
       }
       const requestId = freshRequestId();
-      const key = 'xeg.download-tracking.v1';
       const nonce = crypto.randomUUID();
       const url = objectUrl + '#xeg-archive-' + nonce;
       const item = { id: 817, url, byExtensionId: owner.id, state: nativeState, error: '' };
-      state.storageValues[key] = {
+      state.storageValues[archiveStorageKey] = {
         [requestId]: {
           route: 'blob',
           ownerTabId: owner.tab.id,
@@ -1277,7 +1290,7 @@ describe('background native archive handoff', () => {
         urlRegex: '#xeg-archive-' + nonce + '$',
         limit: 2,
       });
-      expect(state.storageValues[key]).toMatchObject({
+      expect(state.storageValues[archiveStorageKey]).toMatchObject({
         [requestId]: {
           downloadId: item.id,
           terminalState: nativeState === 'complete' ? 'complete' : 'cancelled',
@@ -1288,21 +1301,31 @@ describe('background native archive handoff', () => {
     }
   );
 
-  it('contains a shared restore failure on install and retries on startup', async () => {
-    vi.resetModules();
-    const { browserApi } = await import('@platform/chrome-runtime');
-    const read = vi.mocked(browserApi.storage.local.get);
-    const pending = deferred<Record<string, unknown>>();
-    read.mockClear().mockReturnValueOnce(pending.promise);
-    await import('@extension/background');
-    const installed = state.installedListener?.({ reason: 'install' });
-    pending.reject(new Error('storage unavailable'));
-    await expect(installed).resolves.toBeUndefined();
-    expect(read).toHaveBeenCalledTimes(1);
-    await state.startupListener?.();
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(state.cancelDownload).not.toHaveBeenCalled();
-  });
+  it.each([sharedStorageKey, archiveStorageKey])(
+    'contains a restore failure reading %s on install and retries on startup',
+    async (failureKey) => {
+      vi.resetModules();
+      const { browserApi } = await import('@platform/chrome-runtime');
+      const read = vi.mocked(browserApi.storage.local.get);
+      const pending = deferred<Record<string, unknown>>();
+      const readOrder = [sharedStorageKey, archiveStorageKey];
+      const initialReads = failureKey === sharedStorageKey ? [sharedStorageKey] : readOrder;
+      read.mockClear();
+      if (failureKey === archiveStorageKey) {
+        read.mockResolvedValueOnce({});
+      }
+      read.mockReturnValueOnce(pending.promise);
+      await import('@extension/background');
+      const installed = state.installedListener?.({ reason: 'install' });
+      await vi.waitFor(() => expect(read).toHaveBeenLastCalledWith(failureKey));
+      pending.reject(new Error('storage unavailable'));
+      await expect(installed).resolves.toBeUndefined();
+      expect(read.mock.calls).toEqual(initialReads.map((key) => [key]));
+      await state.startupListener?.();
+      expect(read.mock.calls).toEqual([...initialReads, ...readOrder].map((key) => [key]));
+      expect(state.cancelDownload).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     'complete',
@@ -1329,7 +1352,6 @@ describe('background native archive handoff', () => {
     'reconciles only a closed owner’s exact terminal item after a browser lifecycle event (%s)',
     async (scenario) => {
       const requestId = freshRequestId();
-      const key = 'xeg.download-tracking.v1';
       const archiveNonce = crypto.randomUUID();
       const record = {
         route: 'blob',
@@ -1341,7 +1363,7 @@ describe('background native archive handoff', () => {
           await crypto.subtle.digest('SHA-256', new TextEncoder().encode(objectUrl))
         ).toString('hex'),
       };
-      state.storageValues[key] = { [requestId]: record };
+      state.storageValues[archiveStorageKey] = { [requestId]: record };
       const item = {
         id: 827,
         byExtensionId: owner.id,
@@ -1407,7 +1429,7 @@ describe('background native archive handoff', () => {
             [{ urlRegex: '#xeg-archive-' + archiveNonce + '$', limit: 2 }],
             [{ id: item.id }],
           ]);
-          expect(state.storageValues[key]).toEqual({
+          expect(state.storageValues[archiveStorageKey]).toEqual({
             [requestId]: {
               ...record,
               downloadId: item.id,
@@ -1416,7 +1438,7 @@ describe('background native archive handoff', () => {
             },
           });
         } else {
-          expect(state.storageValues[key]).toEqual({ [requestId]: record });
+          expect(state.storageValues[archiveStorageKey]).toEqual({ [requestId]: record });
           if (scenario in tabs || scenario === 'tabs failed' || scenario === 'other browser') {
             expect(state.searchDownload).not.toHaveBeenCalled();
           }
@@ -1442,7 +1464,6 @@ describe('background native archive handoff', () => {
     'search failure',
   ] as const)('keeps an unverified archive quarantined on startup (%s)', async (condition) => {
     const requestId = freshRequestId();
-    const key = 'xeg.download-tracking.v1';
     const nonce = crypto.randomUUID();
     const item = {
       id: 818,
@@ -1453,7 +1474,7 @@ describe('background native archive handoff', () => {
       byExtensionId: condition === 'other extension' ? 'not-owner' : owner.id,
       state: 'in_progress',
     };
-    state.storageValues[key] = {
+    state.storageValues[archiveStorageKey] = {
       [requestId]: {
         route: 'blob',
         ownerTabId: owner.tab.id,
@@ -1468,7 +1489,7 @@ describe('background native archive handoff', () => {
       },
     };
     if (condition === 'duplicate nonce') {
-      const rows = state.storageValues[key] as Record<string, unknown>;
+      const rows = state.storageValues[archiveStorageKey] as Record<string, unknown>;
       rows[freshRequestId()] = rows[requestId];
     }
     state.searchDownload.mockImplementation(async ({ id }: { id?: number }) => {
@@ -1497,18 +1518,17 @@ describe('background native archive handoff', () => {
     if (condition === 'legacy' || condition === 'invalid marker' || condition === 'no Stop') {
       expect(state.searchDownload).not.toHaveBeenCalled();
     }
-    expect(state.storageValues[key]).toMatchObject({
+    expect(state.storageValues[archiveStorageKey]).toMatchObject({
       [requestId]: { cancellationRequested: condition !== 'no Stop' },
     });
-    expect(state.storageValues[key]).not.toHaveProperty([requestId, 'terminalState']);
-    expect(state.storageValues[key]).not.toHaveProperty([requestId, 'downloadId']);
+    expect(state.storageValues[archiveStorageKey]).not.toHaveProperty([requestId, 'terminalState']);
+    expect(state.storageValues[archiveStorageKey]).not.toHaveProperty([requestId, 'downloadId']);
   });
 
   it.each(['chrome-extension:', 'moz-extension:'])(
     'keeps native dispatch identity separate from the page URL on %s',
     async (protocol) => {
       const requestId = freshRequestId();
-      const key = 'xeg.download-tracking.v1';
       const original = Object.getOwnPropertyDescriptor(globalThis, 'location');
       Object.defineProperty(globalThis, 'location', { configurable: true, value: { protocol } });
       try {
@@ -1516,7 +1536,7 @@ describe('background native archive handoff', () => {
         let saved: unknown;
         state.download.mockImplementation(async ({ url }: { url: string }) => {
           nativeUrl = url;
-          saved = structuredClone(state.storageValues[key]);
+          saved = structuredClone(state.storageValues[archiveStorageKey]);
           return 820;
         });
         state.searchDownload.mockImplementation(async () => [
@@ -1534,6 +1554,7 @@ describe('background native archive handoff', () => {
           expect(saved).not.toHaveProperty([requestId, 'archiveNonce']);
         }
         expect(JSON.stringify(saved)).not.toContain(objectUrl);
+        expect(state.storageValues[sharedStorageKey]).toBeUndefined();
         expect(JSON.stringify(result)).not.toContain('#xeg-archive-');
         expect(await sendMessage(status(requestId, false), owner)).toMatchObject({
           data: { status: 'complete', downloadId: 820 },
@@ -1565,7 +1586,6 @@ describe('background native archive handoff', () => {
     'honors only exact Stop before archive registration (%s)',
     async (target) => {
       const requestId = freshRequestId();
-      const storageKey = 'xeg.download-tracking.v1';
       const { digest, digestStarted, heldDigest, resumeDigest } = holdNextArchiveDigest();
       state.download.mockResolvedValue(1300);
       state.searchDownload.mockResolvedValue([
@@ -1580,7 +1600,7 @@ describe('background native archive handoff', () => {
         expect(
           await sendMessage(status(stopId, true, stopUrl), target === 'other tab' ? peer : owner)
         ).toMatchObject({ data: { status: 'unknown' } });
-        expect(state.storageValues[storageKey]).toBeUndefined();
+        expect(state.storageValues[archiveStorageKey]).toBeUndefined();
         expect(state.searchDownload).not.toHaveBeenCalled();
         expect(state.cancelDownload).not.toHaveBeenCalled();
         if (target === 'exact') {
@@ -1602,7 +1622,7 @@ describe('background native archive handoff', () => {
             replayed: { success: false, data: terminal },
           });
           expect(state.storageWritesRemaining).toBe(0);
-          expect(state.storageValues[storageKey]).toMatchObject({
+          expect(state.storageValues[archiveStorageKey]).toMatchObject({
             [requestId]: {
               route: 'blob',
               ownerTabId: owner.tab.id,
@@ -1618,7 +1638,7 @@ describe('background native archive handoff', () => {
         } else {
           expect(await start).toMatchObject({ data: { status: 'complete', downloadId: 1300 } });
           expect(state.download).toHaveBeenCalledOnce();
-          expect(state.storageValues[storageKey]).toMatchObject({
+          expect(state.storageValues[archiveStorageKey]).toMatchObject({
             [requestId]: { cancellationRequested: false },
           });
         }
@@ -1748,7 +1768,6 @@ describe('background native archive handoff', () => {
     const peerUrl = objectUrl + '-peer';
     const ownerId = 1311;
     const peerId = 1312;
-    const storageKey = 'xeg.download-tracking.v1';
     const archivedRecord = async (ownerTabId: number, downloadId: number, url: string) => ({
       route: 'blob',
       ownerTabId,
@@ -1759,7 +1778,7 @@ describe('background native archive handoff', () => {
       cancellationRequested: false,
       createdAt: Date.now(),
     });
-    state.storageValues[storageKey] = {
+    state.storageValues[archiveStorageKey] = {
       [peerRequestId]: await archivedRecord(peer.tab.id, peerId, peerUrl),
       [requestId]: await archivedRecord(owner.tab.id, ownerId, objectUrl),
     };
@@ -1795,7 +1814,7 @@ describe('background native archive handoff', () => {
         success: true,
         data: { requestId, objectUrl, downloadId: ownerId, status: 'cancelled' },
       });
-      expect(state.storageValues[storageKey]).toMatchObject({
+      expect(state.storageValues[archiveStorageKey]).toMatchObject({
         [peerRequestId]: { downloadId: peerId, cancellationRequested: false },
       });
       expect(state.download).not.toHaveBeenCalled();
@@ -1912,8 +1931,7 @@ describe('background native archive handoff', () => {
         },
       ])
     );
-    const storageKey = 'xeg.download-tracking.v1';
-    state.storageValues[storageKey] = {
+    state.storageValues[archiveStorageKey] = {
       ...rows,
       [staleId]: {
         route: 'blob',
@@ -1940,7 +1958,7 @@ describe('background native archive handoff', () => {
       data: { status: 'never-started' },
     });
     expect(state.download).not.toHaveBeenCalled();
-    expect(state.storageValues[storageKey]).toHaveProperty(staleId);
+    expect(state.storageValues[archiveStorageKey]).toHaveProperty(staleId);
 
     state.queryTabs.mockResolvedValueOnce([{ id: owner.tab.id }]);
     state.download.mockResolvedValue(1304);
@@ -1953,12 +1971,12 @@ describe('background native archive handoff', () => {
       success: true,
       data: { status: 'complete', downloadId: 1304 },
     });
-    expect(state.storageValues[storageKey]).not.toHaveProperty(staleId);
-    expect(state.storageValues[storageKey]).toHaveProperty(
+    expect(state.storageValues[archiveStorageKey]).not.toHaveProperty(staleId);
+    expect(state.storageValues[archiveStorageKey]).toHaveProperty(
       pendingStopId,
       expect.objectContaining({ cancellationRequested: true })
     );
-    expect(state.storageValues[storageKey]).toMatchObject(rows);
+    expect(state.storageValues[archiveStorageKey]).toMatchObject(rows);
     expect(await sendMessage(request(staleId, oldUrl), owner)).toMatchObject({
       data: { status: 'unknown' },
     });

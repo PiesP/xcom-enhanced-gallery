@@ -65,7 +65,7 @@ Save user-selected X/Twitter media and locally generated ZIP archives through th
 ### Permission: storage
 
 ```text
-Keep theme, language, gallery and playback preferences in local extension storage. Also keep download recovery records: request/download IDs, cancellation state and, for direct saves, originating tab ID, media-URL hash, timestamps and terminal state. These records reconcile downloads after background-worker restarts; they are not analytics or sync storage.
+Keep theme, language, gallery and playback preferences in local extension storage. Keep request and download IDs and cancellation state for recovery after background restarts. Direct and ZIP saves also retain the originating tab ID, a hash of the media or Blob URL, timestamps and terminal state. A direct save can include the requested filename and a ZIP can include a random archive identifier. These records remain local to the extension.
 ```
 
 ### Permission: notifications
