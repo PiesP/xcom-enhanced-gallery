@@ -921,3 +921,60 @@ it.each(['cancel reply first', 'ordinary reply first', 'terminal before Stop'] a
     }
   }
 );
+
+it.each(['complete', 'cancelled', 'interrupted'] as const)(
+  'accepts a late %s archive receipt after the next status lookup starts',
+  async (status) => {
+    vi.useFakeTimers();
+    const objectUrl = 'blob:https://x.com/late-archive';
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue(objectUrl);
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const release = vi.fn();
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    sendMessage
+      .mockReset()
+      .mockImplementationOnce(supported)
+      .mockRejectedValueOnce(new Error('Start reply lost'))
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValue({ success: false });
+    try {
+      const adapter = new MV3DownloadAdapter();
+      const zip = new Blob(['zip'], { type: 'application/zip' });
+      const outcome = vi.fn();
+      const pending = adapter.downloadBlob(zip, 'Owner.zip', undefined, release).then(
+        () => outcome('complete'),
+        (error: Error) => outcome(error.name === 'AbortError' ? 'cancelled' : error.message)
+      );
+      await vi.advanceTimersByTimeAsync(6_000);
+      const { requestId } = sendMessage.mock.calls[1]![0].payload;
+      const poll = {
+        type: 'DOWNLOAD_ARCHIVE_STATUS_REQUEST',
+        payload: { requestId, objectUrl, archive: true },
+      };
+      expect(sendMessage.mock.calls.slice(2)).toEqual([[poll], [poll]]);
+      await expect(adapter.downloadBlob(zip, 'OWNER.zip')).rejects.toThrow(
+        'still being reconciled'
+      );
+      expect(outcome).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+
+      const data = { requestId, objectUrl, downloadId: 1404, status };
+      first.resolve({ success: status === 'complete', data });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outcome).toHaveBeenCalledExactlyOnceWith(
+        status === 'interrupted' ? 'Browser archive download was interrupted' : status
+      );
+      await pending;
+      second.resolve({ success: true, data: { ...data, status: 'complete' } });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sendMessage).toHaveBeenCalledTimes(4);
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(objectUrl);
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  }
+);

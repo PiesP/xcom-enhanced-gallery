@@ -869,7 +869,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
     expect(state.downloadBlob).toHaveBeenCalledOnce();
   });
 
-  it.each(['caller', 'orchestrator', 'no caller'] as const)(
+  it.each(['caller', 'orchestrator', 'no caller', 'late caller'] as const)(
     'keeps the %s Stop source connected to the native archive after the UI times out',
     async (source) => {
       vi.useFakeTimers();
@@ -890,6 +890,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       );
       const dispatched = Promise.withResolvers<unknown>();
       const stopped = Promise.withResolvers<unknown>();
+      let stopQueries = 0;
       state.sendMessage
         .mockReset()
         .mockImplementation(
@@ -911,9 +912,13 @@ describe('DownloadOrchestrator bulk resource limits', () => {
             if (message.type !== 'DOWNLOAD_ARCHIVE_STATUS_REQUEST') {
               throw new Error('Unexpected legacy Blob message');
             }
-            return message.payload.cancelRequested
-              ? stopped.promise
-              : Promise.resolve({ success: true, data: { ...message.payload, status: 'unknown' } });
+            if (message.payload.cancelRequested && ++stopQueries === 1) {
+              return stopped.promise;
+            }
+            return Promise.resolve({
+              success: true,
+              data: { ...message.payload, status: 'unknown' },
+            });
           }
         );
 
@@ -954,7 +959,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
         expect(revoke).not.toHaveBeenCalled();
 
         const { requestId } = state.sendMessage.mock.calls[1]![0].payload;
-        if (source === 'caller') {
+        if (source === 'caller' || source === 'late caller') {
           caller.abort();
         } else {
           orchestrator.destroy();
@@ -968,8 +973,15 @@ describe('DownloadOrchestrator bulk resource limits', () => {
           success: true,
           data: { requestId, objectUrl, downloadId: 1403, status: 'cancelled' },
         };
+        if (source === 'late caller') {
+          await vi.advanceTimersByTimeAsync(11_000);
+          expect(stopQueries).toBeGreaterThan(1);
+          expect(revoke).not.toHaveBeenCalled();
+          expect(budget.usedBytes).toBe(archive.size);
+        }
         stopped.resolve(terminal);
         await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+        expect(budget.usedBytes).toBe(0);
         dispatched.resolve(terminal);
         await vi.advanceTimersByTimeAsync(10_000);
         expect(revoke).toHaveBeenCalledExactlyOnceWith(objectUrl);

@@ -10,13 +10,9 @@
  * unavailable in content scripts directly.
  *
  * Architecture notes:
- * - URL.createObjectURL is NOT available in Service Workers, so blob
- *   downloads create the object URL in the content script context.
- *   The object URL (string) is sent to the SW, which passes it to
- *   chrome.downloads.download(). This is critical: content-script blob
- *   URLs persist with the PAGE lifetime, whereas SW-created blob URLs
- *   become invalid when the ephemeral SW is terminated by Chrome's MV3
- *   idle timeout, causing silent download failures.
+ * - Chromium MV3 service workers cannot create Blob URLs. The content
+ *   document owns the URL across worker restarts. The same page URL can
+ *   be rejected by Firefox even when the background supports the protocol.
  * - Promise-based sendMessage is required; the callback pattern (3rd arg)
  *   does not work when the receiver responds asynchronously.
  * - Blob URLs remain owned by the content script until Chrome reports a
@@ -299,10 +295,12 @@ export class MV3DownloadAdapter implements DownloadAdapter {
           },
         });
         if (archiveKey !== undefined) {
-          const lookupDeadline = new Promise<undefined>((resolve) => {
-            statusTimer = setTimeout(() => resolve(undefined), 5_000);
+          // The deadline allows another poll. A late reply can still be the
+          // only terminal receipt for this request and its original Blob URL.
+          const lookupDeadline = new Promise<void>((resolve) => {
+            statusTimer = setTimeout(resolve, 5_000);
           });
-          observeArchiveTerminal(await Promise.race([statusReply, lookupDeadline]));
+          await Promise.race([statusReply.then(observeArchiveTerminal), lookupDeadline]);
           return;
         }
         const response: unknown = await statusReply;
