@@ -10,6 +10,7 @@ import type { BrowserContext, CDPSession, Page, Worker } from '@playwright/test'
 import { COMPACT_FIXTURE_URL } from './install-preparation.ts';
 import { readExactDownloadFile } from './download-memory.ts';
 import { readOwnedNativeBytes } from './firefox-install.ts';
+import { installedChromeWorker } from './installed-chrome-worker.ts';
 import {
   isLiveFilenameOriginal,
   PREVIOUS_LIVE_FILENAME_TARGET,
@@ -882,15 +883,10 @@ export async function withFilenameCorrelation<T>(
     const wakeReply = wake as { success?: unknown; error?: unknown };
     assert.equal(wakeReply.success, false, 'Background wake response unexpectedly succeeded');
     assert.equal(wakeReply.error, 'Unknown message type', 'Background wake response changed');
-    const workers = await waitFor(() => {
-      const matching = context
-        .serviceWorkers()
-        .filter((item) => item.url() === `chrome-extension://${extensionId}/background.js`);
-      assert(matching.length <= 1, 'Installed background worker identity is ambiguous');
-      return matching.length === 1 ? matching : undefined;
-    }, 'Installed background worker');
-    assert.equal(workers.length, 1, 'Expected one exact installed background worker');
-    worker = workers[0]!;
+    worker = await waitFor(
+      () => installedChromeWorker(context, extensionId),
+      'Installed background worker'
+    );
     workerInstalled = true;
     cleanup.workerListener = 'failed';
     cleanup.nativeWrapper = 'failed';

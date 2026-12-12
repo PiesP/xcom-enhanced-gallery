@@ -126,7 +126,8 @@ export const zhCn: LanguageStrings = {
         resourceLimit: '已达到下载内存上限。请等待正在进行的下载完成；若问题持续，请刷新页面。',
         sourceUnavailable: '无法核实原始图片来源。请打开原帖重试该项目。',
         sourceFetchFailed: '媒体源请求失败（HTTP {statuses}）。请重新打开原帖并重试遗漏的项目。',
-        zipSaveFailed: 'ZIP 已准备好，但浏览器未接受保存请求。',
+        zipSaveFailed: 'ZIP 已准备好，但未能完成保存。',
+        zipSaveUnconfirmed: '无法确认 ZIP 是否已保存。请先查看浏览器的下载列表，再重试。',
         other: '部分项目无法加入 ZIP。请重新打开图库后重试。',
         nextAction:
           '再次点击“下载全部”会为所有显示的项目创建新的 ZIP，包括已交付的项目。必要时请重新打开帖子，减少项目后重试。',

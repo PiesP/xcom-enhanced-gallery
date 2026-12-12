@@ -357,9 +357,11 @@ export function VerticalGalleryView(props: VerticalGalleryViewProps): JSXElement
               <strong>
                 {downloadStatus() === 'working' && `${translate('msg.dl.bulkOutcome.previous')}: `}
                 {translate(
-                  outcome().handedOff
-                    ? 'msg.dl.bulkOutcome.titleHandedOff'
-                    : 'msg.dl.bulkOutcome.titleFailed'
+                  outcome().reason === 'zipSaveUnconfirmed'
+                    ? 'msg.dl.bulkOutcome.zipSaveUnconfirmed'
+                    : outcome().handedOff
+                      ? 'msg.dl.bulkOutcome.titleHandedOff'
+                      : 'msg.dl.bulkOutcome.titleFailed'
                 )}
               </strong>
               <button
@@ -379,69 +381,71 @@ export function VerticalGalleryView(props: VerticalGalleryViewProps): JSXElement
                 )}
               </button>
             </div>
-            <p class={styles.bulkOutcomeSummary}>
-              {translate('msg.dl.bulkOutcome.counts', {
-                included: outcome().included,
-                omitted: outcome().omitted,
-              })}
-            </p>
-            <p>
-              {translate(
-                outcome().supplementary
-                  ? 'msg.dl.bulkOutcome.scopeSupplementary'
-                  : 'msg.dl.bulkOutcome.scope',
-                { total: outcome().total }
-              )}
-            </p>
-            <Show when={outcome().unknownPostTotal}>
-              <p>{translate('msg.gal.partialRecovery.body')}</p>
-            </Show>
-            <Show when={outcome().knownSubset}>
-              <p>{translate('msg.gal.knownSubset.body')}</p>
-            </Show>
-            <Show when={(outcome().recoverableCount ?? 0) > 0 && local.onRecoverFailed}>
-              <button
-                type="button"
-                disabled={isDownloading()}
-                onClick={withTrustedEvent(() => local.onRecoverFailed?.())}
-              >
-                {translate('msg.dl.bulkOutcome.recoverMissing', {
-                  count: outcome().recoverableCount ?? 0,
+            <Show when={outcome().reason !== 'zipSaveUnconfirmed'}>
+              <p class={styles.bulkOutcomeSummary}>
+                {translate('msg.dl.bulkOutcome.counts', {
+                  included: outcome().included,
+                  omitted: outcome().omitted,
                 })}
-              </button>
-            </Show>
-            <p>
-              {translate(
-                outcome().handedOff
-                  ? 'msg.dl.bulkOutcome.browserHandoff'
-                  : 'msg.dl.bulkOutcome.noZip'
-              )}
-            </p>
-            {outcome().supplementary && (
-              <p>{translate('msg.dl.bulkOutcome.nextActionSupplementary')}</p>
-            )}
-            {(outcome().recoverableCount ?? 0) === 0 &&
-              !isRecoveringMissing() &&
-              !outcome().supplementary &&
-              (outcome().omitted > 0 || !outcome().handedOff) && (
-                <p>{translate('msg.dl.bulkOutcome.nextAction')}</p>
-              )}
-            {(outcome().reason !== 'none' ||
-              (outcome().sourceUnavailable && outcome().reason !== 'sourceUnavailable') ||
-              ((outcome().sourceFetchStatuses?.length ?? 0) > 0 &&
-                outcome().reason !== 'sourceFetchFailed')) && (
-              <details class={styles.bulkOutcomeDetails}>
-                <summary>{translate('msg.dl.bulkOutcome.details')}</summary>
-                {outcome().reason !== 'none' && <p>{outcomeReason(outcome())}</p>}
-                {outcome().sourceUnavailable && outcome().reason !== 'sourceUnavailable' && (
-                  <p>{translate('msg.dl.bulkOutcome.sourceUnavailable')}</p>
+              </p>
+              <p>
+                {translate(
+                  outcome().supplementary
+                    ? 'msg.dl.bulkOutcome.scopeSupplementary'
+                    : 'msg.dl.bulkOutcome.scope',
+                  { total: outcome().total }
                 )}
-                {(outcome().sourceFetchStatuses?.length ?? 0) > 0 &&
-                  outcome().reason !== 'sourceFetchFailed' && (
-                    <p>{sourceFetchReason(outcome().sourceFetchStatuses ?? [])}</p>
+              </p>
+              <Show when={outcome().unknownPostTotal}>
+                <p>{translate('msg.gal.partialRecovery.body')}</p>
+              </Show>
+              <Show when={outcome().knownSubset}>
+                <p>{translate('msg.gal.knownSubset.body')}</p>
+              </Show>
+              <Show when={(outcome().recoverableCount ?? 0) > 0 && local.onRecoverFailed}>
+                <button
+                  type="button"
+                  disabled={isDownloading()}
+                  onClick={withTrustedEvent(() => local.onRecoverFailed?.())}
+                >
+                  {translate('msg.dl.bulkOutcome.recoverMissing', {
+                    count: outcome().recoverableCount ?? 0,
+                  })}
+                </button>
+              </Show>
+              <p>
+                {translate(
+                  outcome().handedOff
+                    ? 'msg.dl.bulkOutcome.browserHandoff'
+                    : 'msg.dl.bulkOutcome.noZip'
+                )}
+              </p>
+              {outcome().supplementary && (
+                <p>{translate('msg.dl.bulkOutcome.nextActionSupplementary')}</p>
+              )}
+              {(outcome().recoverableCount ?? 0) === 0 &&
+                !isRecoveringMissing() &&
+                !outcome().supplementary &&
+                (outcome().omitted > 0 || !outcome().handedOff) && (
+                  <p>{translate('msg.dl.bulkOutcome.nextAction')}</p>
+                )}
+              {(outcome().reason !== 'none' ||
+                (outcome().sourceUnavailable && outcome().reason !== 'sourceUnavailable') ||
+                ((outcome().sourceFetchStatuses?.length ?? 0) > 0 &&
+                  outcome().reason !== 'sourceFetchFailed')) && (
+                <details class={styles.bulkOutcomeDetails}>
+                  <summary>{translate('msg.dl.bulkOutcome.details')}</summary>
+                  {outcome().reason !== 'none' && <p>{outcomeReason(outcome())}</p>}
+                  {outcome().sourceUnavailable && outcome().reason !== 'sourceUnavailable' && (
+                    <p>{translate('msg.dl.bulkOutcome.sourceUnavailable')}</p>
                   )}
-              </details>
-            )}
+                  {(outcome().sourceFetchStatuses?.length ?? 0) > 0 &&
+                    outcome().reason !== 'sourceFetchFailed' && (
+                      <p>{sourceFetchReason(outcome().sourceFetchStatuses ?? [])}</p>
+                    )}
+                </details>
+              )}
+            </Show>
           </section>
         )}
       </Show>

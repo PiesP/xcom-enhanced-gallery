@@ -230,6 +230,7 @@ export interface LanguageStrings {
         readonly sourceUnavailable: string;
         readonly sourceFetchFailed: string;
         readonly zipSaveFailed: string;
+        readonly zipSaveUnconfirmed: string;
         readonly other: string;
         readonly nextAction: string;
         readonly nextActionSupplementary: string;

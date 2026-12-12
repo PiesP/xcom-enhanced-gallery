@@ -3,12 +3,11 @@
 // Copyright (c) 2024-2026 PiesP
 
 /** Verify that an extension build contains classic IIFE content code and required assets. */
+import { readChromeWorkerPath } from '../../tooling/vite/utils/chrome-worker.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import {
-  readDistributionNotices,
-  readRegularNoticeFile,
-} from '../../tooling/vite/utils/distribution-licenses.ts';
+import { readDistributionNotices } from '../../tooling/vite/utils/distribution-licenses.ts';
+import { readRegularFile } from '../../tooling/vite/utils/read-regular-file.ts';
 import {
   type ExtensionIconDeclaration,
   readExtensionIconDeclarations,
@@ -60,7 +59,8 @@ export function verifyExtensionBuild(): void {
     );
   }
 
-  for (const file of ['background.js', 'manifest.json']) {
+  const firefox = resolve(root, distDir) === resolve(root, 'dist-extension-firefox');
+  for (const file of firefox ? ['background.js', 'manifest.json'] : ['manifest.json']) {
     if (!existsSync(resolve(root, distDir, file))) {
       fail(`${distDir}/${file} was not produced`);
     } else {
@@ -72,8 +72,10 @@ export function verifyExtensionBuild(): void {
   if (existsSync(manifestJson)) {
     try {
       icons = readExtensionIconDeclarations(manifestJson);
-      if (resolve(root, distDir) === resolve(root, 'dist-extension-firefox')) {
+      if (firefox) {
         assertFirefoxConsentManifestFile(manifestJson);
+      } else {
+        pass(`${readChromeWorkerPath(resolve(root, distDir))} verified`);
       }
     } catch (error: unknown) {
       fail(error instanceof Error ? error.message : String(error));
@@ -96,7 +98,7 @@ export function verifyExtensionBuild(): void {
       const output = resolve(root, distDir, notice.path);
       let bytes: Buffer;
       try {
-        bytes = readRegularNoticeFile(output);
+        bytes = readRegularFile(output);
       } catch (error: unknown) {
         const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
         fail(

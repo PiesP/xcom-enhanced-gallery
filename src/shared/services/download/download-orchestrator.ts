@@ -13,9 +13,14 @@ import {
   getFilenameStemKey,
 } from '@shared/core/filename/filename-utils';
 import { normalizeErrorMessage } from '@shared/error/app-error-reporter';
+import {
+  ARCHIVE_RECONCILING,
+  ArchiveConfirmationPending,
+  type ArchiveTerminal,
+} from '@shared/error/archive-confirmation';
 import { getUserCancelledAbortErrorFromSignal, isAbortError } from '@shared/error/cancellation';
 import { DownloadSourceUnavailableError } from '@shared/error/download-source-unavailable-error';
-import { downloadSingleFile } from '@shared/services/download/single-download';
+import { downloadSingleFile, raceWithAbort } from '@shared/services/download/single-download';
 import {
   getDomImageOriginalProbeUrl,
   resolveDomImagesForDownload,
@@ -92,6 +97,30 @@ function createErrorResponse(
   };
 }
 
+// The observer may outlive the gallery. Keep only result metadata here,
+// never the ZIP builder, Blob, media providers or caller options.
+function confirmArchive(
+  terminal: Promise<ArchiveTerminal>,
+  accepted: BulkDownloadResult,
+  failure: BulkDownloadResult
+): Promise<BulkDownloadResult> {
+  return terminal.then((status) => {
+    if (status === 'complete') {
+      return accepted;
+    }
+    if (status === 'cancelled') {
+      return { ...failure, code: ErrorCode.CANCELLED, error: 'Download cancelled' };
+    }
+    return {
+      ...failure,
+      error:
+        status === 'never-started'
+          ? 'Browser rejected the archive download'
+          : 'Browser archive download was interrupted',
+    };
+  });
+}
+
 export class DownloadOrchestrator {
   private _initialized = false;
   private abortController = new AbortController();
@@ -151,148 +180,189 @@ export class DownloadOrchestrator {
    * @param options - Download options including optional zipFilename
    * @returns Bulk download result with per-file status
    */
-  public async downloadBulk(
+  public downloadBulk(
     mediaItems: MediaInfo[],
     options: DownloadOptions = {}
   ): Promise<BulkDownloadResult> {
-    const { signal: mergedSignal, cleanup } = this.mergeSignal(options.signal);
+    return this.downloadArchive(mediaItems, options, 'selection');
+  }
+
+  private async downloadArchive(
+    mediaItems: MediaInfo[],
+    options: DownloadOptions,
+    operation: 'selection' | 'supplementary'
+  ): Promise<BulkDownloadResult> {
+    // Native reconciliation can keep observing Stop after the UI wait returns.
+    const mergedSignal = options.signal
+      ? AbortSignal.any([this.signal, options.signal])
+      : this.signal;
+
+    if (mergedSignal.aborted) {
+      const abortError = getUserCancelledAbortErrorFromSignal(mergedSignal);
+      return createErrorResponse(normalizeErrorMessage(abortError), ErrorCode.CANCELLED, 0);
+    }
+
+    if (mediaItems.length === 0) {
+      return createErrorResponse('No media to download', ErrorCode.EMPTY_INPUT, 0);
+    }
+
+    // Yield before CPU-intensive plan computation
+    await schedulerYield();
+
+    // Use the ordered source selection across retries, even when its fallback
+    // display name changes. Keep failed-only jobs separate from full selection jobs.
+    const archiveOperationKey = JSON.stringify([
+      operation,
+      mediaItems.map((media) => [
+        media.tweetId,
+        media.quotedTweetId,
+        media.attachmentOrdinal,
+        media.attachmentSourceKey,
+        media.id,
+        media.type,
+        media.url,
+      ]),
+    ]);
+
+    const adapter = getDownloadAdapter();
+    if (!adapter) {
+      return createErrorResponse('No download method', ErrorCode.ALL_FAILED, mediaItems.length);
+    }
+
+    // Starting a retry while its previous Blob is still charged can truncate entry admission.
+    const retirement = adapter.archiveAdmission?.(archiveOperationKey);
+    if (retirement === 'pending') {
+      return {
+        ...createErrorResponse(ARCHIVE_RECONCILING, ErrorCode.ARCHIVE_UNCONFIRMED, 0, {
+          saveAttempted: false,
+        }),
+        status: 'unconfirmed',
+      };
+    }
+    if (retirement) {
+      await raceWithAbort(retirement, mergedSignal, () => undefined);
+      if (mergedSignal.aborted) {
+        const abortError = getUserCancelledAbortErrorFromSignal(mergedSignal);
+        return createErrorResponse(normalizeErrorMessage(abortError), ErrorCode.CANCELLED, 0);
+      }
+    }
+
+    const resolvedMediaItems = options.domOriginalsResolved
+      ? mediaItems
+      : await resolveDomImagesForDownload(mediaItems, mergedSignal);
+    if (mergedSignal.aborted) {
+      const abortError = getUserCancelledAbortErrorFromSignal(mergedSignal);
+      return createErrorResponse(normalizeErrorMessage(abortError), ErrorCode.CANCELLED, 0);
+    }
+    const plan = planBulkDownload({
+      mediaItems: resolvedMediaItems,
+      cachedBlobs: options.cachedBlobs,
+      mediaBlobProvider: options.mediaBlobProvider,
+      zipFilename: options.zipFilename,
+      nowMs: Date.now(),
+    });
+
+    const items: readonly OrchestratorItem[] = plan.items;
 
     try {
-      if (mergedSignal.aborted) {
-        const abortError = getUserCancelledAbortErrorFromSignal(mergedSignal);
-        return createErrorResponse(normalizeErrorMessage(abortError), ErrorCode.CANCELLED, 0);
-      }
-
-      if (mediaItems.length === 0) {
-        return createErrorResponse('No media to download', ErrorCode.EMPTY_INPUT, 0);
-      }
-
-      // Yield before CPU-intensive plan computation
-      await schedulerYield();
-
-      const adapter = getDownloadAdapter();
-      if (!adapter) {
-        return createErrorResponse('No download method', ErrorCode.ALL_FAILED, mediaItems.length);
-      }
-
-      const resolvedMediaItems = options.domOriginalsResolved
-        ? mediaItems
-        : await resolveDomImagesForDownload(mediaItems, mergedSignal);
-      if (mergedSignal.aborted) {
-        const abortError = getUserCancelledAbortErrorFromSignal(mergedSignal);
-        return createErrorResponse(normalizeErrorMessage(abortError), ErrorCode.CANCELLED, 0);
-      }
-      const plan = planBulkDownload({
-        mediaItems: resolvedMediaItems,
-        cachedBlobs: options.cachedBlobs,
-        mediaBlobProvider: options.mediaBlobProvider,
-        zipFilename: options.zipFilename,
-        nowMs: Date.now(),
-      });
-
-      const items: readonly OrchestratorItem[] = plan.items;
+      const result = await downloadAsZip(items, { ...options, signal: mergedSignal });
 
       try {
-        const result = await downloadAsZip(items, { ...options, signal: mergedSignal });
-
-        try {
-          if (result.filesSuccessful === 0) {
-            return createErrorResponse(
-              result.resourceLimitExceeded
-                ? new DownloadResourceLimitError().message
-                : result.sourceUnavailable
-                  ? new DownloadSourceUnavailableError().message
-                  : 'No files downloaded',
-              result.resourceLimitExceeded
-                ? ErrorCode.RESOURCE_LIMIT
-                : result.sourceUnavailable
-                  ? ErrorCode.SOURCE_UNAVAILABLE
-                  : ErrorCode.ALL_FAILED,
-              items.length,
-              {
-                saveAttempted: false,
-                failures: result.failures,
-                failedEntries: result.failedEntries,
-                ...(result.sourceUnavailable ? { sourceUnavailable: true } : {}),
-                sourceFetchStatuses: result.sourceFetchStatuses,
-              }
-            );
-          }
-
-          const zipBlob = result.createBlob();
-          const filename = plan.zipFilename;
-
-          // Save ZIP using the download adapter
-          const saveResult = await this.saveWithDownloadAdapter(zipBlob, filename, mergedSignal);
-
-          if (!saveResult.success) {
-            if (mergedSignal.aborted) {
-              return createErrorResponse(
-                normalizeErrorMessage(getUserCancelledAbortErrorFromSignal(mergedSignal)),
-                ErrorCode.CANCELLED,
-                items.length,
-                {
-                  filesSuccessful: result.filesSuccessful,
-                  failures: result.failures,
-                  failedEntries: result.failedEntries,
-                  sourceFetchStatuses: result.sourceFetchStatuses,
-                }
-              );
-            }
-            return createErrorResponse(
-              saveResult.error || 'Failed to save ZIP file',
-              ErrorCode.ALL_FAILED,
-              items.length,
-              {
-                filesSuccessful: result.filesSuccessful,
-                failures: result.failures,
-                failedEntries: result.failedEntries,
-                sourceFetchStatuses: result.sourceFetchStatuses,
-              }
-            );
-          }
-
-          return {
-            success: true,
-            status: result.filesSuccessful === items.length ? 'success' : 'partial',
-            filesProcessed: items.length,
-            filesSuccessful: result.filesSuccessful,
-            successfulFilenames: result.successfulFilenames,
-            filename,
-            failures: result.failures,
-            failedEntries: result.failedEntries,
-            ...(result.sourceUnavailable ? { sourceUnavailable: true } : {}),
-            ...(result.sourceFetchStatuses?.length
-              ? { sourceFetchStatuses: result.sourceFetchStatuses }
-              : {}),
-            code: result.resourceLimitExceeded
+        if (result.filesSuccessful === 0) {
+          return createErrorResponse(
+            result.resourceLimitExceeded
+              ? new DownloadResourceLimitError().message
+              : result.sourceUnavailable
+                ? new DownloadSourceUnavailableError().message
+                : 'No files downloaded',
+            result.resourceLimitExceeded
               ? ErrorCode.RESOURCE_LIMIT
               : result.sourceUnavailable
                 ? ErrorCode.SOURCE_UNAVAILABLE
-                : ErrorCode.NONE,
-          };
-        } finally {
-          result.dispose();
-        }
-      } catch (error) {
-        if (isAbortError(error)) {
-          return createErrorResponse(
-            normalizeErrorMessage(error),
-            ErrorCode.CANCELLED,
-            items.length
+                : ErrorCode.ALL_FAILED,
+            items.length,
+            {
+              saveAttempted: false,
+              failures: result.failures,
+              failedEntries: result.failedEntries,
+              ...(result.sourceUnavailable ? { sourceUnavailable: true } : {}),
+              sourceFetchStatuses: result.sourceFetchStatuses,
+            }
           );
         }
 
-        return createErrorResponse(
-          normalizeErrorMessage(error),
-          error instanceof DownloadResourceLimitError
-            ? ErrorCode.RESOURCE_LIMIT
-            : ErrorCode.ALL_FAILED,
-          items.length
+        const zipBlob = result.createBlob();
+        const filename = plan.zipFilename;
+
+        // Save ZIP using the download adapter
+        const saveResult = await this.saveWithDownloadAdapter(
+          zipBlob,
+          filename,
+          mergedSignal,
+          archiveOperationKey
         );
+
+        const accepted: BulkDownloadResult = {
+          success: true,
+          status: result.filesSuccessful === items.length ? 'success' : 'partial',
+          filesProcessed: items.length,
+          filesSuccessful: result.filesSuccessful,
+          successfulFilenames: result.successfulFilenames,
+          filename,
+          failures: result.failures,
+          failedEntries: result.failedEntries,
+          ...(result.sourceUnavailable ? { sourceUnavailable: true } : {}),
+          ...(result.sourceFetchStatuses?.length
+            ? { sourceFetchStatuses: result.sourceFetchStatuses }
+            : {}),
+          code: result.resourceLimitExceeded
+            ? ErrorCode.RESOURCE_LIMIT
+            : result.sourceUnavailable
+              ? ErrorCode.SOURCE_UNAVAILABLE
+              : ErrorCode.NONE,
+        };
+        if (saveResult.success) {
+          return accepted;
+        }
+
+        const cancelled = mergedSignal.aborted;
+        const failure = createErrorResponse(
+          cancelled
+            ? normalizeErrorMessage(getUserCancelledAbortErrorFromSignal(mergedSignal))
+            : saveResult.error || 'Failed to save ZIP file',
+          cancelled ? ErrorCode.CANCELLED : ErrorCode.ALL_FAILED,
+          items.length,
+          {
+            filesSuccessful: result.filesSuccessful,
+            failures: result.failures,
+            failedEntries: result.failedEntries,
+            sourceFetchStatuses: result.sourceFetchStatuses,
+          }
+        );
+        if (!saveResult.terminal || cancelled) {
+          return failure;
+        }
+        return {
+          ...failure,
+          status: 'unconfirmed',
+          code: ErrorCode.ARCHIVE_UNCONFIRMED,
+          confirmation: confirmArchive(saveResult.terminal, accepted, failure),
+        };
+      } finally {
+        result.dispose();
       }
-    } finally {
-      cleanup();
+    } catch (error) {
+      if (isAbortError(error)) {
+        return createErrorResponse(normalizeErrorMessage(error), ErrorCode.CANCELLED, items.length);
+      }
+
+      return createErrorResponse(
+        normalizeErrorMessage(error),
+        error instanceof DownloadResourceLimitError
+          ? ErrorCode.RESOURCE_LIMIT
+          : ErrorCode.ALL_FAILED,
+        items.length
+      );
     }
   }
 
@@ -339,7 +409,7 @@ export class DownloadOrchestrator {
         0
       );
     }
-    return this.downloadBulk(
+    return this.downloadArchive(
       entries.map((entry) =>
         entry.unresolvedOriginal ? entry.media : { ...entry.media, filename: entry.filename }
       ),
@@ -349,7 +419,8 @@ export class DownloadOrchestrator {
           entry.unresolvedOriginal ? undefined : entry.filename
         ),
         zipFilename: supplementaryFilename(originalFilename, attempt),
-      }
+      },
+      'supplementary'
     );
   }
 
@@ -381,16 +452,27 @@ export class DownloadOrchestrator {
   private async saveWithDownloadAdapter(
     blob: OwnedBlob,
     filename: string,
-    signal?: AbortSignal
-  ): Promise<{ success: boolean; error?: string }> {
+    signal: AbortSignal,
+    archiveOperationKey: string
+  ): Promise<{ success: boolean; error?: string; terminal?: Promise<ArchiveTerminal> }> {
     const adapter = getDownloadAdapter();
     try {
-      await adapter.downloadBlob(blob.value, filename, signal, () => blob.lease.release());
+      // A timed-out browser message can outlive a later terminal receipt.
+      // Its release callback must not keep the archive payload reachable.
+      const { lease } = blob;
+      await adapter.downloadBlob(
+        blob.value,
+        filename,
+        signal,
+        () => lease.release(),
+        archiveOperationKey
+      );
       return { success: true };
     } catch (error) {
       return {
         success: false,
         error: normalizeErrorMessage(error),
+        ...(error instanceof ArchiveConfirmationPending ? { terminal: error.terminal } : {}),
       };
     }
   }

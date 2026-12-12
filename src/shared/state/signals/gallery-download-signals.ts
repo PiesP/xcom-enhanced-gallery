@@ -34,6 +34,7 @@ export interface BulkDownloadOutcome {
     | 'sourceUnavailable'
     | 'sourceFetchFailed'
     | 'zipSaveFailed'
+    | 'zipSaveUnconfirmed'
     | 'other';
   readonly sourceUnavailable: boolean;
   readonly sourceFetchStatuses?: readonly number[];

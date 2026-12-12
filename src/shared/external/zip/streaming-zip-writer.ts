@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2026 PiesP
 
-/**
- * @fileoverview Streaming ZIP writer for progressive ZIP generation
- * @description Pipelined file downloads and ZIP assembly with immediate Local File Headers
- */
-
 import { schedulerYield } from '@piesp/browser-core/util';
+
+import {
+  CENTRAL_DIRECTORY_ENTRY_BYTES,
+  encodeStoredDirectoryEnd,
+  encodeStoredLocalHeader,
+  END_OF_CENTRAL_DIRECTORY_BYTES,
+  LOCAL_FILE_HEADER_BYTES,
+  writeStoredCentralRecord,
+} from './stored-zip-records';
 
 const textEncoder = new TextEncoder();
 export const CRC32_CHUNK_SIZE = 1024 * 1024;
-const LOCAL_FILE_HEADER_BYTES = 30;
-const CENTRAL_DIRECTORY_ENTRY_BYTES = 46;
-const END_OF_CENTRAL_DIRECTORY_BYTES = 22;
 
 let crc32Table: Uint32Array | null = null;
 
@@ -250,41 +251,10 @@ async function calculateCRC32(
   return { crc32: (crc ^ 0xffffffff) >>> 0, size: consumed };
 }
 
-/**
- * Encode 16-bit unsigned integer to little-endian bytes
- * @param value - 16-bit unsigned integer
- * @returns 2-byte Uint8Array in little-endian order
- */
-function writeUint16LE(value: number): Uint8Array {
-  const bytes = new Uint8Array(2);
-  bytes[0] = value & 0xff;
-  bytes[1] = (value >>> 8) & 0xff;
-  return bytes;
-}
-
-/**
- * Encode 32-bit unsigned integer to little-endian bytes
- * @param value - 32-bit unsigned integer
- * @returns 4-byte Uint8Array in little-endian order
- */
-function writeUint32LE(value: number): Uint8Array {
-  const bytes = new Uint8Array(4);
-  bytes[0] = value & 0xff;
-  bytes[1] = (value >>> 8) & 0xff;
-  bytes[2] = (value >>> 16) & 0xff;
-  bytes[3] = (value >>> 24) & 0xff;
-  return bytes;
-}
-
 const ZIP_CONST = {
   MAX_UINT16: 0xffff,
   MAX_UINT32: 0xffff_ffff,
   ZIP32_ERROR: 'Zip32 limit exceeded',
-  SIG_LOCAL_HEADER: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
-  SIG_CENTRAL_DIR: new Uint8Array([0x50, 0x4b, 0x01, 0x02]),
-  SIG_END_CENTRAL_DIR: new Uint8Array([0x50, 0x4b, 0x05, 0x06]),
-  UTF8_FLAG: 0x0800,
-  VERSION: 20,
 } as const;
 
 function assertZip32(condition: boolean, message: string): asserts condition {
@@ -316,25 +286,7 @@ export interface ZipEntryReservation {
   release(): void;
 }
 
-/** Optimized buffer concatenation (no function call overhead) */
-const concat = (arrays: readonly Uint8Array[]): Uint8Array => {
-  let len = 0;
-  for (const array of arrays) {
-    len += array.length;
-  }
-  const result = new Uint8Array(len);
-  let offset = 0;
-  for (const array of arrays) {
-    result.set(array, offset);
-    offset += array.length;
-  }
-  return result;
-};
-
-/**
- * Streaming ZIP writer with immediate Local File Header writes
- * Finalize() adds Central Directory to complete the ZIP
- */
+/** Assemble checked STORE members in commit order and append the directory at finalization. */
 export class StreamingZipWriter {
   private readonly chunks: (Uint8Array | Blob)[] = [];
   private readonly entries: FileEntry[] = [];
@@ -353,7 +305,7 @@ export class StreamingZipWriter {
 
   /**
    * Add file to archive (streaming mode)
-   * Writes Local File Header + File Data immediately
+   * Queues the checked Local File Header and body as archive parts.
    * @param filename - Name of file in archive
    * @param data - File content bytes
    * @param options - Optional cancellation signal checked between CRC32 chunks
@@ -470,7 +422,14 @@ export class StreamingZipWriter {
             ? undefined
             : await calculateCRC32(data, ensureCapacity, options.signal);
           const operation = this.pendingAdd.then(() =>
-            this.addFileInOrder(filename, data, ensureCapacity, options.signal, checksum)
+            this.addFileInOrder(
+              filename,
+              filenameBytes,
+              data,
+              ensureCapacity,
+              options.signal,
+              checksum
+            )
           );
           this.pendingAdd = operation.catch(() => undefined);
           await operation;
@@ -484,6 +443,7 @@ export class StreamingZipWriter {
 
   private async addFileInOrder(
     filename: string,
+    filenameBytes: Uint8Array,
     data: EntryBody,
     ensureCapacity: (size: number) => void,
     signal?: AbortSignal,
@@ -502,7 +462,6 @@ export class StreamingZipWriter {
       `offset overflow (offset=${this.currentOffset})`
     );
 
-    const filenameBytes = encodeUtf8(filename);
     const centralDirectoryEntrySize = CENTRAL_DIRECTORY_ENTRY_BYTES + filenameBytes.length;
     ensureCapacity(data.byteLength);
     const { crc32, size } = checksum ?? (await calculateCRC32(data, ensureCapacity, signal));
@@ -512,21 +471,7 @@ export class StreamingZipWriter {
       throw new RangeError('ZIP member size changed after its checksum');
     }
 
-    // Local File Header (30 bytes + filename length)
-    const localHeader = concat([
-      ZIP_CONST.SIG_LOCAL_HEADER,
-      writeUint16LE(ZIP_CONST.VERSION),
-      writeUint16LE(ZIP_CONST.UTF8_FLAG),
-      writeUint16LE(0), // No compression
-      writeUint16LE(0), // Time
-      writeUint16LE(0), // Date
-      writeUint32LE(crc32),
-      writeUint32LE(size),
-      writeUint32LE(size),
-      writeUint16LE(filenameBytes.length),
-      writeUint16LE(0), // No extra field
-      filenameBytes,
-    ]);
+    const localHeader = encodeStoredLocalHeader(filenameBytes, { size, crc32 });
 
     assertZip32(
       this.currentOffset + localHeader.length + size < ZIP_CONST.MAX_UINT32,
@@ -597,62 +542,10 @@ export class StreamingZipWriter {
       assertZip32(entry.offset < ZIP_CONST.MAX_UINT32, `entry offset overflow (${entry.offset})`);
       assertZip32(entry.size < ZIP_CONST.MAX_UINT32, `entry too large (size=${entry.size})`);
 
-      centralDir.set(ZIP_CONST.SIG_CENTRAL_DIR, pos);
-      pos += 4;
-      centralDir.set(writeUint16LE(ZIP_CONST.VERSION), pos);
-      pos += 2;
-      centralDir.set(writeUint16LE(ZIP_CONST.VERSION), pos);
-      pos += 2;
-      centralDir.set(writeUint16LE(ZIP_CONST.UTF8_FLAG), pos);
-      pos += 2;
-      centralDir.set(writeUint16LE(0), pos);
-      pos += 2; // No compression
-      centralDir.set(writeUint16LE(0), pos);
-      pos += 2; // Time
-      centralDir.set(writeUint16LE(0), pos);
-      pos += 2; // Date
-      centralDir.set(writeUint32LE(entry.crc32), pos);
-      pos += 4;
-      centralDir.set(writeUint32LE(entry.size), pos);
-      pos += 4;
-      centralDir.set(writeUint32LE(entry.size), pos);
-      pos += 4;
-      centralDir.set(writeUint16LE(filenameBytes.length), pos);
-      pos += 2;
-      centralDir.set(writeUint16LE(0), pos);
-      pos += 2; // Extra
-      centralDir.set(writeUint16LE(0), pos);
-      pos += 2; // Comment
-      centralDir.set(writeUint16LE(0), pos);
-      pos += 2; // Disk
-      centralDir.set(writeUint16LE(0), pos);
-      pos += 2; // Internal attrs
-      centralDir.set(writeUint32LE(0), pos);
-      pos += 4; // External attrs
-      centralDir.set(writeUint32LE(entry.offset), pos);
-      pos += 4;
-      centralDir.set(filenameBytes, pos);
-      pos += filenameBytes.length;
+      pos = writeStoredCentralRecord(centralDir, pos, filenameBytes, entry);
     }
 
-    // Build End of Central Directory (22 bytes)
-    const eocd = new Uint8Array(END_OF_CENTRAL_DIRECTORY_BYTES);
-    let epos = 0;
-    eocd.set(ZIP_CONST.SIG_END_CENTRAL_DIR, epos);
-    epos += 4;
-    eocd.set(writeUint16LE(0), epos);
-    epos += 2; // Disk number
-    eocd.set(writeUint16LE(0), epos);
-    epos += 2; // Central dir disk
-    eocd.set(writeUint16LE(this.entries.length), epos);
-    epos += 2;
-    eocd.set(writeUint16LE(this.entries.length), epos);
-    epos += 2;
-    eocd.set(writeUint32LE(centralDirSize), epos);
-    epos += 4;
-    eocd.set(writeUint32LE(centralDirStart), epos);
-    epos += 4;
-    eocd.set(writeUint16LE(0), epos); // Comment length
+    const eocd = encodeStoredDirectoryEnd(this.entries.length, centralDirSize, centralDirStart);
 
     // Return parts: file data chunks + central directory + EOCD.
     // The caller accounts for both these parts and the Blob snapshot.

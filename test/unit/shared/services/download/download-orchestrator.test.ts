@@ -1,10 +1,19 @@
+import { BLOB_URL_REVOKE_DELAY_MS, DOWNLOAD_TIMEOUT_MS } from '@constants/performance';
+import type {
+  DownloadArchiveCapabilityRequestMessage,
+  DownloadBlobStatusRequestMessage,
+  DownloadBlobUrlRequestMessage,
+} from '@extension/extension-message-types';
+import { MV3DownloadAdapter } from '@platform/mv3-download-adapters';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { HttpRequestDetails, HttpRequestResponse } from '@platform/types';
 import { markDomImageOriginalProbeLimit } from '@shared/services/media-extraction/extractors/dom-image-original';
 
 const state = vi.hoisted(() => ({
   downloadBlob: vi.fn(),
+  archiveAdmission: vi.fn(),
   headRequest: vi.fn(),
+  sendMessage: vi.fn(),
 }));
 
 vi.mock('@platform/index', () => ({
@@ -12,8 +21,13 @@ vi.mock('@platform/index', () => ({
   getDownloadAdapter: () => ({
     download: vi.fn(),
     downloadBlob: state.downloadBlob,
+    archiveAdmission: state.archiveAdmission,
     needsBlobFallback: () => false,
   }),
+}));
+
+vi.mock('@platform/chrome-runtime', () => ({
+  browserApi: { runtime: { sendMessage: state.sendMessage } },
 }));
 
 import { DownloadOrchestrator } from '@shared/services/download/download-orchestrator';
@@ -855,6 +869,387 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       filesSuccessful: 1,
     });
     expect(state.downloadBlob).toHaveBeenCalledOnce();
+  });
+
+  it.each(['caller', 'orchestrator', 'no caller', 'late caller'] as const)(
+    'keeps the %s Stop source connected to the native archive after the UI times out',
+    async (source) => {
+      vi.useFakeTimers();
+      const adapter = new MV3DownloadAdapter();
+      const budget = new LiveByteBudget(4096);
+      const orchestrator = new DownloadOrchestrator();
+      const caller = new AbortController();
+      const objectUrl = 'blob:https://x.com/unknown-archive';
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue(objectUrl);
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+      const release = vi.fn();
+      state.downloadBlob.mockImplementation(
+        (blob: Blob, filename: string, signal: AbortSignal, released: () => void) =>
+          adapter.downloadBlob(blob, filename, signal, () => {
+            release();
+            released();
+          })
+      );
+      const dispatched = Promise.withResolvers<unknown>();
+      const stopped = Promise.withResolvers<unknown>();
+      let stopQueries = 0;
+      state.sendMessage
+        .mockReset()
+        .mockImplementation(
+          (
+            message:
+              | DownloadArchiveCapabilityRequestMessage
+              | DownloadBlobStatusRequestMessage
+              | DownloadBlobUrlRequestMessage
+          ) => {
+            if (message.type === 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST') {
+              return Promise.resolve({
+                success: true,
+                data: { requestId: message.payload.requestId, archiveProtocol: 1 },
+              });
+            }
+            if (message.type === 'DOWNLOAD_ARCHIVE_REQUEST') {
+              return dispatched.promise;
+            }
+            if (message.type !== 'DOWNLOAD_ARCHIVE_STATUS_REQUEST') {
+              throw new Error('Unexpected legacy Blob message');
+            }
+            if (message.payload.cancelRequested && ++stopQueries === 1) {
+              return stopped.promise;
+            }
+            return Promise.resolve({
+              success: true,
+              data: { ...message.payload, status: 'unknown' },
+            });
+          }
+        );
+
+      const entries = [
+        { filename: 'second.jpg', bytes: Buffer.from('second') },
+        { filename: 'first.jpg', bytes: Buffer.from('first') },
+      ];
+      const media: MediaInfo[] = entries.map(({ filename }, index) => ({
+        id: String(index + 1),
+        type: 'image',
+        url: `https://pbs.twimg.com/media/${filename}`,
+        filename,
+      }));
+      const cachedBlobs = new Map(
+        media.map(({ url }, index) => [url, ownedBlob(new Blob([entries[index]!.bytes]), budget)])
+      );
+      try {
+        const pending = orchestrator.downloadBulk(media, {
+          domOriginalsResolved: true,
+          cachedBlobs,
+          liveBudget: budget,
+          zipFilename: 'archive.zip',
+          ...(source === 'no caller' ? {} : { signal: caller.signal }),
+        });
+        await vi.advanceTimersByTimeAsync(DOWNLOAD_TIMEOUT_MS + 100);
+        expect(await pending).toMatchObject({
+          success: false,
+          error: 'Browser archive download state is unknown',
+          status: 'unconfirmed',
+          code: 'ARCHIVE_UNCONFIRMED',
+          filesSuccessful: 2,
+        });
+        expect(state.downloadBlob).toHaveBeenCalledOnce();
+        const archive = state.downloadBlob.mock.calls[0]![0] as Blob;
+        verifyStoredZip(Buffer.from(await archive.arrayBuffer()), entries);
+        for (const input of cachedBlobs.values()) {
+          input.lease.release();
+        }
+        expect(budget.usedBytes).toBe(archive.size);
+        expect(revoke).not.toHaveBeenCalled();
+
+        const { requestId } = state.sendMessage.mock.calls[1]![0].payload;
+        if (source === 'caller' || source === 'late caller') {
+          caller.abort();
+        } else {
+          orchestrator.destroy();
+        }
+        expect(state.sendMessage).toHaveBeenLastCalledWith({
+          type: 'DOWNLOAD_ARCHIVE_STATUS_REQUEST',
+          payload: { requestId, objectUrl, archive: true, cancelRequested: true },
+        });
+        expect(budget.usedBytes).toBe(archive.size);
+        const terminal = {
+          success: true,
+          data: { requestId, objectUrl, downloadId: 1403, status: 'cancelled' },
+        };
+        if (source === 'late caller') {
+          await vi.advanceTimersByTimeAsync(11_000);
+          expect(stopQueries).toBeGreaterThan(1);
+          expect(revoke).not.toHaveBeenCalled();
+          expect(budget.usedBytes).toBe(archive.size);
+        }
+        stopped.resolve(terminal);
+        await expect((await pending).confirmation).resolves.toMatchObject({
+          success: false,
+          code: 'CANCELLED',
+        });
+        await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+        expect(budget.usedBytes).toBe(0);
+        dispatched.resolve(terminal);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(revoke).toHaveBeenCalledExactlyOnceWith(objectUrl);
+        expect(release).toHaveBeenCalledOnce();
+        expect(budget.usedBytes).toBe(0);
+        expect(
+          state.sendMessage.mock.calls.filter(
+            ([message]) => message.type === 'DOWNLOAD_ARCHIVE_REQUEST'
+          )
+        ).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      }
+    }
+  );
+
+  it('returns the archive budget and permits retry when an older receiver refuses discovery', async () => {
+    const adapter = new MV3DownloadAdapter();
+    const budget = new LiveByteBudget(4096);
+    const orchestrator = new DownloadOrchestrator();
+    const url = 'https://pbs.twimg.com/media/a.jpg';
+    const media: MediaInfo = { id: 'media-a', type: 'image', url };
+    const cachedBlobs = new Map([[url, ownedBlob(new Blob(['original']), budget)]]);
+    const options = { domOriginalsResolved: true, cachedBlobs, liveBudget: budget };
+    const initial = budget.usedBytes;
+    const create = vi.spyOn(URL, 'createObjectURL');
+    state.downloadBlob.mockImplementation(adapter.downloadBlob.bind(adapter));
+    state.sendMessage
+      .mockReset()
+      .mockResolvedValue({ success: false, error: 'Unknown message type' });
+    try {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        await expect(orchestrator.downloadBulk([media], options)).resolves.toMatchObject({
+          success: false,
+          error: 'Browser archive protocol unavailable',
+          filesSuccessful: 1,
+        });
+        expect(state.sendMessage).toHaveBeenCalledTimes(attempt);
+        expect(state.sendMessage).toHaveBeenLastCalledWith({
+          type: 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST',
+          payload: { requestId: expect.any(String) },
+        });
+        expect(create).not.toHaveBeenCalled();
+        expect(budget.usedBytes).toBe(initial);
+      }
+    } finally {
+      create.mockRestore();
+      for (const blob of cachedBlobs.values()) {
+        blob.lease.release();
+      }
+    }
+    expect(budget.usedBytes).toBe(0);
+  });
+
+  it.each(['cancelled', 'interrupted', 'complete', 'never-started'])(
+    'waits for ZIP bytes after %s before admitting the same selection',
+    async (status) => {
+      vi.useFakeTimers();
+      const adapter = new MV3DownloadAdapter();
+      const budget = new LiveByteBudget(4096);
+      const orchestrator = new DownloadOrchestrator();
+      const media: MediaInfo = {
+        id: 'one',
+        type: 'image',
+        url: 'https://pbs.twimg.com/media/one.jpg',
+      };
+      const peer: MediaInfo = {
+        id: 'two',
+        type: 'image',
+        url: 'https://pbs.twimg.com/media/two.jpg',
+      };
+      const options = {
+        domOriginalsResolved: true,
+        liveBudget: budget,
+        cachedBlobs: new Map(
+          [media, peer].map((item) => [item.url, ownedBlob(new Blob(['one']), budget)])
+        ),
+      };
+      const reserve = vi.spyOn(budget, 'reserve');
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+      let count = 0;
+      vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:https://x.com/' + ++count);
+      state.downloadBlob.mockImplementation(adapter.downloadBlob.bind(adapter));
+      state.archiveAdmission.mockImplementation((key: string) => adapter.archiveAdmission(key));
+      state.sendMessage.mockImplementation(
+        async (
+          message: DownloadArchiveCapabilityRequestMessage | DownloadBlobUrlRequestMessage
+        ) => {
+          if (message.type === 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST') {
+            return {
+              success: true,
+              data: { requestId: message.payload.requestId, archiveProtocol: 1 },
+            };
+          }
+          const { requestId, objectUrl } = message.payload;
+          return {
+            success: true,
+            data: {
+              requestId,
+              objectUrl,
+              downloadId: count,
+              status: count === 1 ? status : 'complete',
+            },
+          };
+        }
+      );
+      try {
+        const first = orchestrator.downloadBulk([media], options);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(await first).toMatchObject({ success: status === 'complete' });
+        expect(count).toBe(1);
+        reserve.mockClear();
+        const stop = new AbortController();
+        const waiting = orchestrator.downloadBulk([{ ...media }], {
+          ...options,
+          signal: stop.signal,
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(reserve).not.toHaveBeenCalled();
+        stop.abort();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await waiting).toMatchObject({ success: false, code: 'CANCELLED' });
+        const retry = orchestrator.downloadBulk([media], options);
+        const other = orchestrator.downloadBulk([peer], options);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(await other).toMatchObject({ success: true });
+        expect(count).toBe(2);
+        expect(revoke).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+        expect(await retry).toMatchObject({ success: true });
+        expect(count).toBe(3);
+        await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+        expect(revoke).toHaveBeenCalledTimes(3);
+        expect(budget.usedBytes).toBe(6);
+      } finally {
+        state.archiveAdmission.mockReset();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('reconciles a metadata-free archive retry even when the planner changes its fallback filename', async () => {
+    vi.useFakeTimers();
+    const adapter = new MV3DownloadAdapter();
+    const budget = new LiveByteBudget(4096);
+    const orchestrator = new DownloadOrchestrator();
+    const source = 'https://pbs.twimg.com/media/a.jpg';
+    const peerSource = 'https://pbs.twimg.com/media/peer.jpg';
+    const media: MediaInfo = { id: 'media-a', type: 'image', url: source };
+    const peer: MediaInfo = { id: 'media-peer', type: 'image', url: peerSource };
+    const cachedBlobs = new Map(
+      [source, peerSource].map((url) => [url, ownedBlob(new Blob(['original']), budget)])
+    );
+    const ownerUrl = 'blob:https://x.com/archive-owner';
+    const peerUrl = 'blob:https://x.com/archive-peer';
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const newUrl = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValueOnce(ownerUrl)
+      .mockReturnValueOnce(peerUrl)
+      .mockReturnValue('blob:https://x.com/archive-retry');
+    const ownerReply = Promise.withResolvers<unknown>();
+    state.downloadBlob.mockImplementation(adapter.downloadBlob.bind(adapter));
+    state.archiveAdmission.mockImplementation((key: string) => adapter.archiveAdmission(key));
+    state.sendMessage
+      .mockReset()
+      .mockImplementation(
+        (
+          message:
+            | DownloadArchiveCapabilityRequestMessage
+            | DownloadBlobStatusRequestMessage
+            | DownloadBlobUrlRequestMessage
+        ) => {
+          if (message.type === 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST') {
+            return Promise.resolve({
+              success: true,
+              data: { requestId: message.payload.requestId, archiveProtocol: 1 },
+            });
+          }
+          const { requestId, objectUrl } = message.payload;
+          if (message.type === 'DOWNLOAD_ARCHIVE_REQUEST') {
+            return objectUrl === ownerUrl
+              ? ownerReply.promise
+              : Promise.resolve({
+                  success: true,
+                  data: { requestId, objectUrl, downloadId: 1405, status: 'complete' },
+                });
+          }
+          return Promise.resolve({
+            success: true,
+            data: { requestId, objectUrl, status: 'unknown' },
+          });
+        }
+      );
+    const options = { domOriginalsResolved: true, cachedBlobs, liveBudget: budget };
+    try {
+      const first = orchestrator.downloadBulk([media], options);
+      await vi.advanceTimersByTimeAsync(DOWNLOAD_TIMEOUT_MS + 100);
+      expect(await first).toMatchObject({
+        success: false,
+        error: 'Browser archive download state is unknown',
+        status: 'unconfirmed',
+        code: 'ARCHIVE_UNCONFIRMED',
+      });
+      const [ownerBlob, ownerFilename] = state.downloadBlob.mock.calls[0]!;
+      expect(ownerFilename).toMatch(/^xcom_gallery_\d+\.zip$/u);
+      const baselineCharge = budget.usedBytes;
+
+      const reserve = vi.spyOn(budget, 'reserve');
+      const duplicate = orchestrator.downloadBulk([{ ...media }], options);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(reserve).not.toHaveBeenCalled();
+      expect(state.downloadBlob).toHaveBeenCalledOnce();
+      expect(await duplicate).toMatchObject({
+        success: false,
+        error: expect.stringContaining('still being reconciled'),
+        status: 'unconfirmed',
+        code: 'ARCHIVE_UNCONFIRMED',
+        filesProcessed: 0,
+        saveAttempted: false,
+      });
+      expect(newUrl).toHaveBeenCalledOnce();
+      expect(budget.usedBytes).toBe(baselineCharge);
+
+      // A distinct selected attachment can share the requested display basename.
+      const peerResult = orchestrator.downloadBulk([peer], {
+        ...options,
+        zipFilename: ownerFilename,
+      });
+      await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS + 100);
+      expect(await peerResult).toMatchObject({ success: true, filename: ownerFilename });
+      expect(revoke).toHaveBeenCalledExactlyOnceWith(peerUrl);
+      expect(budget.usedBytes).toBe(baselineCharge);
+
+      const { requestId } = state.sendMessage.mock.calls[1]![0].payload;
+      ownerReply.resolve({
+        success: true,
+        data: { requestId, objectUrl: ownerUrl, downloadId: 1404, status: 'complete' },
+      });
+      await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS);
+      await expect((await first).confirmation).resolves.toMatchObject({
+        success: true,
+        status: 'success',
+        filename: ownerFilename,
+        filesSuccessful: 1,
+      });
+      expect(revoke.mock.calls).toEqual([[peerUrl], [ownerUrl]]);
+      expect(budget.usedBytes).toBe(baselineCharge - (ownerBlob as Blob).size);
+
+      const fresh = orchestrator.downloadBulk([media], options);
+      await vi.advanceTimersByTimeAsync(BLOB_URL_REVOKE_DELAY_MS + 100);
+      expect(await fresh).toMatchObject({ success: true });
+      expect(newUrl).toHaveBeenCalledTimes(3);
+    } finally {
+      state.archiveAdmission.mockReset();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 
   it('keeps a handed-off ZIP charged across orchestrators until its native owner releases it', async () => {

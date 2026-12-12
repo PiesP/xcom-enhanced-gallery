@@ -12,8 +12,8 @@ import { solidPreset } from '../../../tooling/vite/presets/solid.ts';
 import {
   DISTRIBUTION_NOTICE_PATHS,
   readDistributionNotices,
-  readRegularNoticeFile,
 } from '../../../tooling/vite/utils/distribution-licenses.ts';
+import { readRegularFile } from '../../../tooling/vite/utils/read-regular-file.ts';
 import {
   generateMetaOnlyHeader,
   generateUserscriptHeader,
@@ -103,12 +103,12 @@ describe('userscript release metadata provenance', () => {
     try {
       const source = join(root, 'LICENSE');
       copyFileSync(join(projectRoot, 'LICENSE'), source);
-      expect(readRegularNoticeFile(source)).toEqual(readFileSync(join(projectRoot, 'LICENSE')));
-      expect(() => readRegularNoticeFile(root)).toThrow();
+      expect(readRegularFile(source)).toEqual(readFileSync(join(projectRoot, 'LICENSE')));
+      expect(() => readRegularFile(root)).toThrow();
       if (process.platform !== 'win32') {
         const linked = join(root, 'linked');
         symlinkSync(source, linked);
-        expect(() => readRegularNoticeFile(linked)).toThrow();
+        expect(() => readRegularFile(linked)).toThrow();
       }
       expect(() => readDistributionNotices(root)).toThrow(/NOTICE\.md.*missing or invalid/u);
     } finally {
