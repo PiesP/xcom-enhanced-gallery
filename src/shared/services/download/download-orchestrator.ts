@@ -326,6 +326,7 @@ export class DownloadOrchestrator {
         return {
           ...failure,
           status: 'unconfirmed',
+          code: ErrorCode.ARCHIVE_UNCONFIRMED,
           confirmation: confirmArchive(saveResult.terminal, accepted, failure),
         };
       } finally {

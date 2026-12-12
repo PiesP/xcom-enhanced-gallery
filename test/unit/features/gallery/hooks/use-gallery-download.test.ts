@@ -477,7 +477,7 @@ describe('createDownloadHandler bulk resource limits', () => {
     });
   });
 
-  it.each(['complete', 'dismiss', 'cancel', 'replace', 'revision', 'interrupted'])(
+  it.each(['complete', 'dismiss', 'cancel', 'replace', 'revision', 'interrupted', 'native cancel'])(
     'reconciles an unconfirmed ZIP only for the current owner (%s)',
     async (action) => {
       const terminal = Promise.withResolvers<unknown>();
@@ -514,14 +514,18 @@ describe('createDownloadHandler bulk resource limits', () => {
       }
       const previous = state.bulkOutcome;
       terminal.resolve({
-        success: action !== 'interrupted',
-        status: action === 'interrupted' ? 'error' : 'success',
+        success: action !== 'interrupted' && action !== 'native cancel',
+        status: action === 'interrupted' || action === 'native cancel' ? 'error' : 'success',
         filesProcessed: 2,
         filesSuccessful: 2,
-        code: 'NONE',
+        code: action === 'native cancel' ? 'CANCELLED' : 'NONE',
       });
       await Promise.resolve();
-      if (action === 'complete') {
+      if (action === 'native cancel') {
+        expect(state.bulkOutcome).toBeNull();
+        expect(state.status).toBe('idle');
+        expect(state.notifySafely).not.toHaveBeenCalled();
+      } else if (action === 'complete') {
         expect(state.bulkOutcome).toMatchObject({ handedOff: true, included: 2, omitted: 0 });
       } else if (action === 'interrupted') {
         expect(state.bulkOutcome).toMatchObject({ handedOff: false, reason: 'zipSaveFailed' });
@@ -1257,19 +1261,24 @@ describe('createDownloadHandler bulk resource limits', () => {
         ],
         code: 'NONE',
       });
+      const terminal = Promise.withResolvers<unknown>();
       state.downloadFailedEntries.mockResolvedValueOnce({
         success: false,
-        status: 'error',
+        status: 'unconfirmed',
+        confirmation: terminal.promise,
         filesProcessed: 1,
         filesSuccessful: 1,
         error: 'Browser archive download state is unknown',
-        code: 'ALL_FAILED',
+        code: 'ARCHIVE_UNCONFIRMED',
       });
       const handler = createDownloadHandler();
       await handler.handleDownload('all');
       await handler.recoverFailedEntries();
-      expect(state.status).toBe('error');
-      expect(state.bulkOutcome).toMatchObject({ reason: 'zipSaveFailed', supplementary: true });
+      expect(state.status).toBe('idle');
+      expect(state.bulkOutcome).toMatchObject({
+        reason: 'zipSaveUnconfirmed',
+        supplementary: true,
+      });
       const signal = state.downloadFailedEntries.mock.calls[0]?.[3]?.signal as AbortSignal;
       expect(signal.aborted).toBe(false);
 
@@ -1291,6 +1300,17 @@ describe('createDownloadHandler bulk resource limits', () => {
       await handler.handleDownload('all');
       expect(state.downloadBulk.mock.calls[1]?.[1]?.signal.aborted).toBe(false);
       expect(state.status).toBe('handedOff');
+      const nextOutcome = state.bulkOutcome;
+      terminal.resolve({
+        success: true,
+        status: 'success',
+        filesProcessed: 1,
+        filesSuccessful: 1,
+        code: 'NONE',
+      });
+      await Promise.resolve();
+      expect(state.bulkOutcome).toBe(nextOutcome);
+      expect(state.bulkOutcome).toMatchObject({ included: 2, omitted: 0 });
     }
   );
 

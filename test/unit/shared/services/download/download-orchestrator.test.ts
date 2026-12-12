@@ -947,6 +947,8 @@ describe('DownloadOrchestrator bulk resource limits', () => {
         expect(await pending).toMatchObject({
           success: false,
           error: 'Browser archive download state is unknown',
+          status: 'unconfirmed',
+          code: 'ARCHIVE_UNCONFIRMED',
           filesSuccessful: 2,
         });
         expect(state.downloadBlob).toHaveBeenCalledOnce();
@@ -1100,6 +1102,8 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       expect(await first).toMatchObject({
         success: false,
         error: 'Browser archive download state is unknown',
+        status: 'unconfirmed',
+        code: 'ARCHIVE_UNCONFIRMED',
       });
       const [ownerBlob, ownerFilename] = state.downloadBlob.mock.calls[0]!;
       expect(ownerFilename).toMatch(/^xcom_gallery_\d+\.zip$/u);
