@@ -1208,6 +1208,10 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       expect(await duplicate).toMatchObject({
         success: false,
         error: expect.stringContaining('still being reconciled'),
+        status: 'unconfirmed',
+        code: 'ARCHIVE_UNCONFIRMED',
+        filesProcessed: 0,
+        saveAttempted: false,
       });
       expect(newUrl).toHaveBeenCalledOnce();
       expect(budget.usedBytes).toBe(baselineCharge);

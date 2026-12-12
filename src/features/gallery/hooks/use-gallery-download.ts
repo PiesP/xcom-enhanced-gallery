@@ -198,21 +198,24 @@ export function createDownloadHandler(): GalleryDownloadHandler {
     isCurrent: () => boolean,
     publish: (receipt: BulkDownloadResult) => void
   ): void => {
-    if (!result.confirmation) {
+    if (result.status !== 'unconfirmed') {
       publish(result);
       return;
     }
-    detachConfirmation = observeConfirmation(result.confirmation, (receipt) => {
-      if (!isCurrent()) {
-        return;
-      }
-      forgetConfirmation();
-      if (receipt.code === 'CANCELLED') {
-        setBulkDownloadOutcome(null);
-        return;
-      }
-      publish(receipt);
-    });
+    // A refused duplicate has no new native receipt to observe.
+    if (result.confirmation) {
+      detachConfirmation = observeConfirmation(result.confirmation, (receipt) => {
+        if (!isCurrent()) {
+          return;
+        }
+        forgetConfirmation();
+        if (receipt.code === 'CANCELLED') {
+          setBulkDownloadOutcome(null);
+          return;
+        }
+        publish(receipt);
+      });
+    }
     setBulkDownloadOutcome({
       total,
       included: 0,

@@ -535,6 +535,45 @@ describe('createDownloadHandler bulk resource limits', () => {
     }
   );
 
+  it.each(['timeout', 'stop'])(
+    'keeps a refused retry unconfirmed after %s without publishing the previous result',
+    async (action) => {
+      const handler = createDownloadHandler();
+      const terminal = Promise.withResolvers<unknown>();
+      state.downloadBulk.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        confirmation: terminal.promise,
+      });
+      await handler.handleDownload('all');
+      if (action === 'stop') {
+        handler.cancelDownloads();
+      }
+      state.downloadBulk.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        code: 'ARCHIVE_UNCONFIRMED',
+        filesSuccessful: 0,
+        filesProcessed: 0,
+        saveAttempted: false,
+      });
+      await handler.handleDownload('all');
+      expect(state.downloadBulk).toHaveBeenCalledTimes(2);
+      expect(state.bulkOutcome).toMatchObject({
+        reason: 'zipSaveUnconfirmed',
+        included: 0,
+        omitted: 0,
+        handedOff: false,
+      });
+      const retry = state.bulkOutcome;
+      terminal.resolve({ success: true, status: 'success', filesSuccessful: 2 });
+      await Promise.resolve();
+      expect(state.bulkOutcome).toBe(retry);
+      expect(state.status).toBe('idle');
+      expect(state.notifySafely).not.toHaveBeenCalled();
+    }
+  );
+
   it('offers recovery only after a confirmed partial ZIP and reconciles the supplementary ZIP', async () => {
     const handler = createDownloadHandler();
     const first = Promise.withResolvers<unknown>();

@@ -232,7 +232,12 @@ export class DownloadOrchestrator {
     // Starting a retry while its previous Blob is still charged can truncate entry admission.
     const retirement = adapter.archiveAdmission?.(archiveOperationKey);
     if (retirement === 'pending') {
-      return createErrorResponse(ARCHIVE_RECONCILING, ErrorCode.ALL_FAILED, mediaItems.length);
+      return {
+        ...createErrorResponse(ARCHIVE_RECONCILING, ErrorCode.ARCHIVE_UNCONFIRMED, 0, {
+          saveAttempted: false,
+        }),
+        status: 'unconfirmed',
+      };
     }
     if (retirement) {
       await raceWithAbort(retirement, mergedSignal, () => undefined);
