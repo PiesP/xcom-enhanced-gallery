@@ -22,6 +22,7 @@ export interface PersistedDownloadRecord {
   readonly route?: OwnedDownloadRoute;
   readonly ownerTabId?: number;
   readonly urlHash?: string;
+  readonly archiveNonce?: string;
   readonly createdAt?: number;
   readonly terminalState?: OwnedTerminalState;
   readonly terminalAt?: number;
@@ -167,6 +168,18 @@ function parseStoredRecords(
             route,
             ownerTabId: rawRecord.ownerTabId as number,
             urlHash: rawRecord.urlHash as string,
+            // Malformed markers stay quarantined. Never downgrade to a legacy lookup.
+            ...(route === 'blob' && rawRecord.archiveNonce !== undefined
+              ? {
+                  archiveNonce:
+                    typeof rawRecord.archiveNonce === 'string' &&
+                    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+                      rawRecord.archiveNonce
+                    )
+                      ? rawRecord.archiveNonce
+                      : '',
+                }
+              : {}),
             createdAt: rawRecord.createdAt as number,
             ...(rawRecord.terminalState === undefined
               ? {}
@@ -279,7 +292,8 @@ export class DownloadTrackingStore {
     ownerTabId: number,
     urlHash: string,
     route: OwnedDownloadRoute = 'direct',
-    isArchiveStopped?: () => boolean
+    isArchiveStopped?: () => boolean,
+    archiveNonce?: string
   ): Promise<'new' | 'never-started' | 'cancelled' | 'existing' | 'wrong-owner' | 'capacity'> {
     return this.enqueue(async () => {
       await this.ensureLoaded();
@@ -312,6 +326,7 @@ export class DownloadTrackingStore {
         route,
         ownerTabId,
         urlHash,
+        ...(route === 'blob' && archiveNonce ? { archiveNonce } : {}),
         createdAt: now,
         cancellationRequested: false,
       };

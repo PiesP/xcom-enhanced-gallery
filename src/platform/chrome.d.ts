@@ -74,6 +74,8 @@ export interface ChromeDownloadsModule {
 }
 
 export interface ChromeDownloadQuery {
+  readonly urlRegex?: string;
+  readonly limit?: number;
   readonly id?: number;
   readonly url?: string;
 }

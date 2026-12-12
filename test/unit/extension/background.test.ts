@@ -1050,6 +1050,175 @@ describe('background native archive handoff', () => {
     await import('@extension/background');
   });
 
+  it.each(['in_progress', 'complete', 'binding write failure'])(
+    'recovers a dispatch-specific Stop without its document (%s)',
+    async (scenario) => {
+      const nativeState = scenario === 'binding write failure' ? 'in_progress' : scenario;
+      if (scenario === 'binding write failure') {
+        state.storageSetError = new Error('quota');
+      }
+      const requestId = freshRequestId();
+      const key = 'xeg.download-tracking.v1';
+      const nonce = crypto.randomUUID();
+      const url = objectUrl + '#xeg-archive-' + nonce;
+      const item = { id: 817, url, byExtensionId: owner.id, state: nativeState, error: '' };
+      state.storageValues[key] = {
+        [requestId]: {
+          route: 'blob',
+          ownerTabId: owner.tab.id,
+          archiveNonce: nonce,
+          urlHash: Buffer.from(
+            await crypto.subtle.digest('SHA-256', new TextEncoder().encode(objectUrl))
+          ).toString('hex'),
+          createdAt: Date.now(),
+          cancellationRequested: true,
+        },
+      };
+      state.searchDownload.mockResolvedValue([item]);
+      state.cancelDownload.mockImplementation(async () => {
+        item.state = 'interrupted';
+        item.error = 'USER_CANCELED';
+      });
+      vi.resetModules();
+      await import('@extension/background');
+      await state.startupListener?.();
+      expect(state.searchDownload).toHaveBeenCalledWith({
+        urlRegex: '#xeg-archive-' + nonce + '$',
+        limit: 2,
+      });
+      expect(state.storageValues[key]).toMatchObject({
+        [requestId]: {
+          downloadId: item.id,
+          terminalState: nativeState === 'complete' ? 'complete' : 'cancelled',
+        },
+      });
+      expect(state.cancelDownload).toHaveBeenCalledTimes(nativeState === 'complete' ? 0 : 1);
+      expect(state.download).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    'missing',
+    'other extension',
+    'other Blob',
+    'other nonce',
+    'ambiguous',
+    'invalid marker',
+    'legacy',
+    'bound elsewhere',
+    'id failure',
+    'duplicate nonce',
+    'no Stop',
+    'search failure',
+  ] as const)('keeps an unverified archive quarantined on startup (%s)', async (condition) => {
+    const requestId = freshRequestId();
+    const key = 'xeg.download-tracking.v1';
+    const nonce = crypto.randomUUID();
+    const item = {
+      id: 818,
+      url:
+        (condition === 'other Blob' ? objectUrl + '-peer' : objectUrl) +
+        '#xeg-archive-' +
+        (condition === 'other nonce' ? crypto.randomUUID() : nonce),
+      byExtensionId: condition === 'other extension' ? 'not-owner' : owner.id,
+      state: 'in_progress',
+    };
+    state.storageValues[key] = {
+      [requestId]: {
+        route: 'blob',
+        ownerTabId: owner.tab.id,
+        ...(condition === 'legacy'
+          ? {}
+          : { archiveNonce: condition === 'invalid marker' ? '(.*)' : nonce }),
+        urlHash: Buffer.from(
+          await crypto.subtle.digest('SHA-256', new TextEncoder().encode(objectUrl))
+        ).toString('hex'),
+        createdAt: Date.now(),
+        cancellationRequested: condition !== 'no Stop',
+      },
+    };
+    if (condition === 'duplicate nonce') {
+      const rows = state.storageValues[key] as Record<string, unknown>;
+      rows[freshRequestId()] = rows[requestId];
+    }
+    state.searchDownload.mockImplementation(async ({ id }: { id?: number }) => {
+      if (condition === 'id failure' && id !== undefined) {
+        throw new Error('unavailable');
+      }
+      if (condition === 'search failure') {
+        throw new Error('unavailable');
+      }
+      if (condition === 'missing') {
+        return [];
+      }
+      if (condition === 'bound elsewhere' && id !== undefined) {
+        return [{ ...item, id: 819 }];
+      }
+      if (condition === 'ambiguous') {
+        return [item, { ...item, id: 819 }];
+      }
+      return [item];
+    });
+    vi.resetModules();
+    await import('@extension/background');
+    await state.startupListener?.();
+    expect(state.cancelDownload).not.toHaveBeenCalled();
+    expect(state.download).not.toHaveBeenCalled();
+    if (condition === 'legacy' || condition === 'invalid marker' || condition === 'no Stop') {
+      expect(state.searchDownload).not.toHaveBeenCalled();
+    }
+    expect(state.storageValues[key]).toMatchObject({
+      [requestId]: { cancellationRequested: condition !== 'no Stop' },
+    });
+    expect(state.storageValues[key]).not.toHaveProperty([requestId, 'terminalState']);
+    expect(state.storageValues[key]).not.toHaveProperty([requestId, 'downloadId']);
+  });
+
+  it.each(['chrome-extension:', 'moz-extension:'])(
+    'keeps native dispatch identity separate from the page URL on %s',
+    async (protocol) => {
+      const requestId = freshRequestId();
+      const key = 'xeg.download-tracking.v1';
+      const original = Object.getOwnPropertyDescriptor(globalThis, 'location');
+      Object.defineProperty(globalThis, 'location', { configurable: true, value: { protocol } });
+      try {
+        let nativeUrl = '';
+        let saved: unknown;
+        state.download.mockImplementation(async ({ url }: { url: string }) => {
+          nativeUrl = url;
+          saved = structuredClone(state.storageValues[key]);
+          return 820;
+        });
+        state.searchDownload.mockImplementation(async () => [
+          { id: 820, byExtensionId: owner.id, url: nativeUrl, state: 'complete' },
+        ]);
+        const result = await sendMessage(request(requestId), owner);
+        expect(result).toMatchObject({
+          data: { requestId, objectUrl, status: 'complete', downloadId: 820 },
+        });
+        if (protocol === 'chrome-extension:') {
+          expect(nativeUrl).toMatch(/#xeg-archive-[a-f0-9-]{36}$/);
+          expect(saved).toMatchObject({ [requestId]: { archiveNonce: nativeUrl.slice(-36) } });
+        } else {
+          expect(nativeUrl).toBe(objectUrl);
+          expect(saved).not.toHaveProperty([requestId, 'archiveNonce']);
+        }
+        expect(JSON.stringify(saved)).not.toContain(objectUrl);
+        expect(JSON.stringify(result)).not.toContain('#xeg-archive-');
+        expect(await sendMessage(status(requestId, false), owner)).toMatchObject({
+          data: { status: 'complete', downloadId: 820 },
+        });
+        expect(state.download).toHaveBeenCalledOnce();
+      } finally {
+        if (original) {
+          Object.defineProperty(globalThis, 'location', original);
+        } else {
+          Reflect.deleteProperty(globalThis, 'location');
+        }
+      }
+    }
+  );
+
   function holdNextArchiveDigest() {
     const digestStarted = deferred<void>();
     const resumeDigest = deferred<void>();

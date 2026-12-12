@@ -51,13 +51,21 @@ function isSafeHeaders(value: unknown): value is Record<string, string> {
   );
 }
 
+// Reserved for the background's independent native archive dispatch identity.
+export const ARCHIVE_FRAGMENT = '#xeg-archive-';
+
 function isPageBlobUrl(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > MAX_TEXT_LENGTH) {
     return false;
   }
   try {
     const url = new URL(value);
-    return url.protocol === 'blob:' && PAGE_ORIGINS.has(url.origin) && url.pathname.length > 1;
+    return (
+      url.protocol === 'blob:' &&
+      PAGE_ORIGINS.has(url.origin) &&
+      url.pathname.length > 1 &&
+      !url.hash.startsWith(ARCHIVE_FRAGMENT)
+    );
   } catch {
     return false;
   }

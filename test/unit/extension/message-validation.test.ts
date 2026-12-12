@@ -61,6 +61,21 @@ describe('extension message validation', () => {
     ).toBe(false);
   });
 
+  it('reserves native archive dispatch fragments on the legacy and archive routes', () => {
+    for (const extra of [{}, { archive: true, requestId: 'id' }]) {
+      expect(
+        isValidIncomingMessage({
+          type: 'DOWNLOAD_BLOB_URL_REQUEST',
+          payload: {
+            objectUrl: 'blob:https://x.com/file#xeg-archive-dispatch',
+            filename: 'peer.zip',
+            ...extra,
+          },
+        })
+      ).toBe(false);
+    }
+  });
+
   it('accepts only page-owned blob URLs for blob downloads', () => {
     expect(
       isValidIncomingMessage({

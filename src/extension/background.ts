@@ -57,7 +57,7 @@ import type {
   IncomingMessage,
   ShowNotificationMessage,
 } from './extension-message-types';
-import { isValidIncomingMessage } from './message-validation';
+import { ARCHIVE_FRAGMENT, isValidIncomingMessage } from './message-validation';
 
 const log = createLogger('SW');
 type MessageSender = { id?: string; tab?: { id?: number }; url?: string };
@@ -188,6 +188,15 @@ async function restoreTrackedDownloadsFromStorage(): Promise<void> {
 
   for (const [requestId, record] of records) {
     if (record.downloadId === undefined) {
+      if (
+        record.route === 'blob' &&
+        record.cancellationRequested &&
+        !record.terminalState &&
+        record.archiveNonce &&
+        !downloadTracking.hasLiveAllocation(requestId)
+      ) {
+        await recoverUnboundArchive(requestId, record);
+      }
       continue;
     }
 
@@ -562,6 +571,57 @@ function cancelArchiveDownload(downloadId: number): Promise<DownloadCancellation
   return cancellation;
 }
 
+function archiveNativeUrl(objectUrl: string, nonce?: string): string {
+  return nonce ? objectUrl + ARCHIVE_FRAGMENT + nonce : objectUrl;
+}
+
+async function matchesArchiveUrl(record: PersistedDownloadRecord, url: string): Promise<boolean> {
+  if (record.archiveNonce === undefined) {
+    return (await hashDownloadUrl(url)) === record.urlHash;
+  }
+  const suffix = ARCHIVE_FRAGMENT + record.archiveNonce;
+  return (
+    Boolean(record.archiveNonce) &&
+    url.endsWith(suffix) &&
+    (await hashDownloadUrl(url.slice(0, -suffix.length))) === record.urlHash
+  );
+}
+
+// A lost document cannot resend its object URL. Only a marker allocated by
+// this worker before dispatch may join an unbound Stop to download history.
+async function recoverUnboundArchive(
+  requestId: string,
+  record: PersistedDownloadRecord
+): Promise<void> {
+  if (
+    !record.archiveNonce ||
+    record.ownerTabId === undefined ||
+    !record.urlHash ||
+    !browserApi.runtime.id
+  ) {
+    return;
+  }
+  try {
+    const items = await browserApi.downloads.search({
+      urlRegex: ARCHIVE_FRAGMENT + record.archiveNonce + '$',
+      limit: 2,
+    });
+    const [item] = items;
+    if (
+      items.length !== 1 ||
+      !item?.url ||
+      item.byExtensionId !== browserApi.runtime.id ||
+      !isValidDownloadId(item.id) ||
+      !(await matchesArchiveUrl(record, item.url))
+    ) {
+      return;
+    }
+    await restoreArchiveDownload(requestId, record, item.id);
+  } catch {
+    log.warn('download-archive-unbound-restore-failed', { requestId });
+  }
+}
+
 async function restoreArchiveDownload(
   requestId: string,
   record: PersistedDownloadRecord,
@@ -572,17 +632,51 @@ async function restoreArchiveDownload(
     return item?.id === downloadId &&
       item.byExtensionId === browserApi.runtime.id &&
       item.url &&
-      (await hashDownloadUrl(item.url)) === record.urlHash
+      (await matchesArchiveUrl(record, item.url))
       ? item
       : undefined;
   };
   try {
     let item = await lookup();
+    if (record.downloadId === undefined) {
+      if (
+        !item ||
+        !record.archiveNonce ||
+        record.ownerTabId === undefined ||
+        !record.urlHash ||
+        !record.cancellationRequested ||
+        downloadTracking.get(requestId) !== record ||
+        downloadTracking.hasLiveAllocation(requestId) ||
+        downloadTracking
+          .entries()
+          .some(
+            ([id, row]) =>
+              id !== requestId &&
+              (row.archiveNonce === record.archiveNonce || row.downloadId === downloadId)
+          )
+      ) {
+        return;
+      }
+      try {
+        await downloadTracking.bindOwnedDownload(
+          requestId,
+          downloadId,
+          record.ownerTabId,
+          record.urlHash,
+          undefined,
+          'blob'
+        );
+      } catch {
+        // The in-memory binding may have succeeded. Recheck it before acting.
+        log.warn('download-archive-binding-write-failed', { requestId });
+      }
+    }
     const getCurrent = () => {
       const current = downloadTracking.get(requestId);
       return current?.route === 'blob' &&
         current.ownerTabId === record.ownerTabId &&
         current.urlHash === record.urlHash &&
+        current.archiveNonce === record.archiveNonce &&
         current.downloadId === downloadId &&
         current.terminalState === undefined
         ? current
@@ -655,17 +749,21 @@ async function inspectArchiveDownload(
       record = downloadTracking.get(requestId) ?? record;
     }
 
+    if (record.archiveNonce === '') {
+      return unknown;
+    }
+    const nativeUrl = archiveNativeUrl(objectUrl, record.archiveNonce);
     let downloadId = record.downloadId;
     if (downloadId === undefined && downloadTracking.hasLiveAllocation(requestId)) {
       return unknown;
     }
     const matches = (
       await browserApi.downloads.search(
-        downloadId === undefined ? { url: objectUrl } : { id: downloadId }
+        downloadId === undefined ? { url: nativeUrl } : { id: downloadId }
       )
     ).filter(
       (item) =>
-        item.url === objectUrl &&
+        item.url === nativeUrl &&
         item.byExtensionId === browserApi.runtime.id &&
         isValidDownloadId(item.id) &&
         (downloadId === undefined || item.id === downloadId)
@@ -697,7 +795,7 @@ async function inspectArchiveDownload(
       const [settled] = await browserApi.downloads.search({ id: downloadId });
       if (
         settled?.id !== downloadId ||
-        settled.url !== objectUrl ||
+        settled.url !== nativeUrl ||
         settled.byExtensionId !== browserApi.runtime.id
       ) {
         return unknown;
@@ -796,6 +894,10 @@ async function runArchiveDownload(
     return archiveStatus(identity, 'never-started');
   }
   const admission = { owner, objectUrl, cancelRequested: false };
+  const nonce =
+    globalThis.location?.protocol === 'chrome-extension:' && !objectUrl.includes('#')
+      ? crypto.randomUUID()
+      : undefined;
   pendingArchiveAdmissions.set(requestId, admission);
   let urlHash: string;
   let registered: Awaited<ReturnType<DownloadTrackingStore['registerOwnedRequest']>> | undefined;
@@ -809,7 +911,8 @@ async function runArchiveDownload(
           owner,
           urlHash,
           'blob',
-          () => admission.cancelRequested
+          () => admission.cancelRequested,
+          nonce
         );
       registered = await register();
       if (registered === 'capacity') {
@@ -843,7 +946,11 @@ async function runArchiveDownload(
     }
     let downloadId: number;
     try {
-      downloadId = await browserApi.downloads.download({ url: objectUrl, filename, saveAs: false });
+      downloadId = await browserApi.downloads.download({
+        url: archiveNativeUrl(objectUrl, nonce),
+        filename,
+        saveAs: false,
+      });
     } catch {
       await downloadTracking.markOwnedTerminal(requestId, 'never-started', 'blob');
       return archiveStatus(identity, 'never-started');
