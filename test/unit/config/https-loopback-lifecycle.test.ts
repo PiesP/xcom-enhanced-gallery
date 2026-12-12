@@ -161,19 +161,22 @@ describe('owned loopback listener lifecycle', () => {
     const idleAgent = new Agent({ keepAlive: true, agentKeepAliveTimeoutBuffer: 0 });
     const heldAgent = new Agent({ keepAlive: true, agentKeepAliveTimeoutBuffer: 0 });
     const fetch = (path: string, agent: Agent) =>
-      new Promise<void>((resolve, reject) => {
+      new Promise<Socket>((resolve, reject) => {
         const request = get({ host: '127.0.0.1', port: listener.port, path, agent }, (response) => {
+          const socket = response.socket;
           response.resume();
-          response.once('end', resolve);
+          response.once('end', () => resolve(socket));
           response.once('error', reject);
         });
         request.once('error', reject);
       });
     try {
-      await fetch('/idle', idleAgent);
+      const idleClientSocket = await fetch('/idle', idleAgent);
       const heldFinished = fetch('/held', heldAgent);
-      await held;
-      const idleClosed = once(idleSocket, 'close');
+      await Promise.race([held, heldFinished]);
+      expect(Object.values(idleAgent.freeSockets).flat()).toContain(idleClientSocket);
+      // The server can close before the client Agent evicts its idle socket.
+      const idleClosed = Promise.all([once(idleSocket, 'close'), once(idleClientSocket, 'close')]);
       listener.releaseIdleConnections();
       await idleClosed;
       expect(heldResponse.destroyed).toBe(false);

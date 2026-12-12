@@ -2,6 +2,10 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import {
+  inspectBackgroundScript,
+  inspectNativeTemplates,
+} from '../check/firefox-native-templates.ts';
 import { inspectStaticTemplate } from '../check/firefox-static-template.ts';
 import {
   assessLinterResult,
@@ -35,7 +39,48 @@ export function validateFinalFirefoxZip(
     throw new Error('Firefox ZIP manifest version mismatch');
   }
   const content = zipMember(zipPath, 'content.js');
-  const staticTemplate = inspectStaticTemplate(content);
+  const native = inspectNativeTemplates(content);
+  if (native) {
+    const nativeManifest = manifest as {
+      manifest_version?: number;
+      background?: { scripts?: string[]; type?: string };
+      content_scripts?: { js?: string[] }[];
+    };
+    const manifestFields = new Set([
+      'manifest_version',
+      'name',
+      'version',
+      'description',
+      'browser_specific_settings',
+      'permissions',
+      'host_permissions',
+      'background',
+      'content_scripts',
+      'content_security_policy',
+      'icons',
+    ]);
+    if (
+      Object.keys(manifest).some((key) => !manifestFields.has(key)) ||
+      nativeManifest.manifest_version !== 3 ||
+      nativeManifest.background?.type !== 'module' ||
+      Object.keys(nativeManifest.background).some((key) => !['type', 'scripts'].includes(key)) ||
+      JSON.stringify(nativeManifest.background.scripts) !== '["background.js"]' ||
+      nativeManifest.content_scripts?.length !== 1 ||
+      JSON.stringify(nativeManifest.content_scripts[0]?.js) !== '["content.js"]'
+    ) {
+      throw new Error('Unreviewed Firefox manifest entrypoint');
+    }
+    const scripts = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' })
+      .trim()
+      .split('\n')
+      .filter((entry) => /\.(?:[cm]?js|html?)$/i.test(entry))
+      .sort();
+    if (JSON.stringify(scripts) !== JSON.stringify(['background.js', 'content.js'])) {
+      throw new Error('Unreviewed executable member in the native Firefox ZIP');
+    }
+    inspectBackgroundScript(zipMember(zipPath, 'background.js'));
+  }
+  const staticTemplate = native ? null : inspectStaticTemplate(content);
   const root = resolve(import.meta.dirname, '../..');
   const commandZip = zipPath === resolve(root, FINAL_FIREFOX_ZIP) ? FINAL_FIREFOX_ZIP : zipPath;
   const linterVersion = spawnSync(linterPath, ['--version'], { encoding: 'utf8' });
@@ -66,16 +111,23 @@ export function validateFinalFirefoxZip(
     zip: { path: commandZip, sha256: zipSha256 },
     contentSha256: createHash('sha256').update(content).digest('hex'),
     linter: { version: LINTER_VERSION, command, result },
-    disposition: {
-      code: 'UNSAFE_VAR_ASSIGNMENT',
-      file: 'content.js',
-      sink: 'Solid template factory: template.innerHTML = html',
-      dataFlow:
-        'Every direct factory HTML input is a static string or interpolation-free template literal; aliases and escapes are rejected.',
-      line: staticTemplate.line,
-      column: staticTemplate.column,
-      directCalls: staticTemplate.calls,
-    },
+    disposition: native
+      ? {
+          code: 'NATIVE_STATIC_TEMPLATES',
+          file: 'content.js',
+          directCalls: native.calls,
+          corpus: native.corpus,
+        }
+      : staticTemplate && {
+          code: 'UNSAFE_VAR_ASSIGNMENT',
+          file: 'content.js',
+          sink: 'Solid template factory: template.innerHTML = html',
+          dataFlow:
+            'Every direct factory HTML input is a static string or interpolation-free template literal; aliases and escapes are rejected.',
+          line: staticTemplate.line,
+          column: staticTemplate.column,
+          directCalls: staticTemplate.calls,
+        },
   };
   writeFileSync(
     join(evidenceDir, 'firefox-final-zip.json'),
