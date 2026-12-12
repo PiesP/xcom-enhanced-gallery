@@ -1036,11 +1036,11 @@ describe('background native archive handoff', () => {
   const objectUrl = 'blob:https://x.com/owned-archive';
   const freshRequestId = () => `${Date.now()}:${crypto.randomUUID()}`;
   const request = (requestId: string, url = objectUrl) => ({
-    type: 'DOWNLOAD_BLOB_URL_REQUEST',
+    type: 'DOWNLOAD_ARCHIVE_REQUEST',
     payload: { requestId, objectUrl: url, filename: 'archive.zip', archive: true },
   });
   const status = (requestId: string, cancelRequested = false, url = objectUrl) => ({
-    type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
+    type: 'DOWNLOAD_ARCHIVE_STATUS_REQUEST',
     payload: { requestId, objectUrl: url, archive: true, cancelRequested },
   });
 

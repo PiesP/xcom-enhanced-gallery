@@ -43,7 +43,7 @@ export interface DownloadRequestMessage {
 }
 
 export interface DownloadBlobUrlRequestMessage {
-  readonly type: 'DOWNLOAD_BLOB_URL_REQUEST';
+  readonly type: 'DOWNLOAD_BLOB_URL_REQUEST' | 'DOWNLOAD_ARCHIVE_REQUEST';
   readonly payload: {
     /** Blob URL created in the CONTENT SCRIPT context via URL.createObjectURL() */
     readonly objectUrl: string;
@@ -65,7 +65,7 @@ export interface DownloadCancelRequestMessage {
 }
 
 export interface DownloadBlobStatusRequestMessage {
-  readonly type: 'DOWNLOAD_BLOB_STATUS_REQUEST';
+  readonly type: 'DOWNLOAD_BLOB_STATUS_REQUEST' | 'DOWNLOAD_ARCHIVE_STATUS_REQUEST';
   readonly payload: {
     readonly requestId: string;
     readonly objectUrl: string;

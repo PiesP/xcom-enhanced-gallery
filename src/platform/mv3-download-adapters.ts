@@ -241,7 +241,10 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       let statusTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         const statusReply = browserApi.runtime.sendMessage({
-          type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
+          type:
+            archiveKey === undefined
+              ? 'DOWNLOAD_BLOB_STATUS_REQUEST'
+              : 'DOWNLOAD_ARCHIVE_STATUS_REQUEST',
           payload: {
             requestId,
             objectUrl,
@@ -321,7 +324,9 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       : null;
     signal?.addEventListener('abort', onAbort, { once: true });
     const request: DownloadBlobUrlRequestMessage = {
-      type: 'DOWNLOAD_BLOB_URL_REQUEST',
+      // Older backgrounds ignore new payload fields and would dispatch a
+      // generic Blob save. A distinct type makes them reject the request.
+      type: archiveKey === undefined ? 'DOWNLOAD_BLOB_URL_REQUEST' : 'DOWNLOAD_ARCHIVE_REQUEST',
       payload: {
         objectUrl,
         filename,

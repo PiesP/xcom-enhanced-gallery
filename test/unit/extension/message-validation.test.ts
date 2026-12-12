@@ -61,6 +61,44 @@ describe('extension message validation', () => {
     ).toBe(false);
   });
 
+  it.each(['DOWNLOAD_ARCHIVE_REQUEST', 'DOWNLOAD_ARCHIVE_STATUS_REQUEST'])(
+    'requires an explicit archive identity for %s',
+    (type) => {
+      const payload = {
+        objectUrl: 'blob:https://x.com/archive',
+        filename: 'archive.zip',
+        archive: true,
+        requestId: 'archive-id',
+      };
+      expect(isValidIncomingMessage({ type, payload })).toBe(true);
+      for (const invalid of [
+        { archive: undefined },
+        { archive: false },
+        { requestId: undefined },
+        { requestId: '' },
+        { objectUrl: payload.objectUrl + '#xeg-archive-native' },
+      ]) {
+        expect(isValidIncomingMessage({ type, payload: { ...payload, ...invalid } })).toBe(false);
+      }
+    }
+  );
+
+  it('accepts marked messages from existing archive tabs during an update', () => {
+    const payload = { archive: true, requestId: 'old', objectUrl: 'blob:https://x.com/old' };
+    expect(
+      isValidIncomingMessage({
+        type: 'DOWNLOAD_BLOB_URL_REQUEST',
+        payload: { ...payload, filename: 'old.zip' },
+      })
+    ).toBe(true);
+    expect(
+      isValidIncomingMessage({
+        type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
+        payload: { ...payload, cancelRequested: true },
+      })
+    ).toBe(true);
+  });
+
   it('reserves native archive dispatch fragments on the legacy and archive routes', () => {
     for (const extra of [{}, { archive: true, requestId: 'id' }]) {
       expect(

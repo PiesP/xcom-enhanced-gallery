@@ -430,6 +430,7 @@ browserApi.runtime.onMessage.addListener(
         respondAsync(() => handleDownloadRequest(msg, sender), sendResponse);
         return true;
 
+      case 'DOWNLOAD_ARCHIVE_REQUEST':
       case 'DOWNLOAD_BLOB_URL_REQUEST':
         respondAsync(() => handleDownloadBlobUrlRequest(msg, sender), sendResponse);
         return true;
@@ -441,6 +442,7 @@ browserApi.runtime.onMessage.addListener(
         );
         return true;
 
+      case 'DOWNLOAD_ARCHIVE_STATUS_REQUEST':
       case 'DOWNLOAD_BLOB_STATUS_REQUEST':
         respondAsync(
           () =>

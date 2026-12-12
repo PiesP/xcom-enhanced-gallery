@@ -893,8 +893,11 @@ describe('DownloadOrchestrator bulk resource limits', () => {
         .mockReset()
         .mockImplementation(
           (message: DownloadBlobStatusRequestMessage | DownloadBlobUrlRequestMessage) => {
-            if (message.type === 'DOWNLOAD_BLOB_URL_REQUEST') {
+            if (message.type === 'DOWNLOAD_ARCHIVE_REQUEST') {
               return dispatched.promise;
+            }
+            if (message.type !== 'DOWNLOAD_ARCHIVE_STATUS_REQUEST') {
+              throw new Error('Unexpected legacy Blob message');
             }
             return message.payload.cancelRequested
               ? stopped.promise
@@ -945,7 +948,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
           orchestrator.destroy();
         }
         expect(state.sendMessage).toHaveBeenLastCalledWith({
-          type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
+          type: 'DOWNLOAD_ARCHIVE_STATUS_REQUEST',
           payload: { requestId, objectUrl, archive: true, cancelRequested: true },
         });
         expect(budget.usedBytes).toBe(archive.size);
@@ -962,7 +965,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
         expect(budget.usedBytes).toBe(0);
         expect(
           state.sendMessage.mock.calls.filter(
-            ([message]) => message.type === 'DOWNLOAD_BLOB_URL_REQUEST'
+            ([message]) => message.type === 'DOWNLOAD_ARCHIVE_REQUEST'
           )
         ).toHaveLength(1);
       } finally {
@@ -999,7 +1002,7 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       .mockImplementation(
         (message: DownloadBlobStatusRequestMessage | DownloadBlobUrlRequestMessage) => {
           const { requestId, objectUrl } = message.payload;
-          if (message.type === 'DOWNLOAD_BLOB_URL_REQUEST') {
+          if (message.type === 'DOWNLOAD_ARCHIVE_REQUEST') {
             return objectUrl === ownerUrl
               ? ownerReply.promise
               : Promise.resolve({
