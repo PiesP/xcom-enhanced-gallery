@@ -736,8 +736,72 @@ describe('DownloadTrackingStore archive persistence', () => {
     }
   );
 
+  it.each([false, true])(
+    'retains Stop across interrupted archive copy with fresh store=%s',
+    async (fresh) => {
+      const worker = createStorage();
+      worker.values[SHARED_KEY] = { owner, direct };
+      worker.values[ARCHIVE_KEY] = { peer };
+      const write = worker.storage.set;
+      worker.storage.set = async (key, value) => {
+        await write(key, value);
+        if (key === ARCHIVE_KEY) {
+          worker.storage.set = write;
+          worker.values[SHARED_KEY] = { owner: stoppedOwner, direct };
+        }
+      };
+      const store = new DownloadTrackingStore(worker.storage, undefined, now);
+      await expect(store.ready()).rejects.toThrow('changed during migration');
+      expect(worker.values[ARCHIVE_KEY]).toEqual({ owner, peer });
+      const retry = fresh ? new DownloadTrackingStore(worker.storage, undefined, now) : store;
+      await retry.ready();
+      expect(retry.get('owner')).toEqual(stoppedOwner);
+      expect(worker.values).toEqual({
+        [ARCHIVE_KEY]: { owner: stoppedOwner, peer },
+        [SHARED_KEY]: { direct },
+      });
+    }
+  );
+
+  it('removes the older shared copy without rewriting a dedicated Stop', async () => {
+    const worker = createStorage();
+    worker.values[ARCHIVE_KEY] = { owner: stoppedOwner, peer };
+    worker.values[SHARED_KEY] = { owner, direct };
+    const write = worker.storage.set;
+    worker.storage.set = async (key, value) => {
+      expect(key).toBe(SHARED_KEY);
+      await write(key, value);
+    };
+    const store = new DownloadTrackingStore(worker.storage, undefined, now);
+    await store.ready();
+    expect(store.get('owner')).toEqual(stoppedOwner);
+    expect(worker.values[SHARED_KEY]).toEqual({ direct });
+  });
+
+  it.each([true, false])(
+    'checks terminal conflicts before expiry, shared terminal=%s',
+    async (shared) => {
+      const worker = createStorage();
+      const complete = { ...owner, terminalState: 'complete', terminalAt: now() };
+      worker.values[ARCHIVE_KEY] = { owner: shared ? owner : complete };
+      worker.values[SHARED_KEY] = { owner: shared ? complete : owner };
+      const before = structuredClone(worker.values);
+      const store = new DownloadTrackingStore(worker.storage, undefined, () => now() + 600_000);
+      await expect(store.ready()).rejects.toThrow('Conflicting archive tracking records');
+      expect(worker.values).toEqual(before);
+    }
+  );
+
   it.each([
-    { label: 'divergent Stop intent', row: stoppedOwner },
+    { label: 'different tab', row: { ...stoppedOwner, ownerTabId: 10 } },
+    { label: 'different hash', row: { ...stoppedOwner, urlHash: 'd'.repeat(64) } },
+    { label: 'different nonce', row: { ...stoppedOwner, archiveNonce: peerNonce } },
+    { label: 'different creation time', row: { ...stoppedOwner, createdAt: 999 } },
+    { label: 'different native ID', row: { ...stoppedOwner, downloadId: 44 } },
+    {
+      label: 'terminal outcome',
+      row: { ...stoppedOwner, terminalState: 'complete', terminalAt: now() },
+    },
     { label: 'legacy ownership', row: legacy },
     { label: 'direct ownership', row: direct },
   ])('does not mutate either snapshot when one ID has $label', async ({ row }) => {

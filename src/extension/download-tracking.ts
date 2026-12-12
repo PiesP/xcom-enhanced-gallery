@@ -51,11 +51,12 @@ function parseStoredRecords(
   value: unknown,
   nowMs: number,
   liveOwnedAllocations: ReadonlySet<string>
-): { records: Map<string, PersistedDownloadRecord>; needsPersistence: boolean } {
+) {
   const records = new Map<string, PersistedDownloadRecord>();
+  const expiredArchives = new Set<string>();
   let needsPersistence = false;
   if (!isRecord(value)) {
-    return { records, needsPersistence };
+    return { records, needsPersistence, expiredArchives };
   }
 
   for (const [requestId, rawRecord] of Object.entries(value)) {
@@ -120,6 +121,9 @@ function parseStoredRecords(
           age >= DIRECT_UNASSIGNED_TTL_MS &&
           !liveOwnedAllocations.has(requestId))
       ) {
+        if (route === 'blob') {
+          expiredArchives.add(requestId);
+        }
         needsPersistence = true;
         continue;
       }
@@ -194,7 +198,7 @@ function parseStoredRecords(
     });
   }
 
-  return { records, needsPersistence };
+  return { records, needsPersistence, expiredArchives };
 }
 
 /** Combine a previous writer's snapshot with the archive-only store.
@@ -216,13 +220,44 @@ function restoreTracking(
   }
   const legacy = parseStoredRecords(shared, now, live);
   const archives = parseStoredRecords(dedicated, now, live);
+  // A stale live copy must not survive just because its terminal twin expired.
+  for (const [partition, other] of [
+    [legacy, archives],
+    [archives, legacy],
+  ] as const) {
+    for (const id of partition.expiredArchives) {
+      if (other.records.has(id)) {
+        throw new Error('Conflicting archive tracking records');
+      }
+    }
+  }
   let migrate = false;
   for (const [id, row] of legacy.records) {
     const existing = archives.records.get(id);
     if (existing) {
       // Both records were constructed by the same canonical parser above.
       if (JSON.stringify(existing) !== JSON.stringify(row)) {
-        throw new Error('Conflicting archive tracking records');
+        // A Stop can arrive between copying an active archive and removing
+        // its shared row. Only that transition is monotonic across writers.
+        const stopped = existing.cancellationRequested ? existing : row;
+        const active = existing.cancellationRequested ? row : existing;
+        if (
+          active.cancellationRequested ||
+          !stopped.cancellationRequested ||
+          stopped.terminalState !== undefined ||
+          JSON.stringify(active) !==
+            JSON.stringify({
+              ...stopped,
+              cancellationRequested: false,
+              cancellationRequestedAt: undefined,
+            })
+        ) {
+          throw new Error('Conflicting archive tracking records');
+        }
+        if (stopped === row) {
+          archives.records.set(id, stopped);
+          archives.needsPersistence = true;
+        }
       }
     } else if (row.route === 'blob') {
       for (const other of archives.records.values()) {
