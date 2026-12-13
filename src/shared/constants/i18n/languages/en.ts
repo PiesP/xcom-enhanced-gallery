@@ -158,9 +158,9 @@ export const en: LanguageStrings = {
       },
       part: {
         t: 'Partial Failure',
-        b: 'Failed to download {count} items.',
+        b: 'Failed downloads ({count}).',
         resourceLimit:
-          'The ZIP includes {count} files; {failed} files were left out. The download memory limit was reached. Wait for active downloads to finish. If none are active and the limit remains, reload this page. Then retry with fewer files.',
+          'In the ZIP ({count}) · Left out ({failed}). The download memory limit was reached. Wait for active downloads to finish. If none are active and the limit remains, reload this page. Then retry with fewer files.',
       },
       noMedia: 'No media item selected. Please re-open the gallery and try again.',
       zipFail: 'Failed to save ZIP file',
