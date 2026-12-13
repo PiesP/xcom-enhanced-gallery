@@ -778,13 +778,24 @@ describe('createDownloadHandler bulk resource limits', () => {
     expect(state.downloadFailedEntries).toHaveBeenCalledTimes(3);
   });
 
-  it('keeps eligible missing originals when a saved partial ZIP also excludes an unverified original', async () => {
+  it.each([
+    { reason: 'neither prerequisite', probe: false, savedNames: undefined },
+    { reason: 'no probe candidate', probe: false, savedNames: ['saved.jpg'] },
+    { reason: 'no record of saved filenames', probe: true, savedNames: undefined },
+  ])('retries other entries with $reason', async ({ probe, savedNames }) => {
+    const source = 'https://pbs.twimg.com/media/LATE?format=webp&name=orig';
     state.mediaItems = [
       { id: 'saved', type: 'image', url: 'https://example.test/saved.jpg' },
       {
         id: 'unverified',
         type: 'image',
         url: 'https://example.test/small.jpg',
+        ...(probe
+          ? {
+              originalUrl: source,
+              metadata: { originalSourceResolution: { requestedUrl: source } },
+            }
+          : {}),
         downloadSource: { url: '', quality: 'unverified-original', provenance: 'dom' },
       },
       { id: 'missing', type: 'image', url: 'https://example.test/missing.jpg' },
@@ -794,6 +805,7 @@ describe('createDownloadHandler bulk resource limits', () => {
       status: 'partial',
       filesProcessed: 3,
       filesSuccessful: 1,
+      successfulFilenames: savedNames,
       filename: 'gallery.zip',
       code: 'SOURCE_UNAVAILABLE',
       sourceUnavailable: true,
