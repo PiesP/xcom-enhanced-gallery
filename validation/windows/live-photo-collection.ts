@@ -2250,7 +2250,7 @@ export async function runLivePhotoCollection({
           assertDomPhotoZipOutcome(title, paragraphs, partialBody);
           assert.equal(
             await outcome
-              .getByRole('button', { name: /Download [0-9]+ missing items as a separate ZIP/u })
+              .getByRole('button', { name: /Download missing media as a separate ZIP \([0-9]+\)/u })
               .count(),
             0
           );

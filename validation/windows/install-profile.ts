@@ -880,7 +880,7 @@ async function assertVisibleBulkOutcome(
   assert.match(
     text,
     expected.supplementary
-      ? /Scope: 1 previously missing items from this gallery\./u
+      ? /Previously missing media from this gallery \(1\)\./u
       : /Scope: 3 media items shown in this gallery\./u
   );
   assert.match(
@@ -895,7 +895,7 @@ async function assertVisibleBulkOutcome(
       : /No ZIP was handed off to the browser/u
   );
   const recoverButton = panel.getByRole('button', {
-    name: /Download [0-9]+ missing items as a separate ZIP/u,
+    name: /Download missing media as a separate ZIP \([0-9]+\)/u,
   });
   if (expected.recovery === 'available') {
     assert.equal(await recoverButton.count(), 1, 'Eligible missing items need a visible action');
@@ -4640,7 +4640,7 @@ async function runDownloadMemoryCycle({
       'Oversized fixture generated unexpected repeated console errors'
     );
     const recoverButton = gallery.getByRole('button', {
-      name: 'Download 1 missing items as a separate ZIP',
+      name: 'Download missing media as a separate ZIP (1)',
     });
     await recoverButton.waitFor({ state: 'visible' });
     const knownBeforeMissing = new Set((await queryDownloads(extensionPage)).map(({ id }) => id));
@@ -4787,7 +4787,7 @@ async function runDownloadMemoryCycle({
       verified: missingVerified,
     });
     await gallery
-      .getByText('Scope: 1 previously missing items from this gallery.')
+      .getByText('Previously missing media from this gallery (1).')
       .waitFor({ state: 'visible' });
     await assertVisibleBulkOutcome(page, {
       included: 1,
@@ -6342,7 +6342,7 @@ async function runAttachmentFilenameCycle({
     routes.clearFilenameB1Failure();
     nativeLoopback.clearHttpFailure();
     const recover = retry.getByRole('button', {
-      name: 'Download 1 missing items as a separate ZIP',
+      name: 'Download missing media as a separate ZIP (1)',
     });
     await recover.waitFor({ state: 'visible' });
     const knownRecovery = new Set((await queryDownloads(extensionPage)).map(({ id }) => id));
@@ -15720,7 +15720,7 @@ async function runHeldMissingRecoveryCancellation({
           .click();
       } else {
         await gallery
-          .getByRole('button', { name: 'Download 1 missing items as a separate ZIP' })
+          .getByRole('button', { name: 'Download missing media as a separate ZIP (1)' })
           .click();
       }
       try {

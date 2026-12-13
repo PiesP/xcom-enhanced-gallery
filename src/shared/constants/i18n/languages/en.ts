@@ -121,7 +121,7 @@ export const en: LanguageStrings = {
         titleFailed: 'No ZIP handed off',
         previous: 'Previous ZIP result',
         scope: 'Scope: {total} media items shown in this gallery.',
-        scopeSupplementary: 'Scope: {total} previously missing items from this gallery.',
+        scopeSupplementary: 'Previously missing media from this gallery ({total}).',
         counts: 'ZIP includes {included}; left out {omitted}.',
         browserHandoff:
           'The browser accepted the ZIP request. Completion on disk is not confirmed.',
@@ -138,7 +138,7 @@ export const en: LanguageStrings = {
           'Download all starts a new ZIP for every shown item, including items already handed off. Reopen the post and try fewer items if needed.',
         nextActionSupplementary:
           'This ZIP only contains recovered missing items. Keep the earlier ZIP for the other items.',
-        recoverMissing: 'Download {count} missing items as a separate ZIP',
+        recoverMissing: 'Download missing media as a separate ZIP ({count})',
         dismiss: 'Dismiss ZIP result',
       },
       status: {

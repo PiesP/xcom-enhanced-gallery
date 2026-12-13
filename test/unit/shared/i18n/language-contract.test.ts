@@ -56,4 +56,31 @@ describe('XCOM language contract', () => {
     expect(translator.translate('ko', 'tb.prev')).toBe('Previous');
     expect(translator.translate('ar', 'tb.prev')).toBe('Previous');
   });
+
+  it.each([
+    [
+      'en',
+      'Previously missing media from this gallery',
+      'Download missing media as a separate ZIP',
+    ],
+    [
+      'es',
+      'Contenido multimedia omitido anteriormente en esta galería',
+      'Descargar el contenido multimedia pendiente en otro ZIP',
+    ],
+    ['ar', 'الوسائط التي لم تُضمَّن سابقًا من هذا المعرض', 'تنزيل الوسائط الناقصة في ملف ZIP منفصل'],
+  ] as const)('renders count-neutral ZIP recovery text in %s', (language, scope, recovery) => {
+    const translator = createTranslator();
+    for (const [total, count] of [
+      [1, 1],
+      [5, 2],
+    ] as const) {
+      expect(
+        translator.translate(language, 'msg.dl.bulkOutcome.scopeSupplementary', { total })
+      ).toBe(`${scope} (${total}).`);
+      expect(translator.translate(language, 'msg.dl.bulkOutcome.recoverMissing', { count })).toBe(
+        `${recovery} (${count})`
+      );
+    }
+  });
 });
