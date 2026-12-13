@@ -943,6 +943,115 @@ describe('createDownloadHandler bulk resource limits', () => {
     expect(state.applyObservedDownloadSources).toHaveBeenCalledTimes(2);
   });
 
+  async function failSupplementaryArchive(format?: 'jpg' | 'png') {
+    const source = 'https://pbs.twimg.com/media/LATE?format=webp&name=orig';
+    const late: MediaInfo = {
+      id: 'late',
+      type: 'image',
+      url: 'https://pbs.twimg.com/media/LATE?format=webp&name=small',
+      originalUrl: source,
+      downloadSource: { url: '', quality: 'unverified-original', provenance: 'dom' },
+      metadata: { originalSourceResolution: { requestedUrl: source } },
+    };
+    const missing = { ...state.mediaItems[1]!, filename: 'missing.jpg' };
+    state.mediaItems = [state.mediaItems[0]!, late, missing];
+    const frozen = { index: 2, url: missing.url, filename: 'missing.jpg', error: 'HTTP:503' };
+    state.downloadBulk.mockResolvedValue({
+      success: true,
+      status: 'partial',
+      filesProcessed: 3,
+      filesSuccessful: 1,
+      successfulFilenames: ['saved.jpg'],
+      filename: 'gallery.zip',
+      code: 'SOURCE_UNAVAILABLE',
+      failedEntries: [
+        { index: 1, url: '', filename: 'late.webp', error: 'Unverified original' },
+        frozen,
+      ],
+    });
+
+    const handler = createDownloadHandler();
+    await handler.handleDownload('all');
+    expect(state.bulkOutcome).toMatchObject({ recoverableCount: 2 });
+    const url = format ? source.replace('format=webp', 'format=' + format) : missing.url;
+    if (format) {
+      state.resolveOriginals.mockResolvedValueOnce([
+        {
+          ...late,
+          originalUrl: url,
+          downloadSource: { url, quality: 'cdn-original', provenance: 'dom' },
+        },
+        missing,
+      ]);
+    }
+    const filename = format ? 'saved-1.' + format : 'late.webp';
+    state.downloadFailedEntries.mockResolvedValueOnce({
+      success: false,
+      status: 'error',
+      filesProcessed: 2,
+      filesSuccessful: 0,
+      saveAttempted: false,
+      code: 'ALL_FAILED',
+      failedEntries: [
+        {
+          index: 0,
+          url,
+          filename,
+          error: 'HTTP:503',
+        },
+        { ...frozen, index: 1 },
+      ],
+    });
+    await handler.recoverFailedEntries();
+    return { handler, url, filename, missing };
+  }
+
+  it('withdraws the entire pre-save retry when an unresolved entry reports another URL', async () => {
+    const { handler } = await failSupplementaryArchive();
+    expect(state.bulkOutcome).not.toHaveProperty('recoverableCount');
+    await handler.recoverFailedEntries();
+    expect(state.downloadFailedEntries).toHaveBeenCalledOnce();
+  });
+
+  it.each(['jpg', 'png'] as const)(
+    'freezes a late %s name after all supplementary entries fail before save',
+    async (format) => {
+      const { handler, url, filename, missing } = await failSupplementaryArchive(format);
+      expect(state.bulkOutcome).toMatchObject({ recoverableCount: 2, supplementary: true });
+      state.downloadFailedEntries.mockResolvedValueOnce({
+        success: true,
+        status: 'success',
+        filesProcessed: 2,
+        filesSuccessful: 2,
+        code: 'NONE',
+        filename: 'gallery-missing-2.zip',
+      });
+      await handler.recoverFailedEntries();
+      expect(state.downloadFailedEntries).toHaveBeenNthCalledWith(
+        2,
+        [
+          {
+            index: 1,
+            url,
+            filename,
+            media: expect.objectContaining({ id: 'late', originalUrl: url }),
+          },
+          {
+            index: 2,
+            url: missing.url,
+            filename: 'missing.jpg',
+            media: expect.objectContaining({ id: 'shown' }),
+          },
+        ],
+        'gallery.zip',
+        2,
+        expect.objectContaining({ reservedZipFilenames: ['saved.jpg'] })
+      );
+      expect(state.status).toBe('handedOff');
+      expect(state.bulkOutcome).not.toHaveProperty('recoverableCount');
+    }
+  );
+
   it('does not apply a late unresolved-source recovery after cancellation', async () => {
     const source = 'https://pbs.twimg.com/media/LATE?format=webp&name=orig';
     const deferred: MediaInfo = {
