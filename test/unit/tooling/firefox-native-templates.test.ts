@@ -44,11 +44,11 @@ function buildGalleryNode(doc, spec) {
 function galleryStaticTemplate(spec, importNode) {
   let copy;
   const clone = () => {
-  	if (!copy) {
-  		const node = buildGalleryNode(document.createElement("template").content.ownerDocument, spec);
-  		copy = importNode ? () => untrack(() => document.importNode(node, true)) : node.cloneNode.bind(node, true);
-  	}
-  	return copy();
+  \tif (!copy) {
+  \t\tconst node = buildGalleryNode(document.createElement("template").content.ownerDocument, spec);
+  \t\tcopy = importNode ? () => untrack(() => document.importNode(node, true)) : node.cloneNode.bind(node, true);
+  \t}
+  \treturn copy();
   };
   return Object.assign(clone, { cloneNode: clone });
   }
