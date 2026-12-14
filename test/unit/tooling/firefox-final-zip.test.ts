@@ -26,6 +26,10 @@ function template(html, isImportNode, isSVG, isMathML) {
 const a = template('<p>');
 const b = template(\`<span>\`);
 })();`;
+const guardedAssignment = 't.innerHTML = policy ? policy.createHTML(html) : html;';
+const guardedSource = source
+  .replace('function template(', 'var policy;\nfunction template(')
+  .replace('t.innerHTML = html;', guardedAssignment);
 const sha = 'a'.repeat(40);
 const version = '2.3.10';
 const roots: string[] = [];
@@ -66,6 +70,90 @@ describe('final Firefox ZIP static HTML disposition', () => {
         `\n\n${source.replaceAll('template(html', 'markup(html').replaceAll('= template(', '= markup(')}`
       ).calls
     ).toBe(2);
+  });
+
+  it('accepts an inactive policy and an unrelated sibling URL helper parameter', () => {
+    const withUrlHelper = guardedSource.replace(
+      'const a =',
+      'function urlAllowed(url, policy) { return policy.allowed.has(url); } const a ='
+    );
+    expect(inspectStaticTemplate(withUrlHelper)).toEqual({
+      line: 6,
+      column: 5,
+      calls: 2,
+      assignment: 'inactive-policy',
+    });
+  });
+
+  it.each([
+    ['initialized policy', guardedSource.replace('var policy;', 'var policy = undefined;')],
+    [
+      'global policy',
+      guardedSource
+        .replace('var policy;\n', '')
+        .replace('(function(){', 'var policy; (function(){'),
+    ],
+    [
+      'factory-local policy',
+      guardedSource
+        .replace('var policy;\n', '')
+        .replace('  const create', '  var policy; const create'),
+    ],
+    ['parameter on bundle wrapper', guardedSource.replace('(function(){', '(function(policy){')],
+    ['invoked with arguments', guardedSource.replace('})();', '})(undefined);')],
+    ['policy redeclaration', guardedSource.replace('const a =', 'var policy; const a =')],
+    [
+      'sibling function name sharing its own parameter',
+      guardedSource.replace('const a =', 'function policy(policy) {} const a ='),
+    ],
+    ['policy write', guardedSource.replace('const a =', 'policy = external; const a =')],
+    ['destructuring write', guardedSource.replace('const a =', '({policy} = external); const a =')],
+    [
+      'iteration write',
+      guardedSource.replace('const a =', 'for (policy of external) {} const a ='),
+    ],
+    ['policy escape', guardedSource.replace('const a =', 'use(policy); const a =')],
+    [
+      'sibling closure with outer policy access',
+      guardedSource.replace('const a =', 'function update(){ policy = external; } const a ='),
+    ],
+    [
+      'shadowed policy',
+      guardedSource.replace(guardedAssignment, 'const {policy} = external; ' + guardedAssignment),
+    ],
+    ['direct eval', guardedSource.replace('const a =', 'eval(program); const a =')],
+    ['with scope', guardedSource.replace('const a =', 'with (external) {} const a =')],
+    [
+      'optional method call',
+      guardedSource.replace('policy.createHTML(html)', 'policy.createHTML?.(html)'),
+    ],
+    [
+      'optional receiver',
+      guardedSource.replace('policy.createHTML(html)', 'policy?.createHTML(html)'),
+    ],
+    [
+      'computed method',
+      guardedSource.replace('policy.createHTML(html)', "policy['createHTML'](html)"),
+    ],
+    [
+      'extra argument',
+      guardedSource.replace('policy.createHTML(html)', 'policy.createHTML(html, external)'),
+    ],
+    [
+      'different call input',
+      guardedSource.replace('policy.createHTML(html)', 'policy.createHTML(external)'),
+    ],
+    ['different alternate input', guardedSource.replace(': html;', ': external;')],
+    [
+      'HTML parameter rebound',
+      guardedSource.replace(guardedAssignment, '({html} = external); ' + guardedAssignment),
+    ],
+    [
+      'unrelated dynamic factory call',
+      guardedSource.replace("template('<p>')", 'template(external)'),
+    ],
+  ])('rejects an unreviewed conditional sink with %s', (_case, changed) => {
+    expect(() => inspectStaticTemplate(changed)).toThrow();
   });
 
   it.each([
@@ -261,6 +349,27 @@ describe('final Firefox ZIP static HTML disposition', () => {
     writeFileSync(join(evidence, 'addons-linter.json'), JSON.stringify(result));
     writeFileSync(join(evidence, 'firefox-final-zip.json'), JSON.stringify(report));
     expect(() => verifyFinalFirefoxHandoff(root, sha, version)).not.toThrow();
+    const inactiveDisposition = {
+      ...report.disposition,
+      sink: 'Solid template factory: template.innerHTML = policy ? policy.createHTML(html) : html',
+      dataFlow:
+        report.disposition.dataFlow +
+        ' The uninitialized IIFE-local policy has no writes or other references, so only the HTML parameter reaches the sink.',
+    };
+    writeFileSync(
+      join(evidence, 'firefox-final-zip.json'),
+      JSON.stringify({ ...report, disposition: inactiveDisposition })
+    );
+    expect(() => verifyFinalFirefoxHandoff(root, sha, version)).not.toThrow();
+    writeFileSync(
+      join(evidence, 'firefox-final-zip.json'),
+      JSON.stringify({
+        ...report,
+        disposition: { ...inactiveDisposition, dataFlow: report.disposition.dataFlow },
+      })
+    );
+    expect(() => verifyFinalFirefoxHandoff(root, sha, version)).toThrow('warning disposition');
+
     writeFileSync(
       join(evidence, 'firefox-final-zip.json'),
       JSON.stringify({ ...report, linter: { ...report.linter, version: '0.0.0' } })
