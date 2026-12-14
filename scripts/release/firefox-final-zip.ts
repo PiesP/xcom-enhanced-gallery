@@ -7,6 +7,7 @@ import {
   assessLinterResult,
   FINAL_FIREFOX_ZIP,
   LINTER_VERSION,
+  STATIC_TEMPLATE_DISPOSITIONS,
   type LinterResult,
 } from './firefox-validation-report.ts';
 
@@ -69,9 +70,7 @@ export function validateFinalFirefoxZip(
     disposition: {
       code: 'UNSAFE_VAR_ASSIGNMENT',
       file: 'content.js',
-      sink: 'Solid template factory: template.innerHTML = html',
-      dataFlow:
-        'Every direct factory HTML input is a static string or interpolation-free template literal; aliases and escapes are rejected.',
+      ...STATIC_TEMPLATE_DISPOSITIONS[staticTemplate.assignment],
       line: staticTemplate.line,
       column: staticTemplate.column,
       directCalls: staticTemplate.calls,

@@ -481,7 +481,9 @@ each version; the preparation script does not infer or inherit them.
 
 Keep changes focused and describe what changed, why it changed, and how it was
 validated. Update README or CHANGELOG content when user-visible behavior or
-release notes change.
+release notes change. The required `pr-gate/build` check validates a packaged
+Firefox ZIP from the routed production build and the checked-out source.
+See the [Firefox artifact validation reference](./docs/firefox-artifact-validation.md).
 
 By contributing, you agree that your changes are licensed under the
 [project license](./LICENSE).
