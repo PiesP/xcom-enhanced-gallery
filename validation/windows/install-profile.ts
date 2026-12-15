@@ -880,22 +880,28 @@ async function assertVisibleBulkOutcome(
   assert.match(
     text,
     expected.supplementary
-      ? /Scope: 1 previously missing items from this gallery\./u
+      ? /Previously missing media from this gallery \(1\)\./u
       : /Scope: 3 media items shown in this gallery\./u
   );
   assert.match(
     text,
     new RegExp(`ZIP includes ${expected.included}; left out ${expected.omitted}\\.`, 'u')
   );
-  assert.match(text, expected.handedOff ? /ZIP handed off to browser/u : /No ZIP handed off/u);
+  const success = /The browser accepted the ZIP request/u;
+  const failure = /No ZIP was handed off to the browser/u;
+  const title = panel.locator('strong');
+  assert(await title.isVisible(), 'ZIP handoff title must be visible');
   assert.match(
-    text,
-    expected.handedOff
-      ? /The browser accepted the ZIP request/u
-      : /No ZIP was handed off to the browser/u
+    await title.innerText(),
+    expected.handedOff ? /ZIP handed off to browser$/u : /No ZIP handed off$/u
   );
+  assert(
+    await panel.getByText(expected.handedOff ? success : failure).isVisible(),
+    'ZIP handoff status must be visible'
+  );
+  assert.doesNotMatch(text, expected.handedOff ? failure : success);
   const recoverButton = panel.getByRole('button', {
-    name: /Download [0-9]+ missing items as a separate ZIP/u,
+    name: /Download missing media as a separate ZIP \([0-9]+\)/u,
   });
   if (expected.recovery === 'available') {
     assert.equal(await recoverButton.count(), 1, 'Eligible missing items need a visible action');
@@ -923,9 +929,17 @@ async function assertVisibleBulkOutcome(
     assert.equal(await cancelRecovery.count(), 0, 'Idle result must not claim to cancel recovery');
     assert.equal(await dismiss.count(), 1, 'Idle result needs ordinary dismissal');
   }
-  if (expected.supplementary) {
-    assert.match(text, /This ZIP only contains recovered missing items\./u);
-  } else if (expected.recovery === 'absent' && (expected.omitted > 0 || !expected.handedOff)) {
+  const contents = /This ZIP only contains recovered missing items\./u;
+  if (expected.supplementary && expected.handedOff) {
+    assert(await panel.getByText(contents).isVisible(), 'Recovered ZIP guidance must be visible');
+  } else {
+    assert.doesNotMatch(text, contents);
+  }
+  if (
+    !expected.supplementary &&
+    expected.recovery === 'absent' &&
+    (expected.omitted > 0 || !expected.handedOff)
+  ) {
     assert.match(text, /Download all starts a new ZIP/u);
   } else {
     assert.doesNotMatch(text, /Download all starts a new ZIP/u);
@@ -4640,7 +4654,7 @@ async function runDownloadMemoryCycle({
       'Oversized fixture generated unexpected repeated console errors'
     );
     const recoverButton = gallery.getByRole('button', {
-      name: 'Download 1 missing items as a separate ZIP',
+      name: 'Download missing media as a separate ZIP (1)',
     });
     await recoverButton.waitFor({ state: 'visible' });
     const knownBeforeMissing = new Set((await queryDownloads(extensionPage)).map(({ id }) => id));
@@ -4787,7 +4801,7 @@ async function runDownloadMemoryCycle({
       verified: missingVerified,
     });
     await gallery
-      .getByText('Scope: 1 previously missing items from this gallery.')
+      .getByText('Previously missing media from this gallery (1).')
       .waitFor({ state: 'visible' });
     await assertVisibleBulkOutcome(page, {
       included: 1,
@@ -6342,7 +6356,7 @@ async function runAttachmentFilenameCycle({
     routes.clearFilenameB1Failure();
     nativeLoopback.clearHttpFailure();
     const recover = retry.getByRole('button', {
-      name: 'Download 1 missing items as a separate ZIP',
+      name: 'Download missing media as a separate ZIP (1)',
     });
     await recover.waitFor({ state: 'visible' });
     const knownRecovery = new Set((await queryDownloads(extensionPage)).map(({ id }) => id));
@@ -15720,7 +15734,7 @@ async function runHeldMissingRecoveryCancellation({
           .click();
       } else {
         await gallery
-          .getByRole('button', { name: 'Download 1 missing items as a separate ZIP' })
+          .getByRole('button', { name: 'Download missing media as a separate ZIP (1)' })
           .click();
       }
       try {

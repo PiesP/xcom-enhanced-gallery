@@ -2249,10 +2249,15 @@ export async function runLivePhotoCollection({
           const partialBody = (visit.unknownTotal as { partialBody: string }).partialBody;
           assertDomPhotoZipOutcome(title, paragraphs, partialBody);
           assert.equal(
+            await outcome.locator('button').count(),
+            1,
+            'Unexpected ZIP recovery action'
+          );
+          assert(
             await outcome
-              .getByRole('button', { name: /Download [0-9]+ missing items as a separate ZIP/u })
-              .count(),
-            0
+              .getByRole('button', { name: 'Dismiss ZIP result', exact: true })
+              .isVisible(),
+            'A complete ZIP should offer dismissal only'
           );
           visit.unknownTotalZip = { title, paragraphs };
         }

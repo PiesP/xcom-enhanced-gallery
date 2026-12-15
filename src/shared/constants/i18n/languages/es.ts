@@ -128,8 +128,8 @@ export const es: LanguageStrings = {
         titleFailed: 'No se entregó ningún ZIP',
         previous: 'Resultado anterior del ZIP',
         scope: 'Alcance: {total} elementos mostrados en esta galería.',
-        scopeSupplementary: 'Alcance: {total} elementos omitidos anteriormente en esta galería.',
-        counts: 'El ZIP incluye {included}; se omitieron {omitted}.',
+        scopeSupplementary: 'Contenido multimedia omitido anteriormente en esta galería ({total}).',
+        counts: 'En el ZIP ({included}) · Sin incluir ({omitted})',
         browserHandoff:
           'El navegador aceptó la solicitud del ZIP. No se ha confirmado que se guardara en el disco.',
         noZip: 'No se entregó ningún ZIP al navegador.',
@@ -146,7 +146,7 @@ export const es: LanguageStrings = {
           'Descargar todo crea otro ZIP con todos los elementos mostrados, incluso los ya entregados. Si hace falta, vuelve a la publicación e inténtalo con menos elementos.',
         nextActionSupplementary:
           'Este ZIP solo contiene elementos recuperados. Conserva el ZIP anterior con los demás elementos.',
-        recoverMissing: 'Descargar {count} elementos pendientes en otro ZIP',
+        recoverMissing: 'Descargar el contenido multimedia pendiente en otro ZIP ({count})',
         dismiss: 'Cerrar resultado del ZIP',
       },
       status: {
@@ -166,9 +166,9 @@ export const es: LanguageStrings = {
       },
       part: {
         t: 'Fallo parcial',
-        b: 'No se pudieron descargar {count} elementos.',
+        b: 'Descargas fallidas ({count}).',
         resourceLimit:
-          'El ZIP incluye {count} archivos; se omitieron {failed}. Se alcanzó el límite de memoria para descargas. Espera a que terminen las descargas en curso. Si no hay ninguna activa y el límite persiste, recarga esta página. Después, vuelve a intentarlo con menos archivos.',
+          'En el ZIP ({count}) · Sin incluir ({failed}). Se alcanzó el límite de memoria para descargas. Espera a que terminen las descargas en curso. Si no hay ninguna activa y el límite persiste, recarga esta página. Después, vuelve a intentarlo con menos archivos.',
       },
       noMedia: 'Ningún elemento multimedia seleccionado. Reabra la galería e intente de nuevo.',
       zipFail: 'Error al guardar el archivo ZIP',

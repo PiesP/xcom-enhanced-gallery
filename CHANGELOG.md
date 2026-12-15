@@ -8,6 +8,11 @@ roughly adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Missing ZIP entries** — Keep the retry option when a WebP preview resolves to an original JPEG or PNG and the supplementary ZIP fails before saving.
+- **ZIP results** — Show supplementary archive guidance after handoff and retain original-source warnings when a ZIP save fails.
+
 ## [2.4.0] - 2026-11-11
 
 ### Fixed
