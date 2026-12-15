@@ -54,6 +54,8 @@ export interface NotificationAdapter {
 }
 
 export interface HttpRequestAdapter {
+  /** A successful bounded Blob response uses an unmodified native Blob in this realm. */
+  readonly nativeBoundedBlob?: true;
   request(details: HttpRequestDetails): HttpRequestControl;
 }
 

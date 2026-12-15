@@ -2,6 +2,7 @@
 // Copyright (c) 2024-2026 PiesP
 
 import { DOWNLOAD_CACHE_MAX_BYTES, DOWNLOAD_CACHE_MAX_ENTRIES } from '@constants/performance';
+import { getHttpRequestAdapter } from '@platform/index';
 import type { OwnedBlob } from '@shared/services/download/live-byte-budget';
 import { DownloadMediaCache } from '@shared/services/media/download-media-cache';
 import { MediaExtractionService } from '@shared/services/media-extraction/media-extraction-service';
@@ -16,6 +17,7 @@ import type {
 
 /** Gallery borrows page-wide media operations without lifecycle authority. */
 export interface GalleryMediaActions extends MediaExtractor {
+  readonly nativeDownloadBlobs: boolean;
   getDownloadMedia(
     media: MediaInfo,
     signal?: AbortSignal,
@@ -34,6 +36,11 @@ export class MediaService {
   );
   private didCleanup = false;
   private _initialized = false;
+
+  get nativeDownloadBlobs(): boolean {
+    // This cache only obtains Blob owners from the selected bounded HTTP adapter.
+    return getHttpRequestAdapter().nativeBoundedBlob === true;
+  }
 
   constructor(
     private readonly createExtractionSession: () => OwnedMediaExtractionSession = () =>
