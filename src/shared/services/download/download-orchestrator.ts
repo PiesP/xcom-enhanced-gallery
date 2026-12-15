@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2026 PiesP
 
-/** @fileoverview Unified download service: single + bulk (ZIP) via GM_download. */
+/** @fileoverview Single and ZIP downloads through the selected platform adapter. */
 
 import { mergeAbortSignalsWithCleanup } from '@piesp/browser-core/error';
 import { schedulerYield } from '@piesp/browser-core/util';
@@ -155,6 +155,8 @@ export class DownloadOrchestrator {
     mediaItems: MediaInfo[],
     options: DownloadOptions = {}
   ): Promise<BulkDownloadResult> {
+    const orchestratorSignal = this.signal;
+    const callerSignal = options.signal;
     const { signal: mergedSignal, cleanup } = this.mergeSignal(options.signal);
 
     try {
@@ -222,8 +224,12 @@ export class DownloadOrchestrator {
           const zipBlob = result.createBlob();
           const filename = plan.zipFilename;
 
-          // Save ZIP using the download adapter
-          const saveResult = await this.saveWithDownloadAdapter(zipBlob, filename, mergedSignal);
+          // The adapter can retain the native ZIP after an ambiguous response.
+          // Keep cancellation linked after the build scope removes its listeners.
+          const saveSignal = callerSignal
+            ? AbortSignal.any([orchestratorSignal, callerSignal])
+            : orchestratorSignal;
+          const saveResult = await this.saveWithDownloadAdapter(zipBlob, filename, saveSignal);
 
           if (!saveResult.success) {
             if (mergedSignal.aborted) {
@@ -360,9 +366,8 @@ export class DownloadOrchestrator {
    * the download. Falls back to just the orchestrator's signal when no
    * caller signal is provided.
    *
-   * @returns An object with the merged signal and a cleanup function to
-   * remove abort listeners from the input signals. Call cleanup() after
-   * the download settles to prevent listener accumulation.
+   * @returns A signal for the operation scope and cleanup for its input listeners.
+   * A ZIP adapter can keep its own signal until it releases the native save.
    */
   private mergeSignal(callerSignal?: AbortSignal | null): {
     signal: AbortSignal;
@@ -375,7 +380,7 @@ export class DownloadOrchestrator {
   }
 
   /**
-   * Save blob using DownloadAdapter (relies to background SW or GM_download)
+   * Save the Blob through the extension background or userscript download adapter.
    * @internal
    */
   private async saveWithDownloadAdapter(

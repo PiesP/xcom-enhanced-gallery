@@ -52,6 +52,7 @@ export type ChromeSendResponse = (response?: unknown) => void;
 
 export interface ChromeStorageModule {
   local: ChromeStorageArea;
+  session?: ChromeStorageArea;
 }
 
 export interface ChromeStorageArea {

@@ -923,6 +923,41 @@ describe('DownloadOrchestrator bulk resource limits', () => {
     second.destroy();
   });
 
+  it('forwards gallery cancellation after an ambiguous ZIP handoff until native release', async () => {
+    const budget = new LiveByteBudget(4096);
+    const url = 'https://pbs.twimg.com/media/a.jpg';
+    const media: MediaInfo = { id: '1', type: 'image', url, filename: 'a.jpg' };
+    const input = ownedBlob(new Blob(['a']), budget);
+    const gallery = new AbortController();
+    const orchestrator = new DownloadOrchestrator();
+    const cancelNative = vi.fn();
+    let releaseNative: (() => void) | undefined;
+    let heldZipSize = 0;
+    state.downloadBlob.mockImplementationOnce(async (blob, _filename, signal, released) => {
+      heldZipSize = blob.size;
+      releaseNative = released;
+      signal?.addEventListener('abort', cancelNative, { once: true });
+      throw new Error('Background response channel closed');
+    });
+
+    const result = await orchestrator.downloadBulk([media], {
+      liveBudget: budget,
+      cachedBlobs: new Map([[url, input]]),
+      signal: gallery.signal,
+    });
+    input.lease.release();
+    expect(result).toMatchObject({ success: false });
+    expect(budget.usedBytes).toBe(heldZipSize);
+    expect(cancelNative).not.toHaveBeenCalled();
+
+    gallery.abort();
+    expect(cancelNative).toHaveBeenCalledOnce();
+    expect(budget.usedBytes).toBe(heldZipSize);
+
+    releaseNative?.();
+    expect(budget.usedBytes).toBe(0);
+  });
+
   it('keeps a cancelled failed-entry ZIP owned until the native handoff settles', async () => {
     const budget = new LiveByteBudget(4096);
     const url = 'https://pbs.twimg.com/media/missing.jpg?name=orig';

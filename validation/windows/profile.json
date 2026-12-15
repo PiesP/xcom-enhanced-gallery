@@ -60,6 +60,7 @@
       "validation/windows/native-scrollbar-pointer.ps1",
 
       "validation/windows/firefox-native-proxy.ts",
+      "validation/windows/firefox-native-zip.ts",
       "validation/windows/https-loopback-lifecycle.ts",
       "validation/windows/media-api-reuse-profile.ts",
       "validation/windows/source-image-trace.ts",
