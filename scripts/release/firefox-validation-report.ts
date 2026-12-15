@@ -2,8 +2,24 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-export const LINTER_VERSION = '10.17.0';
+export const LINTER_VERSION = '10.18.0';
 export const FINAL_FIREFOX_ZIP = 'release-bundle/release/xcom-enhanced-gallery-firefox.zip';
+
+const STATIC_HTML_FLOW =
+  'Every direct factory HTML input is a static string or interpolation-free template literal; aliases and escapes are rejected.';
+
+export const STATIC_TEMPLATE_DISPOSITIONS = {
+  direct: {
+    sink: 'Solid template factory: template.innerHTML = html',
+    dataFlow: STATIC_HTML_FLOW,
+  },
+  'inactive-policy': {
+    sink: 'Solid template factory: template.innerHTML = policy ? policy.createHTML(html) : html',
+    dataFlow:
+      STATIC_HTML_FLOW +
+      ' The uninitialized IIFE-local policy has no writes or other references, so only the HTML parameter reaches the sink.',
+  },
+} as const;
 
 type Finding = {
   code?: unknown;
@@ -106,9 +122,9 @@ export function verifyFinalFirefoxHandoff(root: string, sourceSha: string, versi
   if (
     disposition?.code !== 'UNSAFE_VAR_ASSIGNMENT' ||
     disposition.file !== 'content.js' ||
-    disposition.sink !== 'Solid template factory: template.innerHTML = html' ||
-    disposition.dataFlow !==
-      'Every direct factory HTML input is a static string or interpolation-free template literal; aliases and escapes are rejected.' ||
+    !Object.values(STATIC_TEMPLATE_DISPOSITIONS).some(
+      ({ sink, dataFlow }) => disposition.sink === sink && disposition.dataFlow === dataFlow
+    ) ||
     !Number.isSafeInteger(disposition.line) ||
     !Number.isSafeInteger(disposition.column) ||
     !Number.isSafeInteger(disposition.directCalls) ||
