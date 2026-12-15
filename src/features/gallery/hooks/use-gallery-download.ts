@@ -92,6 +92,7 @@ function nextRecoveryJob(
     readonly media: MediaInfo;
     readonly index: number;
     readonly filename?: string;
+    readonly unresolvedOriginal?: boolean;
   }[],
   originalFilename: string,
   sessionRevision: number,
@@ -99,13 +100,16 @@ function nextRecoveryJob(
   priorReservedFilenames: readonly string[] = []
 ): RecoveryJob | null {
   const knownPreSaveFailure =
+    attempt > 1 &&
     !result.success &&
     result.status === 'error' &&
     result.saveAttempted === false &&
     result.filesSuccessful === 0 &&
     result.filesProcessed === attempted.length &&
     result.failedEntries?.length === attempted.length &&
-    attempted.every((entry) => !!entry.filename || !!getDomImageOriginalProbeUrl(entry.media));
+    // A deferred WebP may now be a verified JPEG or PNG. Its first assigned
+    // filename comes from this attempt, after matching the resolved URL below.
+    attempted.every((entry) => !!entry.filename || entry.unresolvedOriginal === true);
   if (
     (!(result.success && result.status === 'partial') && !knownPreSaveFailure) ||
     !result.failedEntries?.length
@@ -129,6 +133,9 @@ function nextRecoveryJob(
     if (source.media.downloadSource?.quality === 'unverified-original') {
       // The old ZIP's provisional WebP name is not a final save name.
       if (failure.url !== '' || !getDomImageOriginalProbeUrl(source.media)) {
+        if (knownPreSaveFailure) {
+          return null;
+        }
         continue;
       }
       // Without committed-name evidence, a late JPEG could collide with a
