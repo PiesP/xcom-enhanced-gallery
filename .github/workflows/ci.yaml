@@ -303,6 +303,21 @@ jobs:
         if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.build != 'false') && needs.quality.result == 'success' }}
         run: vp run build:all:ci
 
+      - name: 📦 Validate final Firefox ZIP
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.build != 'false') && needs.quality.result == 'success' }}
+        shell: bash
+        run: |
+          RELEASE_SHA="$(git rev-parse HEAD)"
+          test "$RELEASE_SHA" = "$GITHUB_SHA"
+          RELEASE_VERSION="$(node -p 'require("./package.json").version')"
+          FIREFOX_PACKAGE_DIR="$(mktemp -d "$RUNNER_TEMP/firefox-package.XXXXXX")"
+          export RELEASE_SHA RELEASE_VERSION FIREFOX_PACKAGE_DIR
+          node --experimental-strip-types --input-type=module -e '
+            import { packageExtensions } from "./scripts/release/package-extension.ts";
+            packageExtensions({ outputDir: process.env.FIREFOX_PACKAGE_DIR });
+          '
+          vp run release:firefox-validate "$FIREFOX_PACKAGE_DIR/extension-firefox-v$RELEASE_VERSION.zip" "$FIREFOX_PACKAGE_DIR/validation"
+
       - name: 📊 Upload userscript artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.build != 'false') && github.event_name == 'push' && github.ref == 'refs/heads/master' }}

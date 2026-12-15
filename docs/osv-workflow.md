@@ -54,9 +54,9 @@ a source revision. The security workflow pins
 `setup-project` to `5cbbf208035f4e771725d37f43bfdc73c3d7043e` and
 `prepare-osv` to `9a9471ad301e439bcd1ebc52334cf6b4399510e7`.
 Both reviewed tool-metadata checkouts use the merged consumer source
-`5b088e39b52435363d2b6d957a86e95d25f8a7f7`. Its `.node-version` selects
-Node 26.15.0, `packageManager` selects pnpm 12.28.0, and the workspace catalog
-selects Vite+ 1.9.0 for the setup Action's global CLI. Its reviewed scanner
+`78e1c4b4eec434051bea07bc6fb5a8d0387d13b5`. Its `.node-version` selects
+Node 26.15.0, `packageManager` selects pnpm 12.29.0, and the workspace catalog
+selects Vite+ 1.10.0 for the setup Action's global CLI. Its reviewed scanner
 metadata selects OSV 2.7.1 and Semgrep 1.189.0. The checkout pin remains
 independent of the provider Action and runtime gitlink pins.
 The original provider adoption replaced a base-checkout Python validator and
@@ -67,10 +67,14 @@ commit, restoring its Python validator, callers and tests together. Leave the
 runtime gitlink, setup Action and separately adopted tool-metadata pin intact.
 Once a later provider pin is adopted, restore the previously verified full SHA
 in both `prepare-osv` calls and run the same workflow gates before landing.
-To roll back the Semgrep 1.189.0 activation, restore reviewed tool-metadata
-source `4dd0f98f49d0347ac8bc68737e9d4867146da903` in both checkouts and their
-consumer contract, and rerun the security and CI gates. That source selects
-Semgrep 1.188.0 with the same reviewed Node and package-manager pins.
+
+For a protected rollback of the pnpm and Vite+ activation, restore
+`5b088e39b52435363d2b6d957a86e95d25f8a7f7` in both tool-metadata checkouts
+and their consumer contract. This restores pnpm 12.28.0 and Vite+ 1.9.0 while
+keeping Node 26.15.0 and Semgrep 1.189.0. The earlier Semgrep rollback uses
+`4dd0f98f49d0347ac8bc68737e9d4867146da903` in the same locations and selects
+Semgrep 1.188.0, Node 26.15.0, pnpm 12.28.0 and Vite+ 1.9.0. Rerun security
+and CI gates before landing either change.
 
 For the earlier Node security metadata activation, a protected rollback PR restores
 `d5f21b38d591ab6b5754c9960228e9292b6705f7` in both reviewed tool-metadata

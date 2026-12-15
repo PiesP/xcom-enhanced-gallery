@@ -537,6 +537,24 @@ describe('workflow change policy', () => {
     }
   });
 
+  it('validates the Firefox release ZIP after the routed production build', () => {
+    const name = '📦 Validate final Firefox ZIP';
+    const build = jobBlock(ciWorkflow, 'build');
+    const validation = stepBlock(ciWorkflow, 'build', name);
+    const production = stepBlock(ciWorkflow, 'build', '🏗️ Build all targets');
+    expect(production).toContain('run: vp run build:all:ci');
+    expect(build.indexOf(validation)).toBeGreaterThan(build.indexOf(production));
+    const route = (step: string): string | undefined =>
+      step.split('\n').find((line) => line.trimStart().startsWith('if:'));
+    expect(route(production)).toBeDefined();
+    expect(route(validation)).toBe(route(production));
+    expect(validation).toContain('git rev-parse HEAD');
+    expect(validation).toContain('$GITHUB_SHA');
+    expect(validation).toContain('require("./package.json").version');
+    expect(validation).toMatch(/packageExtensions\([\s\S]+vp run release:firefox-validate/);
+    expect(validation).toContain('extension-firefox-v$RELEASE_VERSION.zip');
+  });
+
   it('keeps required workflow triggers broad and scopes only non-required automation', () => {
     const ciTrigger = ciWorkflow.slice(0, ciWorkflow.indexOf('\nenv:'));
     const securityTrigger = securityWorkflow.slice(0, securityWorkflow.indexOf('\npermissions:'));
