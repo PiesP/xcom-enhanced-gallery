@@ -11,7 +11,6 @@ export type ExtensionBrowser = 'chrome' | 'firefox';
 
 interface ExtensionTarget {
   buildTarget: string;
-  emptyBackgroundOutDir: boolean;
   inlineBackgroundCss: boolean;
   manifestFile: string;
   outDir: string;
@@ -21,14 +20,12 @@ const root = resolve(import.meta.dirname, '..', '..', '..');
 const targets: Record<ExtensionBrowser, ExtensionTarget> = {
   chrome: {
     buildTarget: 'chrome117',
-    emptyBackgroundOutDir: false,
     inlineBackgroundCss: false,
     manifestFile: 'manifest.json',
     outDir: resolve(root, 'dist-extension'),
   },
   firefox: {
     buildTarget: 'firefox128',
-    emptyBackgroundOutDir: true,
     inlineBackgroundCss: true,
     manifestFile: 'manifest.firefox.json',
     outDir: resolve(root, 'dist-extension-firefox'),
@@ -72,6 +69,7 @@ export function extensionBackgroundConfig(browser: ExtensionBrowser): UserConfig
       root,
       outDir: target.outDir,
       manifestFile: target.manifestFile,
+      chromeWorker: browser === 'chrome',
     })
   );
   plugins.push(moduleFootprintPlugin(`${browser}-background`));
@@ -84,7 +82,7 @@ export function extensionBackgroundConfig(browser: ExtensionBrowser): UserConfig
     plugins,
     build: {
       outDir: target.outDir,
-      emptyOutDir: target.emptyBackgroundOutDir,
+      emptyOutDir: true,
       sourcemap: false,
       minify: false,
       target: [target.buildTarget],

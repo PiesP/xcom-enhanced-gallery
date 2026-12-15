@@ -26,6 +26,8 @@
  *   failures.
  */
 
+export const ARCHIVE_ADMISSION_WINDOW_MS = 60_000;
+
 // ── Message types ────────────────────────────────────────────────────────────
 
 export interface DownloadRequestMessage {
@@ -40,8 +42,20 @@ export interface DownloadRequestMessage {
   };
 }
 
+export const ARCHIVE_PROTOCOL_VERSION = 1;
+
+export interface DownloadArchiveCapabilityRequestMessage {
+  readonly type: 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST';
+  readonly payload: { readonly requestId: string };
+}
+
+export interface DownloadArchiveCapabilityResponse {
+  readonly requestId: string;
+  readonly archiveProtocol: typeof ARCHIVE_PROTOCOL_VERSION;
+}
+
 export interface DownloadBlobUrlRequestMessage {
-  readonly type: 'DOWNLOAD_BLOB_URL_REQUEST';
+  readonly type: 'DOWNLOAD_BLOB_URL_REQUEST' | 'DOWNLOAD_ARCHIVE_REQUEST';
   readonly payload: {
     /** Blob URL created in the CONTENT SCRIPT context via URL.createObjectURL() */
     readonly objectUrl: string;
@@ -49,6 +63,7 @@ export interface DownloadBlobUrlRequestMessage {
     /** MIME type of the blob (e.g., 'image/jpeg', 'image/png'). */
     readonly mimeType?: string;
     readonly requestId?: string;
+    readonly archive?: true;
   };
 }
 
@@ -62,10 +77,11 @@ export interface DownloadCancelRequestMessage {
 }
 
 export interface DownloadBlobStatusRequestMessage {
-  readonly type: 'DOWNLOAD_BLOB_STATUS_REQUEST';
+  readonly type: 'DOWNLOAD_BLOB_STATUS_REQUEST' | 'DOWNLOAD_ARCHIVE_STATUS_REQUEST';
   readonly payload: {
     readonly requestId: string;
     readonly objectUrl: string;
+    readonly archive?: true;
     /** Reasserts a user abort if a worker restart lost a pre-ID cancellation marker. */
     readonly cancelRequested?: boolean;
   };
@@ -94,6 +110,7 @@ export interface ShowNotificationMessage {
 
 export type IncomingMessage =
   | DownloadRequestMessage
+  | DownloadArchiveCapabilityRequestMessage
   | DownloadBlobUrlRequestMessage
   | DownloadBlobStatusRequestMessage
   | DownloadDirectStatusRequestMessage
@@ -122,6 +139,19 @@ export interface DownloadLifecycleResponse {
 export interface DownloadBlobStatusResponse {
   readonly requestId: string;
   readonly status: 'terminal' | 'active' | 'unknown';
+}
+
+export interface DownloadArchiveStatusResponse {
+  readonly requestId: string;
+  readonly objectUrl: string;
+  readonly status:
+    | 'never-started'
+    | 'active'
+    | 'complete'
+    | 'cancelled'
+    | 'interrupted'
+    | 'unknown';
+  readonly downloadId?: number;
 }
 
 export interface DownloadDirectStatusResponse {

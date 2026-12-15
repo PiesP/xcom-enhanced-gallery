@@ -477,6 +477,168 @@ describe('createDownloadHandler bulk resource limits', () => {
     });
   });
 
+  it.each(['complete', 'dismiss', 'cancel', 'replace', 'revision', 'interrupted', 'native cancel'])(
+    'reconciles an unconfirmed ZIP only for the current owner (%s)',
+    async (action) => {
+      const terminal = Promise.withResolvers<unknown>();
+      state.downloadBulk.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        filesProcessed: 2,
+        filesSuccessful: 2,
+        confirmation: terminal.promise,
+      });
+      const handler = createDownloadHandler();
+      await handler.handleDownload('all');
+      expect(state.bulkOutcome).toMatchObject({ reason: 'zipSaveUnconfirmed' });
+      expect(state.notifySafely).not.toHaveBeenCalled();
+      expect(state.status).toBe('idle');
+      if (action === 'dismiss') {
+        handler.dismissOutcome();
+      }
+      if (action === 'cancel') {
+        handler.cancelDownloads();
+      }
+      if (action === 'revision') {
+        state.sessionRevision++;
+      }
+      if (action === 'replace') {
+        state.downloadBulk.mockResolvedValueOnce({
+          success: false,
+          status: 'error',
+          filesProcessed: 2,
+          filesSuccessful: 0,
+          code: 'RESOURCE_LIMIT',
+        });
+        await handler.handleDownload('all');
+      }
+      const previous = state.bulkOutcome;
+      terminal.resolve({
+        success: action !== 'interrupted' && action !== 'native cancel',
+        status: action === 'interrupted' || action === 'native cancel' ? 'error' : 'success',
+        filesProcessed: 2,
+        filesSuccessful: 2,
+        code: action === 'native cancel' ? 'CANCELLED' : 'NONE',
+      });
+      await Promise.resolve();
+      if (action === 'native cancel') {
+        expect(state.bulkOutcome).toBeNull();
+        expect(state.status).toBe('idle');
+        expect(state.notifySafely).not.toHaveBeenCalled();
+      } else if (action === 'complete') {
+        expect(state.bulkOutcome).toMatchObject({ handedOff: true, included: 2, omitted: 0 });
+      } else if (action === 'interrupted') {
+        expect(state.bulkOutcome).toMatchObject({ handedOff: false, reason: 'zipSaveFailed' });
+      } else {
+        expect(state.bulkOutcome).toBe(previous);
+      }
+    }
+  );
+
+  it.each(['timeout', 'stop'])(
+    'keeps a refused retry unconfirmed after %s without publishing the previous result',
+    async (action) => {
+      const handler = createDownloadHandler();
+      const terminal = Promise.withResolvers<unknown>();
+      state.downloadBulk.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        confirmation: terminal.promise,
+      });
+      await handler.handleDownload('all');
+      if (action === 'stop') {
+        handler.cancelDownloads();
+      }
+      state.downloadBulk.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        code: 'ARCHIVE_UNCONFIRMED',
+        filesSuccessful: 0,
+        filesProcessed: 0,
+        saveAttempted: false,
+      });
+      await handler.handleDownload('all');
+      expect(state.downloadBulk).toHaveBeenCalledTimes(2);
+      expect(state.bulkOutcome).toMatchObject({
+        reason: 'zipSaveUnconfirmed',
+        included: 0,
+        omitted: 0,
+        handedOff: false,
+      });
+      const retry = state.bulkOutcome;
+      terminal.resolve({ success: true, status: 'success', filesSuccessful: 2 });
+      await Promise.resolve();
+      expect(state.bulkOutcome).toBe(retry);
+      expect(state.status).toBe('idle');
+      expect(state.notifySafely).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([true, false])(
+    'offers recovery only after a confirmed partial ZIP and reconciles the supplementary ZIP (saved=%s)',
+    async (saved) => {
+      const handler = createDownloadHandler();
+      const first = Promise.withResolvers<unknown>();
+      const second = Promise.withResolvers<unknown>();
+      state.downloadBulk.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        confirmation: first.promise,
+      });
+      await handler.handleDownload('all');
+      await handler.recoverFailedEntries();
+      expect(state.downloadFailedEntries).not.toHaveBeenCalled();
+      first.resolve({
+        success: true,
+        status: 'partial',
+        filesProcessed: 2,
+        filesSuccessful: 1,
+        filename: 'gallery.zip',
+        failedEntries: [
+          {
+            index: 0,
+            url: 'https://example.test/first.jpg',
+            filename: 'first-1.jpg',
+            error: 'HTTP:503',
+          },
+        ],
+        code: 'NONE',
+      });
+      await Promise.resolve();
+      expect(state.bulkOutcome).toMatchObject({ recoverableCount: 1 });
+      state.downloadFailedEntries.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        confirmation: second.promise,
+      });
+      await handler.recoverFailedEntries();
+      expect(state.bulkOutcome).toMatchObject({
+        reason: 'zipSaveUnconfirmed',
+        supplementary: true,
+      });
+      await handler.recoverFailedEntries();
+      expect(state.downloadFailedEntries).toHaveBeenCalledOnce();
+      second.resolve({
+        success: saved,
+        status: saved ? 'success' : 'error',
+        filesProcessed: 1,
+        filesSuccessful: 1,
+        code: saved ? 'NONE' : 'ALL_FAILED',
+      });
+      await Promise.resolve();
+      expect(state.bulkOutcome).toMatchObject({
+        handedOff: saved,
+        supplementary: true,
+        included: saved ? 1 : 0,
+        omitted: saved ? 0 : 1,
+        reason: saved ? 'none' : 'zipSaveFailed',
+      });
+      expect(state.bulkOutcome).not.toHaveProperty('recoverableCount');
+      await handler.recoverFailedEntries();
+      expect(state.downloadFailedEntries).toHaveBeenCalledOnce();
+    }
+  );
+
   it('does not count prepared ZIP files as included when the browser rejects the save', async () => {
     state.downloadBulk.mockResolvedValue({
       success: false,
@@ -778,13 +940,24 @@ describe('createDownloadHandler bulk resource limits', () => {
     expect(state.downloadFailedEntries).toHaveBeenCalledTimes(3);
   });
 
-  it('keeps eligible missing originals when a saved partial ZIP also excludes an unverified original', async () => {
+  it.each([
+    { reason: 'neither prerequisite', probe: false, savedNames: undefined },
+    { reason: 'no probe candidate', probe: false, savedNames: ['saved.jpg'] },
+    { reason: 'no record of saved filenames', probe: true, savedNames: undefined },
+  ])('retries other entries with $reason', async ({ probe, savedNames }) => {
+    const source = 'https://pbs.twimg.com/media/LATE?format=webp&name=orig';
     state.mediaItems = [
       { id: 'saved', type: 'image', url: 'https://example.test/saved.jpg' },
       {
         id: 'unverified',
         type: 'image',
         url: 'https://example.test/small.jpg',
+        ...(probe
+          ? {
+              originalUrl: source,
+              metadata: { originalSourceResolution: { requestedUrl: source } },
+            }
+          : {}),
         downloadSource: { url: '', quality: 'unverified-original', provenance: 'dom' },
       },
       { id: 'missing', type: 'image', url: 'https://example.test/missing.jpg' },
@@ -794,6 +967,7 @@ describe('createDownloadHandler bulk resource limits', () => {
       status: 'partial',
       filesProcessed: 3,
       filesSuccessful: 1,
+      successfulFilenames: savedNames,
       filename: 'gallery.zip',
       code: 'SOURCE_UNAVAILABLE',
       sourceUnavailable: true,
@@ -930,6 +1104,115 @@ describe('createDownloadHandler bulk resource limits', () => {
     );
     expect(state.applyObservedDownloadSources).toHaveBeenCalledTimes(2);
   });
+
+  async function failSupplementaryArchive(format?: 'jpg' | 'png') {
+    const source = 'https://pbs.twimg.com/media/LATE?format=webp&name=orig';
+    const late: MediaInfo = {
+      id: 'late',
+      type: 'image',
+      url: 'https://pbs.twimg.com/media/LATE?format=webp&name=small',
+      originalUrl: source,
+      downloadSource: { url: '', quality: 'unverified-original', provenance: 'dom' },
+      metadata: { originalSourceResolution: { requestedUrl: source } },
+    };
+    const missing = { ...state.mediaItems[1]!, filename: 'missing.jpg' };
+    state.mediaItems = [state.mediaItems[0]!, late, missing];
+    const frozen = { index: 2, url: missing.url, filename: 'missing.jpg', error: 'HTTP:503' };
+    state.downloadBulk.mockResolvedValue({
+      success: true,
+      status: 'partial',
+      filesProcessed: 3,
+      filesSuccessful: 1,
+      successfulFilenames: ['saved.jpg'],
+      filename: 'gallery.zip',
+      code: 'SOURCE_UNAVAILABLE',
+      failedEntries: [
+        { index: 1, url: '', filename: 'late.webp', error: 'Unverified original' },
+        frozen,
+      ],
+    });
+
+    const handler = createDownloadHandler();
+    await handler.handleDownload('all');
+    expect(state.bulkOutcome).toMatchObject({ recoverableCount: 2 });
+    const url = format ? source.replace('format=webp', 'format=' + format) : missing.url;
+    if (format) {
+      state.resolveOriginals.mockResolvedValueOnce([
+        {
+          ...late,
+          originalUrl: url,
+          downloadSource: { url, quality: 'cdn-original', provenance: 'dom' },
+        },
+        missing,
+      ]);
+    }
+    const filename = format ? 'saved-1.' + format : 'late.webp';
+    state.downloadFailedEntries.mockResolvedValueOnce({
+      success: false,
+      status: 'error',
+      filesProcessed: 2,
+      filesSuccessful: 0,
+      saveAttempted: false,
+      code: 'ALL_FAILED',
+      failedEntries: [
+        {
+          index: 0,
+          url,
+          filename,
+          error: 'HTTP:503',
+        },
+        { ...frozen, index: 1 },
+      ],
+    });
+    await handler.recoverFailedEntries();
+    return { handler, url, filename, missing };
+  }
+
+  it('withdraws the entire pre-save retry when an unresolved entry reports another URL', async () => {
+    const { handler } = await failSupplementaryArchive();
+    expect(state.bulkOutcome).not.toHaveProperty('recoverableCount');
+    await handler.recoverFailedEntries();
+    expect(state.downloadFailedEntries).toHaveBeenCalledOnce();
+  });
+
+  it.each(['jpg', 'png'] as const)(
+    'freezes a late %s name after all supplementary entries fail before save',
+    async (format) => {
+      const { handler, url, filename, missing } = await failSupplementaryArchive(format);
+      expect(state.bulkOutcome).toMatchObject({ recoverableCount: 2, supplementary: true });
+      state.downloadFailedEntries.mockResolvedValueOnce({
+        success: true,
+        status: 'success',
+        filesProcessed: 2,
+        filesSuccessful: 2,
+        code: 'NONE',
+        filename: 'gallery-missing-2.zip',
+      });
+      await handler.recoverFailedEntries();
+      expect(state.downloadFailedEntries).toHaveBeenNthCalledWith(
+        2,
+        [
+          {
+            index: 1,
+            url,
+            filename,
+            media: expect.objectContaining({ id: 'late', originalUrl: url }),
+          },
+          {
+            index: 2,
+            url: missing.url,
+            filename: 'missing.jpg',
+            media: expect.objectContaining({ id: 'shown' }),
+          },
+        ],
+        'gallery.zip',
+        2,
+        expect.objectContaining({ reservedZipFilenames: ['saved.jpg'] })
+      );
+      expect(state.status).toBe('handedOff');
+      expect(state.bulkOutcome).not.toHaveProperty('recoverableCount');
+    }
+  );
 
   it('does not apply a late unresolved-source recovery after cancellation', async () => {
     const source = 'https://pbs.twimg.com/media/LATE?format=webp&name=orig';
@@ -1130,6 +1413,78 @@ describe('createDownloadHandler bulk resource limits', () => {
     await handler.recoverFailedEntries();
     expect(state.downloadFailedEntries).toHaveBeenCalledOnce();
   });
+
+  it.each(['close', 'session replacement'] as const)(
+    'propagates %s to a supplementary archive after its UI wait times out',
+    async (sessionEnd) => {
+      state.downloadBulk.mockResolvedValueOnce({
+        success: true,
+        status: 'partial',
+        filesProcessed: 2,
+        filesSuccessful: 1,
+        filename: 'gallery.zip',
+        failedEntries: [
+          {
+            index: 0,
+            url: 'https://example.test/first.jpg',
+            filename: 'first.jpg',
+            error: 'failed',
+          },
+        ],
+        code: 'NONE',
+      });
+      const terminal = Promise.withResolvers<unknown>();
+      state.downloadFailedEntries.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        confirmation: terminal.promise,
+        filesProcessed: 1,
+        filesSuccessful: 1,
+        error: 'Browser archive download state is unknown',
+        code: 'ARCHIVE_UNCONFIRMED',
+      });
+      const handler = createDownloadHandler();
+      await handler.handleDownload('all');
+      await handler.recoverFailedEntries();
+      expect(state.status).toBe('idle');
+      expect(state.bulkOutcome).toMatchObject({
+        reason: 'zipSaveUnconfirmed',
+        supplementary: true,
+      });
+      const signal = state.downloadFailedEntries.mock.calls[0]?.[3]?.signal as AbortSignal;
+      expect(signal.aborted).toBe(false);
+
+      if (sessionEnd === 'session replacement') {
+        state.sessionRevision += 1;
+      }
+      handler.cancelDownloads();
+      expect(signal.aborted).toBe(true);
+      expect(state.bulkOutcome).toBeNull();
+
+      state.downloadBulk.mockResolvedValueOnce({
+        success: true,
+        status: 'success',
+        filesProcessed: 2,
+        filesSuccessful: 2,
+        filename: 'next.zip',
+        code: 'NONE',
+      });
+      await handler.handleDownload('all');
+      expect(state.downloadBulk.mock.calls[1]?.[1]?.signal.aborted).toBe(false);
+      expect(state.status).toBe('handedOff');
+      const nextOutcome = state.bulkOutcome;
+      terminal.resolve({
+        success: true,
+        status: 'success',
+        filesProcessed: 1,
+        filesSuccessful: 1,
+        code: 'NONE',
+      });
+      await Promise.resolve();
+      expect(state.bulkOutcome).toBe(nextOutcome);
+      expect(state.bulkOutcome).toMatchObject({ included: 2, omitted: 0 });
+    }
+  );
 
   it.each(['throw', 'cancel'] as const)(
     'retires the in-flight recovery marker after an adapter %s before another ZIP starts',

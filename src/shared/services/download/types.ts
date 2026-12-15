@@ -123,7 +123,9 @@ export interface ZipResult {
 
 export interface BulkDownloadResult {
   success: boolean;
-  status: 'success' | 'partial' | 'error';
+  status: 'success' | 'partial' | 'error' | 'unconfirmed';
+  /** Resolves once the native owner supplies a terminal receipt, without retrying. */
+  confirmation?: Promise<BulkDownloadResult>;
   filesProcessed: number;
   filesSuccessful: number;
   /** Explicit proof from the producer that no native save was attempted. Absence is unknown. */

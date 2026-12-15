@@ -139,7 +139,9 @@ export const es: LanguageStrings = {
           'No se pudo verificar el origen de una imagen. Vuelve a la publicación original para intentar descargarla.',
         sourceFetchFailed:
           'Falló una solicitud al origen del contenido (HTTP {statuses}). Vuelve a la publicación original y reintenta los elementos omitidos.',
-        zipSaveFailed: 'El ZIP se preparó, pero el navegador no aceptó la solicitud de guardado.',
+        zipSaveFailed: 'El ZIP se preparó, pero no se completó el guardado.',
+        zipSaveUnconfirmed:
+          'No se pudo confirmar que el ZIP se haya guardado. Revisa las descargas de tu navegador antes de volver a intentarlo.',
         other:
           'No se pudieron incluir algunos elementos. Vuelve a abrir la galería e inténtalo de nuevo.',
         nextAction:

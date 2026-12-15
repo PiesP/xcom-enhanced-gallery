@@ -48,6 +48,11 @@ import {
   type FilenameDecisionControl,
 } from './filename-decision-control.ts';
 import { withFilenameCorrelation } from './filename-correlation.ts';
+import {
+  bindInstalledChromeWorker,
+  installedChromeWorker,
+  installedChromeWorkerUrl,
+} from './installed-chrome-worker.ts';
 import { admitReportedLiveFilenameInstall } from './live-filename-target.ts';
 import { flattenUserscriptLiveEvidence } from './userscript-live-output.ts';
 import { runFirefoxInstallation, type FirefoxLauncher } from './firefox-install.ts';
@@ -1418,7 +1423,12 @@ declare const chrome: {
   };
   runtime: {
     id: string;
-    getManifest(): { name: string; version: string; icons?: Record<string, string> };
+    getManifest(): {
+      name: string;
+      version: string;
+      icons?: Record<string, string>;
+      background?: { service_worker?: string };
+    };
     getURL(path: string): string;
     sendMessage(message: unknown): Promise<unknown>;
     reload(): void;
@@ -1636,7 +1646,11 @@ async function pathExists(path: string) {
   );
 }
 
-async function createServiceWorkerObserver(browserCdp: CDPSession, pageCdp: CDPSession) {
+async function createServiceWorkerObserver(
+  browserCdp: CDPSession,
+  pageCdp: CDPSession,
+  workerScriptUrl: string
+) {
   // Chromium exposes target discovery on the browser agent host and the
   // ServiceWorker domain through a render-frame agent host.
   const serviceWorkerTargetIds = new Set<string>();
@@ -1708,43 +1722,38 @@ async function createServiceWorkerObserver(browserCdp: CDPSession, pageCdp: CDPS
     throw error;
   }
 
-  const workerScriptUrl = (extensionId: string) =>
-    `chrome-extension://${extensionId}/background.js`;
-  const currentTargets = async (extensionId: string) => {
+  const currentTargets = async () => {
     const { targetInfos } = await browserCdp.send('Target.getTargets');
     return targetInfos.filter(
-      ({ type, url }) => type === 'service_worker' && url === workerScriptUrl(extensionId)
+      ({ type, url }) => type === 'service_worker' && url === workerScriptUrl
     );
   };
-  const createdTargetIds = (extensionId: string) =>
+  const createdTargetIds = () =>
     targetEvents
-      .filter(({ event, url }) => event === 'created' && url === workerScriptUrl(extensionId))
+      .filter(({ event, url }) => event === 'created' && url === workerScriptUrl)
       .map(({ targetId }) => targetId);
-  const matchingTargetEvents = (extensionId: string) => {
+  const matchingTargetEvents = () => {
     const matchingTargetIds = new Set(
-      targetEvents
-        .filter(({ url }) => url === workerScriptUrl(extensionId))
-        .map(({ targetId }) => targetId)
+      targetEvents.filter(({ url }) => url === workerScriptUrl).map(({ targetId }) => targetId)
     );
     return targetEvents.filter(({ targetId }) => matchingTargetIds.has(targetId));
   };
-  const matchingVersionEvents = (extensionId: string) =>
-    versionEvents.filter(({ scriptURL }) => scriptURL === workerScriptUrl(extensionId));
-  const snapshot = async (extensionId: string) => ({
-    currentTargets: structuredClone(await currentTargets(extensionId)),
-    targetEvents: structuredClone(matchingTargetEvents(extensionId)),
-    versionEvents: structuredClone(matchingVersionEvents(extensionId)),
+  const matchingVersionEvents = () =>
+    versionEvents.filter(({ scriptURL }) => scriptURL === workerScriptUrl);
+  const snapshot = async () => ({
+    currentTargets: structuredClone(await currentTargets()),
+    targetEvents: structuredClone(matchingTargetEvents()),
+    versionEvents: structuredClone(matchingVersionEvents()),
     versionStates: structuredClone(
-      [...versions.values()].filter(({ scriptURL }) => scriptURL === workerScriptUrl(extensionId))
+      [...versions.values()].filter(({ scriptURL }) => scriptURL === workerScriptUrl)
     ),
   });
   const runningWorkerAfter = (
-    extensionId: string,
     worker: WorkerIdentity,
     lifecycleSequence: number,
     targets: Awaited<ReturnType<typeof currentTargets>>
   ) => {
-    const runningEvent = matchingVersionEvents(extensionId).findLast(
+    const runningEvent = matchingVersionEvents().findLast(
       ({ runningStatus, sequence, versionId }) =>
         versionId === worker.versionId &&
         sequence > lifecycleSequence &&
@@ -1757,7 +1766,7 @@ async function createServiceWorkerObserver(browserCdp: CDPSession, pageCdp: CDPS
     if (versions.get(runningEvent.versionId)?.sequence !== runningEvent.sequence) {
       return undefined;
     }
-    const lifecycleEvents = matchingVersionEvents(extensionId).filter(
+    const lifecycleEvents = matchingVersionEvents().filter(
       ({ sequence, versionId }) => versionId === worker.versionId && sequence > lifecycleSequence
     );
     return {
@@ -1773,10 +1782,10 @@ async function createServiceWorkerObserver(browserCdp: CDPSession, pageCdp: CDPS
 
   return {
     targetEvents,
-    async waitForRunning(extensionId: string) {
+    async waitForRunning() {
       return waitForValue(async () => {
-        const targets = await currentTargets(extensionId);
-        const version = matchingVersionEvents(extensionId).findLast(
+        const targets = await currentTargets();
+        const version = matchingVersionEvents().findLast(
           (candidate) => candidate.runningStatus === 'running'
         );
         const target = targets.find(({ targetId }) => targetId === version?.targetId);
@@ -1797,13 +1806,13 @@ async function createServiceWorkerObserver(browserCdp: CDPSession, pageCdp: CDPS
         };
       }, 'running extension service worker');
     },
-    async stopAndWait(extensionId: string, worker: WorkerIdentity) {
-      const stopCreatedTargetIds = createdTargetIds(extensionId);
+    async stopAndWait(worker: WorkerIdentity) {
+      const stopCreatedTargetIds = createdTargetIds();
       const targetEventOffsetBeforeStop = targetEvents.length;
       const versionEventOffsetBeforeStop = versionEvents.length;
       await pageCdp.send('ServiceWorker.stopWorker', { versionId: worker.versionId });
       return waitForValue(async () => {
-        const targets = await currentTargets(extensionId);
+        const targets = await currentTargets();
         const oldTargetPresent = targets.some(({ targetId }) => targetId === worker.targetId);
         const stoppedEvent = versionEvents.find(
           ({ runningStatus, sequence, versionId }) =>
@@ -1811,7 +1820,7 @@ async function createServiceWorkerObserver(browserCdp: CDPSession, pageCdp: CDPS
             sequence > versionEventOffsetBeforeStop &&
             runningStatus === 'stopped'
         );
-        const observedCreatedTargetIds = createdTargetIds(extensionId);
+        const observedCreatedTargetIds = createdTargetIds();
         if (!stoppedEvent) {
           return undefined;
         }
@@ -1833,19 +1842,10 @@ async function createServiceWorkerObserver(browserCdp: CDPSession, pageCdp: CDPS
         };
       }, 'old extension service worker to report stopped');
     },
-    async capturePreCancelObservation(
-      extensionId: string,
-      worker: WorkerIdentity,
-      stop: StopObservation
-    ) {
-      const targets = await currentTargets(extensionId);
-      const observedCreatedTargetIds = createdTargetIds(extensionId);
-      const replacementWorker = runningWorkerAfter(
-        extensionId,
-        worker,
-        stop.lifecycle.sequence,
-        targets
-      );
+    async capturePreCancelObservation(worker: WorkerIdentity, stop: StopObservation) {
+      const targets = await currentTargets();
+      const observedCreatedTargetIds = createdTargetIds();
+      const replacementWorker = runningWorkerAfter(worker, stop.lifecycle.sequence, targets);
       return {
         createdEventCount: observedCreatedTargetIds.length,
         createdTargetIds: observedCreatedTargetIds,
@@ -1853,29 +1853,23 @@ async function createServiceWorkerObserver(browserCdp: CDPSession, pageCdp: CDPS
         extensionTargetCount: targets.length,
         lifecycleBoundarySequence: versionEvents.length,
         lifecycleEventsAfterStop: structuredClone(
-          matchingVersionEvents(extensionId).filter(
-            ({ sequence }) => sequence > stop.lifecycle.sequence
-          )
+          matchingVersionEvents().filter(({ sequence }) => sequence > stop.lifecycle.sequence)
         ),
         replacementWorker: replacementWorker ?? null,
         targetEventOffset: targetEvents.length,
       };
     },
-    async waitForRunningAfter(
-      extensionId: string,
-      worker: WorkerIdentity,
-      lifecycleBoundarySequence: number
-    ) {
+    async waitForRunningAfter(worker: WorkerIdentity, lifecycleBoundarySequence: number) {
       return waitForValue(async () => {
-        const targets = await currentTargets(extensionId);
-        return runningWorkerAfter(extensionId, worker, lifecycleBoundarySequence, targets);
+        const targets = await currentTargets();
+        return runningWorkerAfter(worker, lifecycleBoundarySequence, targets);
       }, 'post-stop running extension service worker');
     },
     captureLifecycleBoundary() {
       return versionEvents.length;
     },
-    snapshotEvents(extensionId: string) {
-      return structuredClone(matchingTargetEvents(extensionId));
+    snapshotEvents() {
+      return structuredClone(matchingTargetEvents());
     },
     snapshot,
     async dispose() {
@@ -2125,9 +2119,7 @@ async function verifyTrustedDownloadInput({
 }) {
   const initialIds = (await queryDownloads(extensionPage)).map((item) => item.id);
   const initialFiles = new Set(await readdir(downloads));
-  const worker = context
-    .serviceWorkers()
-    .find((item) => item.url().startsWith(`chrome-extension://${extensionId}/`));
+  const worker = installedChromeWorker(context, extensionId);
   assert(worker, 'Installed worker must be available for the notification-count seam');
   const sourceUrl = `https://pbs.twimg.com/media/${QUALITY_IMAGE_PATHS[0]}?format=jpg&name=orig`;
   const transferMark = nativeLoopback.mark();
@@ -2611,7 +2603,6 @@ async function verifyTrustedDownloadInput({
 
 async function verifyDirectRestartCancellation({
   downloads,
-  extensionId,
   extensionPage,
   page,
   workerObserver,
@@ -2622,7 +2613,6 @@ async function verifyDirectRestartCancellation({
   evidence,
 }: {
   downloads: string;
-  extensionId: string;
   extensionPage: Page;
   page: Page;
   workerObserver: WorkerObserver;
@@ -2802,8 +2792,8 @@ async function verifyDirectRestartCancellation({
       elapsedMs: performance.now() - startedAtMs,
     };
     assert(Date.now() < deadline, 'Held direct fixture expired before Worker stop');
-    const oldWorker = await workerObserver.waitForRunning(extensionId);
-    const stop = await workerObserver.stopAndWait(extensionId, oldWorker);
+    const oldWorker = await workerObserver.waitForRunning();
+    const stop = await workerObserver.stopAndWait(oldWorker);
     evidence.stop = stop;
     const afterStop = await readMv3LifecycleState(extensionPage, trackedRequestId, downloadId);
     assert(afterStop.download, 'Direct transfer disappeared after Worker stop');
@@ -2826,11 +2816,7 @@ async function verifyDirectRestartCancellation({
       binding: afterStop.record,
       elapsedMs: performance.now() - startedAtMs,
     };
-    const preCancel = await workerObserver.capturePreCancelObservation(
-      extensionId,
-      oldWorker,
-      stop
-    );
+    const preCancel = await workerObserver.capturePreCancelObservation(oldWorker, stop);
     evidence.preCancel = preCancel;
     assert.equal(nativeLoopback.held(), true, 'Native source closed before trusted cancellation');
     assert(Date.now() < deadline, 'Held direct fixture expired before trusted cancellation');
@@ -2863,7 +2849,7 @@ async function verifyDirectRestartCancellation({
     assert.equal(terminal.record.urlHash, sourceHash);
     const replacement =
       preCancel.replacementWorker ??
-      (await workerObserver.waitForRunningAfter(extensionId, oldWorker, stop.lifecycle.sequence));
+      (await workerObserver.waitForRunningAfter(oldWorker, stop.lifecycle.sequence));
     assert.equal(replacement.versionId, oldWorker.versionId);
     assert(replacement.lifecycle.sequence > stop.lifecycle.sequence);
     const transport = await waitForValue(
@@ -2918,7 +2904,7 @@ async function verifyDirectRestartCancellation({
           DOWNLOAD_TRACKING_STORAGE_KEY
         ),
         readdir(downloads),
-        workerObserver.snapshot(extensionId),
+        workerObserver.snapshot(),
         page.screenshot({ path: join(output, 'direct-restart-failure.png') }),
       ]);
     evidence.failure = {
@@ -3039,14 +3025,12 @@ async function verifyDirectRestartCancellation({
 
 async function verifyMv3RestartCancellation({
   downloads,
-  extensionId,
   extensionPage,
   evidence,
   page,
   workerObserver,
 }: {
   downloads: string;
-  extensionId: string;
   extensionPage: Page;
   evidence: Mv3RestartEvidence;
   page: Page;
@@ -3223,8 +3207,8 @@ async function verifyMv3RestartCancellation({
     assert.equal(beforeStop.download.paused, true);
     assert.equal(beforeStop.download.totalBytes, MV3_RESTART_BLOB_BYTES);
     assert.equal(basename(beforeStop.download.filename), filename);
-    const oldWorker = await workerObserver.waitForRunning(extensionId);
-    const initialWorkerObservation = await workerObserver.snapshot(extensionId);
+    const oldWorker = await workerObserver.waitForRunning();
+    const initialWorkerObservation = await workerObserver.snapshot();
     evidence.beforeStop = {
       download: {
         bytesReceived: beforeStop.download.bytesReceived,
@@ -3240,7 +3224,7 @@ async function verifyMv3RestartCancellation({
       workerObservation: initialWorkerObservation,
     };
 
-    const stop = await workerObserver.stopAndWait(extensionId, oldWorker);
+    const stop = await workerObserver.stopAndWait(oldWorker);
     evidence.stop = stop;
     const afterStop = await readMv3LifecycleState(extensionPage, requestId, downloadId);
     assert(afterStop.download, 'Paused native download disappeared after Worker stop');
@@ -3258,7 +3242,7 @@ async function verifyMv3RestartCancellation({
       storageRecord: afterStop.record,
     };
     const preCancel: NonNullable<Mv3RestartEvidence['preCancel']> =
-      await workerObserver.capturePreCancelObservation(extensionId, oldWorker, stop);
+      await workerObserver.capturePreCancelObservation(oldWorker, stop);
     evidence.preCancel = preCancel;
     const preCancellationState = await readMv3LifecycleState(extensionPage, requestId, downloadId);
     assert(preCancellationState.download, 'Paused native download disappeared before cancellation');
@@ -3301,7 +3285,7 @@ async function verifyMv3RestartCancellation({
     );
     const newWorkerPromise =
       preCancel.replacementWorker === null
-        ? workerObserver.waitForRunningAfter(extensionId, oldWorker, stop.lifecycle.sequence)
+        ? workerObserver.waitForRunningAfter(oldWorker, stop.lifecycle.sequence)
         : Promise.resolve(preCancel.replacementWorker);
     const [cancellationResult, workerResult] = await Promise.allSettled([
       cancellationResponsePromise,
@@ -3397,8 +3381,8 @@ async function verifyMv3RestartCancellation({
       trackingKeys: afterCancel.trackingKeys,
       worker: newWorker,
     };
-    evidence.workerTargetEvents = workerObserver.snapshotEvents(extensionId);
-    evidence.workerObservation = await workerObserver.snapshot(extensionId);
+    evidence.workerTargetEvents = workerObserver.snapshotEvents();
+    evidence.workerObservation = await workerObserver.snapshot();
     evidence.status = 'passed';
   } catch (error) {
     primarySeen = true;
@@ -3418,7 +3402,7 @@ async function verifyMv3RestartCancellation({
       readMv3LifecycleState(extensionPage, requestId, downloadId),
       readdir(downloads),
       readPauseControlState(extensionPage),
-      workerObserver.snapshot(extensionId),
+      workerObserver.snapshot(),
     ]);
     const lifecycleState = failureReads[0];
     const files = failureReads[1];
@@ -3460,7 +3444,7 @@ async function verifyMv3RestartCancellation({
       ...(workerObservation.status === 'fulfilled'
         ? { workerObservation: workerObservation.value }
         : { workerObservationReadError: safeError(workerObservation.reason) }),
-      workerTargetEvents: workerObserver.snapshotEvents(extensionId),
+      workerTargetEvents: workerObserver.snapshotEvents(),
     };
     evidence.status = 'failed';
   } finally {
@@ -3931,11 +3915,8 @@ async function fixtureTabZoom(
   expectedUrl = FIXTURE_URL
 ) {
   assert.equal(page.url(), expectedUrl, 'Browser zoom must target the exact owned fixture page');
-  const workerUrl = `chrome-extension://${extensionId}/background.js`;
-  const workers = context.serviceWorkers().filter((worker) => worker.url() === workerUrl);
-  assert.equal(workers.length, 1, 'Browser zoom requires the exact installed extension worker');
-  const worker = workers[0];
-  assert(worker, 'Installed extension worker is missing');
+  const worker = installedChromeWorker(context, extensionId);
+  assert(worker, 'Browser zoom requires the exact installed extension worker');
   return worker.evaluate(
     async ({ url, zoomFactor, restore }) => {
       const tabs = await chrome.tabs.query({ url });
@@ -9436,9 +9417,7 @@ async function observeNativeNotificationCreates(
   extensionId: string,
   suppress = false
 ) {
-  const worker = context
-    .serviceWorkers()
-    .find((item) => item.url() === `chrome-extension://${extensionId}/background.js`);
+  const worker = installedChromeWorker(context, extensionId);
   assert(worker, 'Installed worker must be available for the native notification observer');
   const observerId = randomUUID();
   await worker.evaluate(
@@ -19803,7 +19782,11 @@ async function exerciseInstalledExtension(
     });
     await extensionPage.goto(`chrome-extension://${extensionId}/manifest.json`);
     const pageCdp = await context.newCDPSession(extensionPage);
-    workerObserver = await createServiceWorkerObserver(browserCdp, pageCdp);
+    workerObserver = await createServiceWorkerObserver(
+      browserCdp,
+      pageCdp,
+      installedChromeWorkerUrl(context, extensionId)
+    );
     assert.equal(
       await extensionPage.evaluate(() => chrome.runtime.getManifest().name),
       'X.com Enhanced Gallery'
@@ -19842,7 +19825,6 @@ async function exerciseInstalledExtension(
         await verifyMv3RestartCancellation({
           downloads,
           evidence: attempt,
-          extensionId,
           extensionPage,
           page,
           workerObserver,
@@ -19863,7 +19845,6 @@ async function exerciseInstalledExtension(
     }
     await verifyDirectRestartCancellation({
       downloads,
-      extensionId,
       extensionPage,
       page,
       workerObserver,
@@ -20771,6 +20752,12 @@ async function runExtensionUpgrade({
       assert.equal(
         await candidatePage.evaluate(() => chrome.runtime.getManifest().version),
         input.candidateVersion
+      );
+      const candidateWorkerPath = bindInstalledChromeWorker(context, extensionId, extensionPath);
+      assert.equal(
+        await candidatePage.evaluate(() => chrome.runtime.getManifest().background?.service_worker),
+        candidateWorkerPath,
+        'Installed candidate manifest differs from its admitted background entry'
       );
       const after = await readStoredVideoSettings(candidatePage);
       const { language: languageAfter } = await readStoredLanguage(candidatePage);
@@ -22394,6 +22381,12 @@ export async function run({
       path: installedExtensionPath,
     }));
     assert.equal(typeof extensionId, 'string');
+    bindInstalledChromeWorker(
+      context,
+      extensionId,
+      installedExtensionPath,
+      upgradeInput !== null || sameVersionInput !== null
+    );
     if (sameVersionInput) {
       result.sameVersion = await runSameVersionAttribution({
         context,
@@ -22630,6 +22623,7 @@ export async function run({
         path: installedExtensionPath,
       }));
       assert.equal(typeof extensionId, 'string');
+      bindInstalledChromeWorker(context, extensionId, installedExtensionPath);
       result.liveBrowserScope =
         'fresh browser process without fixture host mapping or SPKI exception';
     }

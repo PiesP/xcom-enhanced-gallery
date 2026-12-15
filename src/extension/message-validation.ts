@@ -51,13 +51,21 @@ function isSafeHeaders(value: unknown): value is Record<string, string> {
   );
 }
 
+// Reserved for the background's independent native archive dispatch identity.
+export const ARCHIVE_FRAGMENT = '#xeg-archive-';
+
 function isPageBlobUrl(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > MAX_TEXT_LENGTH) {
     return false;
   }
   try {
     const url = new URL(value);
-    return url.protocol === 'blob:' && PAGE_ORIGINS.has(url.origin) && url.pathname.length > 1;
+    return (
+      url.protocol === 'blob:' &&
+      PAGE_ORIGINS.has(url.origin) &&
+      url.pathname.length > 1 &&
+      !url.hash.startsWith(ARCHIVE_FRAGMENT)
+    );
   } catch {
     return false;
   }
@@ -92,10 +100,18 @@ export function isValidIncomingMessage(message: unknown): message is IncomingMes
         (payload.requestId === undefined || isSafeText(payload.requestId, 128))
       );
     }
+    case 'DOWNLOAD_ARCHIVE_CAPABILITY_REQUEST':
+      return isSafeText(message.payload.requestId, 128);
+
+    // Keep accepting marked Blob messages from already-open draft tabs.
+    // New senders use dedicated types that pre-archive workers reject.
+    case 'DOWNLOAD_ARCHIVE_REQUEST':
     case 'DOWNLOAD_BLOB_URL_REQUEST': {
       const payload = message.payload;
       return (
         isPageBlobUrl(payload.objectUrl) &&
+        ((message.type === 'DOWNLOAD_BLOB_URL_REQUEST' && payload.archive === undefined) ||
+          (payload.archive === true && isSafeText(payload.requestId, 128))) &&
         isSafeFilename(payload.filename) &&
         (payload.mimeType === undefined ||
           (typeof payload.mimeType === 'string' &&
@@ -110,10 +126,14 @@ export function isValidIncomingMessage(message: unknown): message is IncomingMes
         (message.payload.url === undefined ||
           (typeof message.payload.url === 'string' && isValidMediaUrl(message.payload.url)))
       );
+    case 'DOWNLOAD_ARCHIVE_STATUS_REQUEST':
     case 'DOWNLOAD_BLOB_STATUS_REQUEST':
       return (
         isSafeText(message.payload.requestId, 128) &&
         isPageBlobUrl(message.payload.objectUrl) &&
+        ((message.type === 'DOWNLOAD_BLOB_STATUS_REQUEST' &&
+          message.payload.archive === undefined) ||
+          message.payload.archive === true) &&
         (message.payload.cancelRequested === undefined ||
           typeof message.payload.cancelRequested === 'boolean')
       );

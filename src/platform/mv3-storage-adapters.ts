@@ -12,6 +12,10 @@ import { browserApi } from './chrome-runtime';
 import type { StorageAdapter } from './types';
 
 export class MV3StorageAdapter implements StorageAdapter {
+  getMany(keys: string[]): Promise<Record<string, unknown>> {
+    return browserApi.storage.local.get(keys);
+  }
+
   async get<T>(key: string, defaultValue?: T): Promise<T | undefined> {
     const result = await browserApi.storage.local.get(key);
     const value = result[key];

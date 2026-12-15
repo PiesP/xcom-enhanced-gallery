@@ -46,7 +46,7 @@ function createAdapter<T>(mv3Factory: () => T, gmFactory: () => T): () => T {
  * - MV3 extension: chrome.storage.local
  * - Userscript: GM_getValue/GM_setValue
  */
-export const getStorageAdapter: () => StorageAdapter = createAdapter(
+export const getStorageAdapter: () => StorageAdapter = createAdapter<StorageAdapter>(
   () => new MV3StorageAdapter(),
   () => new GMStorageAdapter()
 );

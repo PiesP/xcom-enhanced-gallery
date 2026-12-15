@@ -241,6 +241,44 @@ describe('VerticalGalleryView preload reactivity', () => {
     }
   );
 
+  it.each([false, true])(
+    'waits for a confirmed supplementary handoff before giving save advice (%s)',
+    async (handedOff) => {
+      openGallery([media('a'), media('b')]);
+      dispose = render(() => createComponent(VerticalGalleryView, {}), container);
+      setBulkDownloadOutcome({
+        total: 2,
+        included: 0,
+        omitted: 0,
+        handedOff: false,
+        supplementary: true,
+        reason: 'zipSaveUnconfirmed',
+        sourceUnavailable: false,
+      });
+      await flushEffects();
+      const text = () =>
+        container.querySelector('[data-gallery-element="bulk-download-outcome"]')?.textContent;
+      expect(text()).toContain('msg.dl.bulkOutcome.zipSaveUnconfirmed');
+      expect(text()).not.toContain('msg.dl.bulkOutcome.nextActionSupplementary');
+      expect(text()).not.toContain('msg.dl.bulkOutcome.counts');
+      setBulkDownloadOutcome({
+        total: 2,
+        included: handedOff ? 1 : 0,
+        omitted: handedOff ? 1 : 2,
+        handedOff,
+        supplementary: true,
+        reason: handedOff ? 'sourceUnavailable' : 'zipSaveFailed',
+        sourceUnavailable: true,
+      });
+      await flushEffects();
+      expect(text()).toContain('msg.dl.bulkOutcome.sourceUnavailable');
+      expect(text()).toContain(
+        handedOff ? 'msg.dl.bulkOutcome.browserHandoff' : 'msg.dl.bulkOutcome.noZip'
+      );
+      expect(text()?.includes('msg.dl.bulkOutcome.nextActionSupplementary')).toBe(handedOff);
+    }
+  );
+
   it('describes active recovery cancellation without suggesting a new ordinary ZIP', async () => {
     openGallery([media('a'), media('b')]);
     dispose = render(() => createComponent(VerticalGalleryView, {}), container);
