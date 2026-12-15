@@ -692,6 +692,87 @@ describe('DownloadTrackingStore archive persistence', () => {
   };
   const legacy = { cancellationRequested: false };
 
+  const firefoxZip = {
+    tabId: 7,
+    frameId: 0,
+    documentId: 'original-document',
+    origin: 'https://x.com',
+    objectUrl: 'blob:moz-extension://fixture/archive',
+    createdAt: 1,
+    bytes: 8192,
+  };
+
+  it('preserves Firefox ownership across shared writes, archive migration and fresh reads', async () => {
+    const worker = createStorage();
+    const rows = {
+      preparing: { firefoxZip, cancellationRequested: true, cancellationRequestedAt: 1 },
+      active: { firefoxZip, downloadId: 55, cancellationRequested: false },
+      complete: {
+        firefoxZip,
+        downloadId: 56,
+        cancellationRequested: false,
+        terminalState: 'complete',
+        terminalAt: 5,
+      },
+      settled: {
+        firefoxZip,
+        downloadId: 57,
+        cancellationRequested: true,
+        terminalState: 'settled',
+        terminalAt: 6,
+      },
+      incomplete: { firefoxZip: null, downloadId: 58, cancellationRequested: false },
+    };
+    worker.values[SHARED_KEY] = structuredClone({ ...rows, owner });
+    const clock = () => DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS + 1_000_000;
+    const store = new DownloadTrackingStore(worker.storage, undefined, clock);
+    await store.ready();
+    expect(worker.values[SHARED_KEY]).toEqual(rows);
+    expect(worker.values[ARCHIVE_KEY]).toEqual({ owner });
+    await store.registerRequest('other');
+    await store.bindDownload('other', 99);
+    const fresh = new DownloadTrackingStore(worker.storage, undefined, clock);
+    await fresh.ready();
+    await fresh.remove('other');
+    expect(worker.values[SHARED_KEY]).toEqual(rows);
+  });
+
+  it('reserves both the Firefox request and native ID without adopting the request', async () => {
+    const worker = createStorage();
+    const active = { firefoxZip, downloadId: 55, cancellationRequested: false };
+    worker.values[SHARED_KEY] = { active };
+    const store = new DownloadTrackingStore(worker.storage, undefined, now);
+    await store.ready();
+    await expect(store.registerRequest('active')).rejects.toThrow('ownership');
+    await expect(store.requestCancellation('active')).rejects.toThrow('ownership');
+    expect(await store.registerOwnedRequest('active', 7, urlHash)).toBe('wrong-owner');
+    await store.remove('active');
+    await expect(store.bindDownload('other', 55)).rejects.toThrow('ownership');
+    expect(worker.values[SHARED_KEY]).toEqual({ active });
+    expect(await store.registerOwnedRequest('other', 7, urlHash)).toBe('new');
+    expect(await store.bindOwnedDownload('other', 55, 7, urlHash)).toBeUndefined();
+    expect(store.get('other')?.downloadId).toBeUndefined();
+  });
+
+  it.each(['legacy', 'direct', 'archive'])(
+    'refuses a shared Firefox ID claimed by %s',
+    async (kind) => {
+      const worker = createStorage();
+      worker.values[SHARED_KEY] = {
+        held: { firefoxZip, downloadId: 41, cancellationRequested: false },
+        ...(kind === 'legacy' ? { legacy: { ...legacy, downloadId: 41 } } : {}),
+        ...(kind === 'direct' ? { direct: { ...direct, downloadId: 41 } } : {}),
+      };
+      if (kind === 'archive') {
+        worker.values[ARCHIVE_KEY] = { owner };
+      }
+      const before = structuredClone(worker.values);
+      const store = new DownloadTrackingStore(worker.storage, undefined, now);
+      await expect(store.ready()).rejects.toThrow('Conflicting native download ownership');
+      expect(worker.values).toEqual(before);
+    }
+  );
+
   it('keeps pending archive Stop and peer completion across an old shared-snapshot write', async () => {
     const worker = createStorage();
     const first = new DownloadTrackingStore(worker.storage, undefined, now);

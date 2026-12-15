@@ -1,5 +1,5 @@
 import { webcrypto } from 'node:crypto';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 type MessageListener = (
   message: unknown,
@@ -569,6 +569,111 @@ describe('background blob lifetime status', () => {
   const statusRequest = (requestId: string, cancelRequested = false) => ({
     type: 'DOWNLOAD_BLOB_STATUS_REQUEST',
     payload: { requestId, objectUrl, ...(cancelRequested ? { cancelRequested: true } : {}) },
+  });
+
+  describe('Firefox ZIP ownership', () => {
+    const key = 'xeg.download-tracking.v1';
+
+    afterEach(() => {
+      delete state.storageValues[key];
+      delete state.storageValues['xeg.archive-tracking.v1'];
+    });
+
+    it('waits for native ID reservations on URL requests without a request ID', async () => {
+      vi.resetModules();
+      const { browserApi } = await import('@platform/chrome-runtime');
+      const firstRead = deferred<Record<string, unknown>>();
+      vi.mocked(browserApi.storage.local.get).mockReturnValueOnce(firstRead.promise);
+      state.download.mockResolvedValueOnce(1109);
+      await import('@extension/background');
+      const pending = sendMessage({
+        type: 'DOWNLOAD_REQUEST',
+        payload: { url: 'https://pbs.twimg.com/media/direct.jpg', filename: 'photo.jpg' },
+      });
+      await Promise.resolve();
+      const earlyStarts = state.download.mock.calls.length;
+      firstRead.resolve({
+        [key]: {
+          held: { firefoxZip: { bytes: 8192 }, downloadId: 1109, cancellationRequested: false },
+        },
+      });
+      const response = await pending;
+      expect(earlyStarts).toBe(0);
+      expect(state.download).toHaveBeenCalledOnce();
+      expect(response).toMatchObject({ success: false });
+      expect(state.waitForDownloadComplete).not.toHaveBeenCalled();
+      expect(state.cancelDownload).not.toHaveBeenCalled();
+    });
+
+    it('never restores or cancels a Firefox ZIP as a legacy Blob download', async () => {
+      const held = { firefoxZip: { bytes: 8192 }, downloadId: 1109, cancellationRequested: true };
+      state.storageValues[key] = { held };
+      state.searchDownload.mockResolvedValue([{ id: 1109, url: objectUrl, state: 'in_progress' }]);
+      vi.resetModules();
+      await import('@extension/background');
+      for (const id of ['held', 'other']) {
+        await expect(sendMessage(statusRequest(id, true))).resolves.toEqual({
+          success: true,
+          data: { requestId: id, status: 'unknown' },
+        });
+      }
+      expect(state.searchDownload).not.toHaveBeenCalledWith({ id: 1109 });
+      expect(state.cancelDownload).not.toHaveBeenCalled();
+      expect(state.storageValues[key]).toEqual({ held });
+    });
+
+    it.each(['legacy', 'direct', 'archive'])(
+      'does not claim completion or cancel a Firefox ID returned for a %s allocation',
+      async (route) => {
+        const held = {
+          firefoxZip: { bytes: 8192 },
+          downloadId: 1109,
+          cancellationRequested: false,
+        };
+        state.storageValues[key] = { held };
+        state.download.mockResolvedValueOnce(1109);
+        vi.resetModules();
+        await import('@extension/background');
+        const requestId = `${Date.now()}:${crypto.randomUUID()}`;
+        const sender = {
+          id: 'extension-id',
+          tab: { id: 17 },
+          url: 'https://x.com/author/status/123',
+        };
+        const message =
+          route === 'direct'
+            ? {
+                type: 'DOWNLOAD_REQUEST',
+                payload: {
+                  requestId,
+                  mode: 'direct',
+                  filename: 'photo.jpg',
+                  url: 'https://pbs.twimg.com/media/direct.jpg?format=jpg&name=orig',
+                },
+              }
+            : {
+                type:
+                  route === 'archive' ? 'DOWNLOAD_ARCHIVE_REQUEST' : 'DOWNLOAD_BLOB_URL_REQUEST',
+                payload: {
+                  requestId,
+                  objectUrl,
+                  filename: 'archive.zip',
+                  ...(route === 'archive' ? { archive: true } : {}),
+                },
+              };
+        const response = await sendMessage(message, sender);
+        expect(state.download).toHaveBeenCalledOnce();
+        expect(response).toMatchObject({
+          data: {
+            requestId,
+            ...(route === 'legacy' ? { terminal: false } : { status: 'unknown' }),
+          },
+        });
+        expect(state.waitForDownloadComplete).not.toHaveBeenCalled();
+        expect(state.cancelDownload).not.toHaveBeenCalled();
+        expect(state.storageValues[key]).toMatchObject({ held });
+      }
+    );
   });
 
   it('cancels a proven stored-ID download even when cancellation persistence fails', async () => {

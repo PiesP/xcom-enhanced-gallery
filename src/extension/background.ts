@@ -1168,7 +1168,7 @@ async function runArchiveDownload(
       await downloadTracking.markOwnedTerminal(requestId, 'never-started', 'blob');
       return archiveStatus(identity, 'never-started');
     }
-    if (!isValidDownloadId(downloadId)) {
+    if (!isValidDownloadId(downloadId) || downloadTracking.isFirefoxDownload(downloadId)) {
       return archiveStatus(identity, 'unknown');
     }
     const cancellation = await downloadTracking.bindOwnedDownload(
@@ -1283,6 +1283,9 @@ async function handleDownloadBlobStatusRequest(
     const matches = (await browserApi.downloads.search({ url: objectUrl })).filter(
       (item) => item.url === objectUrl
     );
+    if (matches.some((item) => downloadTracking.isFirefoxDownload(item.id))) {
+      return result('unknown');
+    }
     const active = matches.find((item) => item.state === 'in_progress');
     if (active) {
       // A worker may restart after Chrome allocates an ID but before bindDownload
@@ -1514,7 +1517,7 @@ async function runDirectDownload(
   let downloadId: number | undefined;
   try {
     downloadId = await browserApi.downloads.download(options);
-    if (!isValidDownloadId(downloadId)) {
+    if (!isValidDownloadId(downloadId) || downloadTracking.isFirefoxDownload(downloadId)) {
       return {
         success: false,
         error: 'Browser download state is unknown',
@@ -1610,6 +1613,7 @@ async function runTrackedDownload(
   requestId?: string
 ): Promise<void> {
   let downloadId: number | undefined;
+  let terminal = true;
   let cancellationAlreadyTerminal = false;
   let retainTrackingAfterFailure = false;
   let operationFailure: DownloadOperationError | undefined;
@@ -1618,8 +1622,16 @@ async function runTrackedDownload(
     if (requestId) {
       await restoreTrackedDownloads();
       await downloadTracking.registerRequest(requestId);
+    } else {
+      await hydrateDownloadTracking();
     }
-    downloadId = await browserApi.downloads.download(downloadOptions);
+    const allocated = await browserApi.downloads.download(downloadOptions);
+    if (downloadTracking.isFirefoxDownload(allocated)) {
+      // An ID was returned, but its lifecycle cannot be attributed to this request.
+      terminal = false;
+      throw new Error('Conflicting native download ownership');
+    }
+    downloadId = allocated;
     if (requestId) {
       const tracked: TrackedDownload = {
         downloadId,
@@ -1640,7 +1652,6 @@ async function runTrackedDownload(
     }
     await waitForDownloadComplete(browserApi.downloads, downloadId);
   } catch (error: unknown) {
-    let terminal = true;
     if (downloadId !== undefined) {
       const tracked = requestId ? activeDownloadIds.get(requestId) : undefined;
       const terminalObserved =

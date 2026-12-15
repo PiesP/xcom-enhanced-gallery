@@ -21,7 +21,8 @@ export interface PersistedDownloadRecord {
   readonly requestedFilename?: string;
   readonly cancellationRequested: boolean;
   readonly cancellationRequestedAt?: number;
-  readonly route?: OwnedDownloadRoute;
+  readonly route?: OwnedDownloadRoute | 'firefox-zip';
+  readonly firefoxRecord?: Record<string, unknown>;
   readonly ownerTabId?: number;
   readonly urlHash?: string;
   readonly archiveNonce?: string;
@@ -47,6 +48,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function snapshot(records: ReadonlyMap<string, PersistedDownloadRecord>, archive: boolean) {
+  const rows = [];
+  for (const [id, row] of records) {
+    if ((row.route === 'blob') === archive) {
+      rows.push([id, row.firefoxRecord ?? row] as const);
+    }
+  }
+  return Object.fromEntries(rows);
+}
+
 function parseStoredRecords(
   value: unknown,
   nowMs: number,
@@ -60,6 +71,19 @@ function parseStoredRecords(
 
   for (const [requestId, rawRecord] of Object.entries(value)) {
     if (!requestId || !isRecord(rawRecord)) {
+      continue;
+    }
+    // Firefox owns this format, including its Stop lifetime. Keep the original
+    // row opaque even when its owner is incomplete. Never expose an actionable ID.
+    if (Object.hasOwn(rawRecord, 'firefoxZip')) {
+      if (rawRecord.route !== undefined) {
+        throw new Error('Conflicting Firefox ZIP ownership');
+      }
+      records.set(requestId, {
+        route: 'firefox-zip',
+        firefoxRecord: rawRecord,
+        cancellationRequested: false,
+      });
       continue;
     }
     if (typeof rawRecord.cancellationRequested !== 'boolean') {
@@ -276,6 +300,17 @@ function restoreTracking(
   // A legacy cancellation uses only its native ID. Never let it target a
   // different request whose archive requires owner and URL verification.
   const nativeIds = new Set(Array.from(archives.records.values(), (record) => record.downloadId));
+  const firefoxIds = new Set<number>();
+  for (const record of legacy.records.values()) {
+    const id = record.firefoxRecord?.downloadId;
+    if (typeof id === 'number') {
+      if (nativeIds.has(id)) {
+        throw new Error('Conflicting native download ownership');
+      }
+      firefoxIds.add(id);
+      nativeIds.add(id);
+    }
+  }
   for (const record of legacy.records.values()) {
     if (record.downloadId !== undefined && nativeIds.has(record.downloadId)) {
       throw new Error('Conflicting native download ownership');
@@ -283,7 +318,7 @@ function restoreTracking(
   }
   // Existing obligations can span generations. Enforce capacity on new
   // admission while allowing Stop and orphan recovery for every prior row.
-  return { legacy, archives, migrate };
+  return { legacy, archives, migrate, firefoxIds };
 }
 
 function isExpiredPreIdCancellation(record: PersistedDownloadRecord, nowMs: number): boolean {
@@ -319,6 +354,7 @@ export class DownloadTrackingStore {
   private readonly liveOwnedAllocations = new Set<string>();
   private operationQueue: Promise<void> = Promise.resolve();
   private loaded = false;
+  private firefoxIds = new Set<number>();
   private readonly dirty = new Set<string>();
   private pendingArchiveTerminal:
     | { record: PersistedDownloadRecord; scheduled: boolean }
@@ -355,6 +391,10 @@ export class DownloadTrackingStore {
 
   get(requestId: string): PersistedDownloadRecord | undefined {
     return this.records.get(requestId);
+  }
+
+  isFirefoxDownload(downloadId: number): boolean {
+    return this.firefoxIds.has(downloadId);
   }
 
   ownsArchiveUrl(urlHash: string): boolean {
@@ -498,6 +538,7 @@ export class DownloadTrackingStore {
       await this.ensureLoaded();
       const current = this.records.get(requestId);
       if (
+        this.isFirefoxDownload(downloadId) ||
         current?.route !== route ||
         current.ownerTabId !== ownerTabId ||
         current.urlHash !== urlHash ||
@@ -570,6 +611,7 @@ export class DownloadTrackingStore {
     await this.enqueue(async () => {
       await this.ensureLoaded();
       if (
+        this.isFirefoxDownload(downloadId) ||
         this.records.get(requestId) !== observed ||
         observed.route !== 'blob' ||
         !observed.archiveNonce ||
@@ -661,7 +703,7 @@ export class DownloadTrackingStore {
     return this.enqueue(async () => {
       await this.ensureLoaded();
       const current = this.records.get(requestId);
-      if (current?.route !== undefined) {
+      if (current?.route !== undefined || this.isFirefoxDownload(downloadId)) {
         throw new Error('Download request ownership mismatch');
       }
       const cancellationRequested =
@@ -793,7 +835,7 @@ export class DownloadTrackingStore {
       ]);
       const shared = partitions[DOWNLOAD_TRACKING_STORAGE_KEY] ?? undefined;
       const dedicated = partitions[ARCHIVE_TRACKING_STORAGE_KEY] ?? undefined;
-      const { legacy, archives, migrate } = restoreTracking(
+      const { legacy, archives, migrate, firefoxIds } = restoreTracking(
         shared,
         dedicated,
         this.now(),
@@ -813,7 +855,7 @@ export class DownloadTrackingStore {
           throw new Error('Download tracking changed during migration');
         }
         operation = 'write';
-        await this.storage.set(DOWNLOAD_TRACKING_STORAGE_KEY, Object.fromEntries(legacy.records));
+        await this.storage.set(DOWNLOAD_TRACKING_STORAGE_KEY, snapshot(legacy.records, false));
       } else {
         if (archives.needsPersistence) {
           this.dirty.add(ARCHIVE_TRACKING_STORAGE_KEY);
@@ -822,6 +864,7 @@ export class DownloadTrackingStore {
           this.dirty.add(DOWNLOAD_TRACKING_STORAGE_KEY);
         }
       }
+      this.firefoxIds = firefoxIds;
       this.records.clear();
       for (const partition of [legacy, archives]) {
         for (const [requestId, record] of partition.records) {
@@ -844,10 +887,7 @@ export class DownloadTrackingStore {
       // Remove only acknowledged writes so retries skip successful partitions.
       for (const key of this.dirty) {
         const archive = key === ARCHIVE_TRACKING_STORAGE_KEY;
-        const snapshot = Object.fromEntries(
-          this.entries().filter(([, row]) => (row.route === 'blob') === archive)
-        );
-        await this.storage.set(key, snapshot);
+        await this.storage.set(key, snapshot(this.records, archive));
         this.dirty.delete(key);
         if (archive) {
           this.pendingArchiveTerminal = undefined;
