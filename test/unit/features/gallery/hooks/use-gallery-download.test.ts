@@ -574,58 +574,70 @@ describe('createDownloadHandler bulk resource limits', () => {
     }
   );
 
-  it('offers recovery only after a confirmed partial ZIP and reconciles the supplementary ZIP', async () => {
-    const handler = createDownloadHandler();
-    const first = Promise.withResolvers<unknown>();
-    const second = Promise.withResolvers<unknown>();
-    state.downloadBulk.mockResolvedValueOnce({
-      success: false,
-      status: 'unconfirmed',
-      confirmation: first.promise,
-    });
-    await handler.handleDownload('all');
-    await handler.recoverFailedEntries();
-    expect(state.downloadFailedEntries).not.toHaveBeenCalled();
-    first.resolve({
-      success: true,
-      status: 'partial',
-      filesProcessed: 2,
-      filesSuccessful: 1,
-      filename: 'gallery.zip',
-      failedEntries: [
-        {
-          index: 0,
-          url: 'https://example.test/first.jpg',
-          filename: 'first-1.jpg',
-          error: 'HTTP:503',
-        },
-      ],
-      code: 'NONE',
-    });
-    await Promise.resolve();
-    expect(state.bulkOutcome).toMatchObject({ recoverableCount: 1 });
-    state.downloadFailedEntries.mockResolvedValueOnce({
-      success: false,
-      status: 'unconfirmed',
-      confirmation: second.promise,
-    });
-    await handler.recoverFailedEntries();
-    expect(state.bulkOutcome).toMatchObject({ reason: 'zipSaveUnconfirmed', supplementary: true });
-    second.resolve({
-      success: true,
-      status: 'success',
-      filesProcessed: 1,
-      filesSuccessful: 1,
-      code: 'NONE',
-    });
-    await Promise.resolve();
-    expect(state.bulkOutcome).toMatchObject({
-      handedOff: true,
-      supplementary: true,
-      included: 1,
-      omitted: 0,
-    });
-  });
+  it.each([true, false])(
+    'offers recovery only after a confirmed partial ZIP and reconciles the supplementary ZIP (saved=%s)',
+    async (saved) => {
+      const handler = createDownloadHandler();
+      const first = Promise.withResolvers<unknown>();
+      const second = Promise.withResolvers<unknown>();
+      state.downloadBulk.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        confirmation: first.promise,
+      });
+      await handler.handleDownload('all');
+      await handler.recoverFailedEntries();
+      expect(state.downloadFailedEntries).not.toHaveBeenCalled();
+      first.resolve({
+        success: true,
+        status: 'partial',
+        filesProcessed: 2,
+        filesSuccessful: 1,
+        filename: 'gallery.zip',
+        failedEntries: [
+          {
+            index: 0,
+            url: 'https://example.test/first.jpg',
+            filename: 'first-1.jpg',
+            error: 'HTTP:503',
+          },
+        ],
+        code: 'NONE',
+      });
+      await Promise.resolve();
+      expect(state.bulkOutcome).toMatchObject({ recoverableCount: 1 });
+      state.downloadFailedEntries.mockResolvedValueOnce({
+        success: false,
+        status: 'unconfirmed',
+        confirmation: second.promise,
+      });
+      await handler.recoverFailedEntries();
+      expect(state.bulkOutcome).toMatchObject({
+        reason: 'zipSaveUnconfirmed',
+        supplementary: true,
+      });
+      await handler.recoverFailedEntries();
+      expect(state.downloadFailedEntries).toHaveBeenCalledOnce();
+      second.resolve({
+        success: saved,
+        status: saved ? 'success' : 'error',
+        filesProcessed: 1,
+        filesSuccessful: 1,
+        code: saved ? 'NONE' : 'ALL_FAILED',
+      });
+      await Promise.resolve();
+      expect(state.bulkOutcome).toMatchObject({
+        handedOff: saved,
+        supplementary: true,
+        included: saved ? 1 : 0,
+        omitted: saved ? 0 : 1,
+        reason: saved ? 'none' : 'zipSaveFailed',
+      });
+      expect(state.bulkOutcome).not.toHaveProperty('recoverableCount');
+      await handler.recoverFailedEntries();
+      expect(state.downloadFailedEntries).toHaveBeenCalledOnce();
+    }
+  );
 
   it('does not count prepared ZIP files as included when the browser rejects the save', async () => {
     state.downloadBulk.mockResolvedValue({

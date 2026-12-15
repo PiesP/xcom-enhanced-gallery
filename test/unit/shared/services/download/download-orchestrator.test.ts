@@ -4,6 +4,10 @@ import type {
   DownloadBlobStatusRequestMessage,
   DownloadBlobUrlRequestMessage,
 } from '@extension/extension-message-types';
+import {
+  ArchiveConfirmationPending,
+  type ArchiveTerminal,
+} from '@shared/error/archive-confirmation';
 import { MV3DownloadAdapter } from '@platform/mv3-download-adapters';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { HttpRequestDetails, HttpRequestResponse } from '@platform/types';
@@ -810,6 +814,53 @@ describe('DownloadOrchestrator bulk resource limits', () => {
       } else {
         expect(state.downloadBlob).not.toHaveBeenCalled();
       }
+      orchestrator.destroy();
+    }
+  );
+
+  it.each(['interrupted', 'never-started', 'complete', 'cancelled'] as const)(
+    'keeps missing-source evidence when a pending ZIP becomes %s',
+    async (status) => {
+      const terminal = Promise.withResolvers<ArchiveTerminal>();
+      state.downloadBlob.mockImplementationOnce(async (_blob, _name, _signal, release) => {
+        void terminal.promise.then(() => release());
+        throw new ArchiveConfirmationPending(terminal.promise);
+      });
+      const orchestrator = new DownloadOrchestrator();
+      orchestrator.initialize();
+      const url = 'https://pbs.twimg.com/media/ready.jpg?name=orig';
+      const result = await orchestrator.downloadBulk(
+        [
+          { id: 'ready', type: 'image', url, filename: 'ready.jpg' },
+          {
+            id: 'unverified',
+            type: 'image',
+            url: 'https://pbs.twimg.com/media/photo.jpg?name=small&name=large',
+            downloadSource: { url: '', quality: 'unverified-original', provenance: 'dom' },
+          },
+        ],
+        { domOriginalsResolved: true, cachedBlobs: new Map([[url, ownedBlob(new Blob(['ok']))]]) }
+      );
+      expect(result.status).toBe('unconfirmed');
+      expect(result.confirmation).toBeDefined();
+      terminal.resolve(status);
+      const receipt = await result.confirmation;
+      expect(receipt?.sourceUnavailable).toBe(true);
+      expect(receipt).toMatchObject({
+        success: status === 'complete',
+        status: status === 'complete' ? 'partial' : 'error',
+        code:
+          status === 'complete'
+            ? 'SOURCE_UNAVAILABLE'
+            : status === 'cancelled'
+              ? 'CANCELLED'
+              : 'ALL_FAILED',
+        filesProcessed: 2,
+        filesSuccessful: 1,
+        failedEntries: [{ index: 1, url: '' }],
+      });
+      expect(receipt).not.toHaveProperty('saveAttempted', false);
+      expect(state.downloadBlob).toHaveBeenCalledOnce();
       orchestrator.destroy();
     }
   );
