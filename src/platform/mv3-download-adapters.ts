@@ -134,6 +134,14 @@ export class MV3DownloadAdapter implements DownloadAdapter {
       onObjectUrlReleased?.();
       throw getUserCancelledAbortErrorFromSignal(signal);
     }
+    let rejectAbort: ((reason: unknown) => void) | undefined;
+    const abortPromise = signal
+      ? new Promise<never>((_, reject) => {
+          rejectAbort = reject;
+        })
+      : null;
+    const rejectCancellation = (): void =>
+      rejectAbort?.(getUserCancelledAbortErrorFromSignal(signal));
     let objectUrl: string | undefined;
     let requestId: string;
     try {
@@ -145,10 +153,19 @@ export class MV3DownloadAdapter implements DownloadAdapter {
         requestId = crypto.randomUUID();
         objectUrl = URL.createObjectURL(blob);
       } else {
-        const reply = await browserApi.runtime.sendMessage({
+        const admission = browserApi.runtime.sendMessage({
           type: 'PREPARE_FIREFOX_ZIP_REQUEST',
           payload: {},
         });
+        // Only a ticket is pending. No Blob has reached the background yet.
+        signal?.addEventListener('abort', rejectCancellation, { once: true });
+        if (signal?.aborted) {
+          rejectCancellation();
+        }
+        const reply = await (abortPromise ? Promise.race([admission, abortPromise]) : admission);
+        if (signal?.aborted) {
+          throw getUserCancelledAbortErrorFromSignal(signal);
+        }
         if (
           !reply ||
           typeof reply !== 'object' ||
@@ -161,20 +178,18 @@ export class MV3DownloadAdapter implements DownloadAdapter {
           throw new Error(unwrapResponse(reply) ?? 'Firefox ZIP admission unavailable');
         }
         requestId = reply.data;
-        if (signal?.aborted) {
-          throw getUserCancelledAbortErrorFromSignal(signal);
-        }
       }
     } catch (error: unknown) {
       onObjectUrlReleased?.();
       throw error;
+    } finally {
+      signal?.removeEventListener('abort', rejectCancellation);
     }
     let released = false;
     let terminalObserved = false;
     let polling = false;
     let pollDelayMs = 250;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
-    let rejectAbort: ((reason: unknown) => void) | undefined;
     let resolveRecovery: ((completed: boolean) => void) | undefined;
     const recovery = new Promise<boolean>((resolve) => {
       resolveRecovery = resolve;
@@ -264,13 +279,8 @@ export class MV3DownloadAdapter implements DownloadAdapter {
           .catch(() => undefined);
       }
       startInspection();
-      rejectAbort?.(getUserCancelledAbortErrorFromSignal(signal));
+      rejectCancellation();
     };
-    const abortPromise = signal
-      ? new Promise<never>((_, reject) => {
-          rejectAbort = reject;
-        })
-      : null;
     signal?.addEventListener('abort', onAbort, { once: true });
     const recoverFirefoxZip = async (error: unknown): Promise<ExtensionMessageResponse> => {
       startInspection();

@@ -63,6 +63,42 @@ describe('MV3DownloadAdapter', () => {
     }
   });
 
+  it.each(['resolve', 'reject'] as const)(
+    'releases a Firefox ZIP on Stop before a late ticket can %s',
+    async (outcome) => {
+      vi.useFakeTimers();
+      vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+      const controller = new AbortController();
+      const released = vi.fn();
+      const ticket = Promise.withResolvers<unknown>();
+      sendMessage.mockReturnValueOnce(ticket.promise);
+      const save = new MV3DownloadAdapter().downloadBlob(
+        new Blob(['zip'], { type: 'application/zip' }),
+        'fixture.zip',
+        controller.signal,
+        released
+      );
+      const observed = save.catch((error: unknown) => error);
+      expect(sendMessage).toHaveBeenCalledWith({
+        type: 'PREPARE_FIREFOX_ZIP_REQUEST',
+        payload: {},
+      });
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(released).toHaveBeenCalledOnce();
+      expect(await observed).toMatchObject({ name: 'AbortError' });
+
+      if (outcome === 'resolve') {
+        ticket.resolve({ success: true, data: 'late-ticket' });
+      } else {
+        ticket.reject(new Error('Background closed'));
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sendMessage).toHaveBeenCalledOnce();
+      expect(released).toHaveBeenCalledOnce();
+    }
+  );
+
   it.each(['complete', 'interrupted', 'abort'] as const)(
     'reconciles a lost Firefox response through %s without resending the ZIP',
     async (outcome) => {
