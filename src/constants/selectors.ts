@@ -3,18 +3,12 @@
 
 /** @fileoverview DOM selector constants for X.com elements. */
 
-const TWEET_SELECTOR = 'article[data-testid="tweet"]' as const;
 const TWEET_PHOTO_SELECTOR = '[data-testid="tweetPhoto"]' as const;
 export const TWEET_TEXT_SELECTOR = '[data-testid="tweetText"]' as const;
 const VIDEO_PLAYER_SELECTOR = '[data-testid="videoPlayer"]' as const;
 export const VIDEO_PLAYER_CONTEXT_SELECTOR =
   `${VIDEO_PLAYER_SELECTOR},[data-testid="videoComponent"],[data-testid="videoPlayerControls"],[data-testid="videoPlayerOverlay"],[role="application"],[aria-label*="Video"]` as const;
 export const STATUS_LINK_SELECTOR = 'a[href*="/status/"]' as const;
-export const TWEET_CONTAINER_SELECTORS = [
-  TWEET_SELECTOR,
-  'article[role="article"]',
-  'article',
-] as const;
 export const MEDIA_CONTAINER_SELECTORS = [TWEET_PHOTO_SELECTOR, VIDEO_PLAYER_SELECTOR] as const;
 export const VIDEO_CONTAINER_SELECTORS = [VIDEO_PLAYER_SELECTOR, 'video'] as const;
 export const IMAGE_CONTAINER_SELECTORS = [

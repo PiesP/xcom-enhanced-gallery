@@ -67,6 +67,62 @@ describe('scoped DOM recovery', () => {
   });
   afterEach(() => document.body.replaceChildren());
 
+  it('does not request a marked parent for a linkless nested article', async () => {
+    document.body.innerHTML = `<article data-testid="tweet">
+      <a href="/outer/status/111"><time>Outer</time></a>${photo('outer')}
+      <article><div data-testid="tweetPhoto">${photo('orphan')}</div></article>
+    </article>`;
+    httpGet.mockResolvedValue({ ok: false, status: 403, data: {} });
+    const target = document.getElementById('orphan')!;
+    const result = await new MediaExtractionService().extractFromClickedElement(target);
+    expect(httpGet).not.toHaveBeenCalled();
+    expect(originalHead).not.toHaveBeenCalled();
+    expect(result.success).toBe(false);
+    expect(result.mediaItems).toHaveLength(0);
+  });
+
+  it.each([
+    {
+      target: 'selected',
+      expected: ['first', 'selected'],
+      caption: 'Selected rendering',
+      requests: ['selected', 'first'],
+    },
+    {
+      target: 'outside',
+      expected: ['outside'],
+      caption: 'Other rendering',
+      requests: ['outside'],
+    },
+  ])(
+    'keeps the $target preview within its nearest rendering of a repeated post',
+    async ({ target, expected, caption, requests }) => {
+      const preview = (id: string) =>
+        `<img id="${id}" src="https://pbs.twimg.com/media/${id}?format=webp&name=medium">`;
+      document.body.innerHTML = `<article data-testid="tweet">
+      <a href="/author/status/222"><time>Outer</time></a>
+      <div data-testid="tweetText">Other rendering</div>${preview('outside')}
+      <article>
+        <a href="/author/status/222"><time>Inner</time></a>
+        <div data-testid="tweetText">Selected rendering</div>${preview('first')}${preview('selected')}
+      </article>
+    </article>`;
+      const result = await recover(target);
+      expect(result.success).toBe(true);
+      expect
+        .soft(originalHead.mock.calls.map(([request]) => request.url))
+        .toEqual(requests.map((id) => `https://pbs.twimg.com/media/${id}?format=webp&name=orig`));
+      expect.soft(result.clickedIndex).toBe(expected.indexOf(target));
+      expect(result.mediaItems).toMatchObject(
+        expected.map((id) => ({
+          tweetId: '222',
+          tweetTextContent: caption,
+          url: expect.stringContaining(`/media/${id}?`),
+        }))
+      );
+    }
+  );
+
   it('preserves interleaved document order and the clicked item', async () => {
     document.body.innerHTML = `<article><a href="/author/status/222"><time>Now</time></a><div>${video('v1')}${photo('p1')}${video('v2')}${photo('p2')}</div></article>`;
     const result = await recover('v2');

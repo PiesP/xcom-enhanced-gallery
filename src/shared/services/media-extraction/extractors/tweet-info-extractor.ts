@@ -6,10 +6,9 @@
  * @description Extracts tweet metadata using a concise strategy pipeline.
  */
 
-import { STATUS_LINK_SELECTOR, TWEET_CONTAINER_SELECTORS } from '@constants/selectors';
+import { STATUS_LINK_SELECTOR } from '@constants/selectors';
 import { logger } from '@shared/logging/logger';
 import type { TweetClickContext, TweetInfo } from '@shared/types/media.types';
-import { closestWithFallback } from '@shared/utils/dom/query-helpers';
 import { extractUsernameFromUrl, isHostMatching, TWITTER_HOSTS } from '@shared/utils/url/host';
 import { isValidMediaUrl } from '@shared/utils/url/validator';
 
@@ -135,7 +134,8 @@ function getOwnStatusLinks(
 
 /** Strategy 3: Tweet container fallback */
 const extractFromDOM: ExtractionStrategy = (element) => {
-  const article = closestWithFallback<HTMLElement>(element, TWEET_CONTAINER_SELECTORS);
+  // A marked outer post never takes precedence over a nearer, unmarked article.
+  const article = element.closest('article');
   if (!article) {
     return null;
   }
@@ -299,9 +299,11 @@ export function extractClickContext(element: HTMLElement): TweetClickContext | n
   if (attributeId && enclosingOwner && attributeId !== enclosingOwner.tweetId) {
     return null;
   }
-  const domOwner = extractFromDOM(element);
-  if (attributeId && domOwner && attributeId !== domOwner.tweetId) {
-    return null;
+  if (attributeId) {
+    const domOwner = extractFromDOM(element);
+    if (domOwner && attributeId !== domOwner.tweetId) {
+      return null;
+    }
   }
 
   const owned = (info: TweetInfo): TweetClickContext => ({

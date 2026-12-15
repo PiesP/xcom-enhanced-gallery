@@ -8,11 +8,7 @@
  */
 
 import { MEDIA } from '@constants/media';
-import {
-  STATUS_LINK_SELECTOR,
-  TWEET_CONTAINER_SELECTORS,
-  TWEET_TEXT_SELECTOR,
-} from '@constants/selectors';
+import { STATUS_LINK_SELECTOR, TWEET_TEXT_SELECTOR } from '@constants/selectors';
 import { normalizeErrorMessage } from '@shared/error/app-error-reporter';
 import { logger } from '@shared/logging/logger';
 import {
@@ -36,7 +32,6 @@ import type {
   TweetInfo,
 } from '@shared/types/media.types';
 import { createFailureResult } from '@shared/types/media.types';
-import { closestWithFallback } from '@shared/utils/dom/query-helpers';
 import { isDirectMp4Source } from '@shared/utils/media/direct-mp4-source';
 import {
   extractMediaUrlFromElement,
@@ -53,18 +48,11 @@ import { getOwnedNavigationOrdinal } from '@shared/utils/media/media-url-utils';
 import { isVideoPreview, isVideoThumbnailUrl } from '@shared/utils/media/video-preview';
 import { isValidMediaUrl } from '@shared/utils/url/validator';
 
-/**
- * Find all media elements in the tweet container
- * @param container - Tweet article container or parent element
- * @returns Array of media elements (img, video)
- */
-function findAllMediaInContainer(container: HTMLElement): MediaElement[] {
-  const cdnSelector = MEDIA.HOSTS.MEDIA_CDN.map((h) => `img[src*="${h}"]`).join(', ');
-  // A single selector list retains document order across media types.
-  return Array.from(container.querySelectorAll<HTMLElement>(`${cdnSelector}, video`)).filter(
-    isMediaElement
-  );
-}
+// A single selector list retains document order across images and videos.
+const DOM_MEDIA_SELECTOR = [
+  ...MEDIA.HOSTS.MEDIA_CDN.map((host) => `img[src*="${host}"]`),
+  'video',
+].join(', ');
 
 function getOwnedAttachmentOrdinal(element: MediaElement, tweetInfo: TweetInfo): number | null {
   const link = element.closest<HTMLAnchorElement>('a[href]');
@@ -248,7 +236,7 @@ export class DOMFallbackExtractor implements MediaExtractorStrategy {
       }
 
       // Step 1: Find the tweet container
-      const article = closestWithFallback<HTMLElement>(clickedElement, TWEET_CONTAINER_SELECTORS);
+      const article = clickedElement.closest('article');
 
       const anchor = clickedElement.closest<HTMLElement>(STATUS_LINK_SELECTOR);
       const anchorOwner = anchor ? extractTweetInfo(anchor) : null;
@@ -264,17 +252,24 @@ export class DOMFallbackExtractor implements MediaExtractorStrategy {
         );
       }
 
-      // A compact quote may omit its text while the enclosing article belongs to another post.
+      // The same post may be rendered twice. Match the clicked article as well as the ID.
+      const inClickedArticle = (element: HTMLElement) => element.closest('article') === article;
       const ownedText = Array.from(
         tweetContainer.querySelectorAll<HTMLElement>(TWEET_TEXT_SELECTOR)
       ).filter(
-        (element) => extractClickContext(element)?.ownership.ownerTweetId === tweetInfo.tweetId
+        (element) =>
+          inClickedArticle(element) &&
+          extractClickContext(element)?.ownership.ownerTweetId === tweetInfo.tweetId
       );
       const tweetTextContent =
         ownedText.length === 1 ? ownedText[0]?.textContent?.trim() || undefined : undefined;
 
       // Step 3: Find all media elements in the container
-      const mediaElements = findAllMediaInContainer(tweetContainer);
+      const mediaElements = Array.from(
+        tweetContainer.querySelectorAll<HTMLElement>(DOM_MEDIA_SELECTOR)
+      ).filter(
+        (element): element is MediaElement => isMediaElement(element) && inClickedArticle(element)
+      );
 
       if (mediaElements.length === 0) {
         return createFailureResult(
@@ -405,7 +400,7 @@ export class DOMFallbackExtractor implements MediaExtractorStrategy {
       const currentOwnerAfterProbe = extractClickContext(clickedElement);
       const currentSource = currentClicked ? extractMediaUrlFromElement(currentClicked) : null;
       const currentContainer = article
-        ? closestWithFallback<HTMLElement>(clickedElement, TWEET_CONTAINER_SELECTORS)
+        ? clickedElement.closest('article')
         : clickedElement.closest<HTMLElement>(STATUS_LINK_SELECTOR);
       if (
         !clickedElement.isConnected ||
