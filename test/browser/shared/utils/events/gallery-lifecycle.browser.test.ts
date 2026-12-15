@@ -79,7 +79,9 @@ describe('gallery lifecycle with authenticated X video targets', () => {
     image.width = 48;
     image.height = 48;
     photo.append(image);
-    document.body.append(photo);
+    const article = document.createElement('article');
+    article.append(photo);
+    document.body.append(article);
 
     const bodyClick = vi.fn();
     const stopAtDocument = vi.fn((event: Event) => event.stopPropagation());
@@ -105,6 +107,18 @@ describe('gallery lifecycle with authenticated X video targets', () => {
       await userEvent.click(image);
 
       expect(stopAtDocument).toHaveBeenCalledTimes(2);
+      expect(bodyClick).not.toHaveBeenCalled();
+      expect(observed.at(-1)?.isTrusted).toBe(true);
+      expect(observed.at(-1)?.defaultPrevented).toBe(false);
+      expect(onMediaClick).not.toHaveBeenCalled();
+
+      // The same connected preview becomes actionable when its permalink arrives.
+      const permalink = document.createElement('a');
+      permalink.href = '/author/status/101';
+      permalink.append(document.createElement('time'));
+      article.prepend(permalink);
+      await userEvent.click(image);
+      expect(stopAtDocument).toHaveBeenCalledTimes(3);
       expect(bodyClick).not.toHaveBeenCalled();
       expect(observed.at(-1)?.isTrusted).toBe(true);
       expect(observed.at(-1)?.defaultPrevented).toBe(true);
