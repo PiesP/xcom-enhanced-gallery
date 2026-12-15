@@ -151,6 +151,85 @@ test('retains the latest genuine early media click and rejects stale targets', a
   expect(await page.evaluate(() => window.__xegEarlyInputObserver?.observations())).toEqual([]);
 });
 
+test('leaves unsupported trusted previews native during bootstrap and retains an owned click', async ({
+  page,
+}) => {
+  const fixtureUrl = 'https://x.com/fixture/status/101';
+  const imageOrigin = 'https://pbs.twimg.com';
+  await page.route('**/*', (route) => {
+    const url = route.request().url();
+    if (url === fixtureUrl) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><html lang="en"><body>
+          <article data-testid="tweet">
+            <a href="/fixture/status/101"><time>First</time></a>
+            <div data-testid="tweetPhoto">
+              <img src="${imageOrigin}/media/owned-first.png" width="32" height="32" alt="">
+            </div>
+            <div data-testid="tweetPhoto">
+              <img id="owned-second" src="${imageOrigin}/media/owned-second.png"
+                width="32" height="32" alt="">
+            </div>
+          </article>
+          <div data-testid="tweetPhoto">
+            <img id="ownerless" src="${imageOrigin}/media/ownerless.png"
+              width="32" height="32" alt="">
+          </div>
+          <article data-testid="tweet">
+            <a href="/first/status/102"><time>First candidate</time></a>
+            <a href="/second/status/103"><time>Second candidate</time></a>
+            <div data-testid="tweetPhoto">
+              <img id="ambiguous" src="${imageOrigin}/media/ambiguous.png"
+                width="32" height="32" alt="">
+            </div>
+          </article>
+        </body></html>`,
+      });
+    }
+    if (url.startsWith(`${imageOrigin}/media/`)) {
+      return route.fulfill({ status: 200, contentType: 'image/png', body: MOCK_IMAGE });
+    }
+    return route.abort();
+  });
+  await page.goto(fixtureUrl);
+  await page.addScriptTag({ content: earlyInputBundle });
+  await page.evaluate(() => {
+    for (const target of document.querySelectorAll<HTMLImageElement>(
+      '#ownerless, #owned-second, #ambiguous'
+    )) {
+      let clicks = 0;
+      target.addEventListener('click', (event) => {
+        target.dataset.nativeClicks = `${++clicks} ${event.isTrusted} ${event.defaultPrevented}`;
+      });
+    }
+    window.__xegEarlyInputObserver = window.__xegEarlyInputFixture.observeEarlyClicks();
+  });
+
+  const ownerless = page.locator('#ownerless');
+  await ownerless.click();
+  await page.evaluate(() => window.__xegEarlyInputObserver?.complete());
+  expect.soft(await ownerless.getAttribute('data-native-clicks')).toBe('1 true false');
+  expect
+    .soft(await page.evaluate(() => window.__xegEarlyInputObserver?.observations()))
+    .toEqual([]);
+
+  await page.evaluate(() => {
+    window.__xegEarlyInputObserver = window.__xegEarlyInputFixture.observeEarlyClicks();
+  });
+  const owned = page.locator('#owned-second');
+  const ambiguous = page.locator('#ambiguous');
+  await owned.click();
+  await ambiguous.click();
+  await page.evaluate(() => window.__xegEarlyInputObserver?.complete());
+  expect(await owned.getAttribute('data-native-clicks')).toBeNull();
+  expect.soft(await ambiguous.getAttribute('data-native-clicks')).toBe('1 true false');
+  expect(await page.evaluate(() => window.__xegEarlyInputObserver?.observations())).toEqual([
+    { trusted: true, target: 'owned-second', mediaTarget: 'owned-second' },
+  ]);
+});
+
 test('resumes the original trusted SVG path click through its bounded media link', async ({
   page,
 }) => {
