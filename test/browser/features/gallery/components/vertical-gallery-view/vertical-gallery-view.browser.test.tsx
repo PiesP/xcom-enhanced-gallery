@@ -241,6 +241,66 @@ describe('VerticalGalleryView preload reactivity', () => {
     }
   );
 
+  it.each([
+    { handedOff: false, recoverableCount: 0 },
+    { handedOff: false, recoverableCount: 1 },
+    { handedOff: true, recoverableCount: 0 },
+    { handedOff: true, recoverableCount: 1 },
+  ])(
+    'reports supplementary handoff=$handedOff with $recoverableCount eligible retry entries',
+    async ({ handedOff, recoverableCount }) => {
+      openGallery([media('a'), media('b')]);
+      dispose = render(
+        () => createComponent(VerticalGalleryView, { onRecoverFailed: vi.fn() }),
+        container
+      );
+      setDownloadStatus(handedOff ? 'handedOff' : 'error');
+      setBulkDownloadOutcome({
+        total: 2,
+        included: handedOff ? 1 : 0,
+        omitted: handedOff ? 1 : 2,
+        handedOff,
+        reason: 'sourceFetchFailed',
+        sourceUnavailable: false,
+        sourceFetchStatuses: [503],
+        recoverableCount,
+        supplementary: true,
+      });
+      await flushEffects();
+
+      const result = container.querySelector('[data-gallery-element="bulk-download-outcome"]');
+      expect(result?.getAttribute('role')).toBe('status');
+      expect(result?.getAttribute('aria-live')).toBe('polite');
+      expect(result?.getAttribute('aria-atomic')).toBe('true');
+      const title = result?.querySelector('strong')?.textContent;
+      expect(title).toBe(
+        handedOff ? 'msg.dl.bulkOutcome.titleHandedOff' : 'msg.dl.bulkOutcome.titleFailed'
+      );
+      const paragraphs = [...(result?.querySelectorAll('p') ?? [])].map((p) => p.textContent);
+      expect(paragraphs).toContain('msg.dl.bulkOutcome.counts');
+      expect(paragraphs).toContain('msg.dl.bulkOutcome.scopeSupplementary');
+      expect(paragraphs).toContain('msg.dl.bulkOutcome.sourceFetchFailed');
+      expect(paragraphs).not.toContain('msg.dl.bulkOutcome.nextAction');
+      if (handedOff) {
+        expect(paragraphs).toContain('msg.dl.bulkOutcome.browserHandoff');
+        expect(paragraphs).toContain('msg.dl.bulkOutcome.nextActionSupplementary');
+        expect(paragraphs).not.toContain('msg.dl.bulkOutcome.noZip');
+      } else {
+        expect(paragraphs).toContain('msg.dl.bulkOutcome.noZip');
+        expect(paragraphs).not.toContain('msg.dl.bulkOutcome.browserHandoff');
+        expect(paragraphs).not.toContain('msg.dl.bulkOutcome.nextActionSupplementary');
+      }
+      const buttons = [...(result?.querySelectorAll('button') ?? [])];
+      expect(buttons.some((button) => button.textContent === 'msg.dl.bulkOutcome.dismiss')).toBe(
+        true
+      );
+      const recover = buttons.find(
+        (button) => button.textContent === 'msg.dl.bulkOutcome.recoverMissing'
+      );
+      expect(recover?.disabled).toBe(recoverableCount > 0 ? false : undefined);
+    }
+  );
+
   it('describes active recovery cancellation without suggesting a new ordinary ZIP', async () => {
     openGallery([media('a'), media('b')]);
     dispose = render(() => createComponent(VerticalGalleryView, {}), container);

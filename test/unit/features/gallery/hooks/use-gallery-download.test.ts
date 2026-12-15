@@ -477,7 +477,7 @@ describe('createDownloadHandler bulk resource limits', () => {
     });
   });
 
-  it('does not count prepared ZIP files as included when the browser rejects the save', async () => {
+  it('keeps the source warning and reports zero included files after ZIP save rejection', async () => {
     state.downloadBulk.mockResolvedValue({
       success: false,
       status: 'error',
@@ -489,6 +489,7 @@ describe('createDownloadHandler bulk resource limits', () => {
       ],
       code: 'ALL_FAILED',
       error: 'Save rejected',
+      sourceUnavailable: true,
     });
 
     const handler = createDownloadHandler();
@@ -502,7 +503,7 @@ describe('createDownloadHandler bulk resource limits', () => {
       omitted: 2,
       handedOff: false,
       reason: 'zipSaveFailed',
-      sourceUnavailable: false,
+      sourceUnavailable: true,
     });
   });
 

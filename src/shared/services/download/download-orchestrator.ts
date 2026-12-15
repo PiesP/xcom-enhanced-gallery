@@ -196,6 +196,15 @@ export class DownloadOrchestrator {
         const result = await downloadAsZip(items, { ...options, signal: mergedSignal });
 
         try {
+          const fileOutcome = {
+            filesSuccessful: result.filesSuccessful,
+            failures: result.failures,
+            failedEntries: result.failedEntries,
+            ...(result.sourceUnavailable ? { sourceUnavailable: true } : {}),
+            ...(result.sourceFetchStatuses?.length
+              ? { sourceFetchStatuses: result.sourceFetchStatuses }
+              : {}),
+          };
           if (result.filesSuccessful === 0) {
             return createErrorResponse(
               result.resourceLimitExceeded
@@ -209,13 +218,7 @@ export class DownloadOrchestrator {
                   ? ErrorCode.SOURCE_UNAVAILABLE
                   : ErrorCode.ALL_FAILED,
               items.length,
-              {
-                saveAttempted: false,
-                failures: result.failures,
-                failedEntries: result.failedEntries,
-                ...(result.sourceUnavailable ? { sourceUnavailable: true } : {}),
-                sourceFetchStatuses: result.sourceFetchStatuses,
-              }
+              { ...fileOutcome, saveAttempted: false }
             );
           }
 
@@ -226,29 +229,14 @@ export class DownloadOrchestrator {
           const saveResult = await this.saveWithDownloadAdapter(zipBlob, filename, mergedSignal);
 
           if (!saveResult.success) {
-            if (mergedSignal.aborted) {
-              return createErrorResponse(
-                normalizeErrorMessage(getUserCancelledAbortErrorFromSignal(mergedSignal)),
-                ErrorCode.CANCELLED,
-                items.length,
-                {
-                  filesSuccessful: result.filesSuccessful,
-                  failures: result.failures,
-                  failedEntries: result.failedEntries,
-                  sourceFetchStatuses: result.sourceFetchStatuses,
-                }
-              );
-            }
+            const cancelled = mergedSignal.aborted;
             return createErrorResponse(
-              saveResult.error || 'Failed to save ZIP file',
-              ErrorCode.ALL_FAILED,
+              cancelled
+                ? normalizeErrorMessage(getUserCancelledAbortErrorFromSignal(mergedSignal))
+                : saveResult.error || 'Failed to save ZIP file',
+              cancelled ? ErrorCode.CANCELLED : ErrorCode.ALL_FAILED,
               items.length,
-              {
-                filesSuccessful: result.filesSuccessful,
-                failures: result.failures,
-                failedEntries: result.failedEntries,
-                sourceFetchStatuses: result.sourceFetchStatuses,
-              }
+              fileOutcome
             );
           }
 
@@ -256,15 +244,9 @@ export class DownloadOrchestrator {
             success: true,
             status: result.filesSuccessful === items.length ? 'success' : 'partial',
             filesProcessed: items.length,
-            filesSuccessful: result.filesSuccessful,
+            ...fileOutcome,
             successfulFilenames: result.successfulFilenames,
             filename,
-            failures: result.failures,
-            failedEntries: result.failedEntries,
-            ...(result.sourceUnavailable ? { sourceUnavailable: true } : {}),
-            ...(result.sourceFetchStatuses?.length
-              ? { sourceFetchStatuses: result.sourceFetchStatuses }
-              : {}),
             code: result.resourceLimitExceeded
               ? ErrorCode.RESOURCE_LIMIT
               : result.sourceUnavailable

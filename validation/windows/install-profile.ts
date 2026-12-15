@@ -887,13 +887,19 @@ async function assertVisibleBulkOutcome(
     text,
     new RegExp(`ZIP includes ${expected.included}; left out ${expected.omitted}\\.`, 'u')
   );
-  assert.match(text, expected.handedOff ? /ZIP handed off to browser/u : /No ZIP handed off/u);
+  const success = /The browser accepted the ZIP request/u;
+  const failure = /No ZIP was handed off to the browser/u;
+  const title = panel.locator('strong');
+  assert(await title.isVisible(), 'ZIP handoff title must be visible');
   assert.match(
-    text,
-    expected.handedOff
-      ? /The browser accepted the ZIP request/u
-      : /No ZIP was handed off to the browser/u
+    await title.innerText(),
+    expected.handedOff ? /ZIP handed off to browser$/u : /No ZIP handed off$/u
   );
+  assert(
+    await panel.getByText(expected.handedOff ? success : failure).isVisible(),
+    'ZIP handoff status must be visible'
+  );
+  assert.doesNotMatch(text, expected.handedOff ? failure : success);
   const recoverButton = panel.getByRole('button', {
     name: /Download missing media as a separate ZIP \([0-9]+\)/u,
   });
@@ -923,9 +929,17 @@ async function assertVisibleBulkOutcome(
     assert.equal(await cancelRecovery.count(), 0, 'Idle result must not claim to cancel recovery');
     assert.equal(await dismiss.count(), 1, 'Idle result needs ordinary dismissal');
   }
-  if (expected.supplementary) {
-    assert.match(text, /This ZIP only contains recovered missing items\./u);
-  } else if (expected.recovery === 'absent' && (expected.omitted > 0 || !expected.handedOff)) {
+  const contents = /This ZIP only contains recovered missing items\./u;
+  if (expected.supplementary && expected.handedOff) {
+    assert(await panel.getByText(contents).isVisible(), 'Recovered ZIP guidance must be visible');
+  } else {
+    assert.doesNotMatch(text, contents);
+  }
+  if (
+    !expected.supplementary &&
+    expected.recovery === 'absent' &&
+    (expected.omitted > 0 || !expected.handedOff)
+  ) {
     assert.match(text, /Download all starts a new ZIP/u);
   } else {
     assert.doesNotMatch(text, /Download all starts a new ZIP/u);
