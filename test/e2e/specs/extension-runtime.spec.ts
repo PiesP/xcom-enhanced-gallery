@@ -988,11 +988,11 @@ test('loads the Chrome extension and routes playing and paused inline video clic
           await expect(gallery).toHaveCount(0);
           expect(owners).toHaveLength(before);
 
-          if (mode === 'allow-all' && !playing) {
+          if (mode === 'allow-all') {
             await test.step('preserves the unmarked Full screen control in allow-all', async () => {
               await expectNativeFullscreen(page);
               await expect(gallery).toHaveCount(0);
-              await expect(surface).toHaveJSProperty('paused', true);
+              await expect(surface).toHaveJSProperty('paused', !playing);
               expect(owners).toHaveLength(before);
             });
           }
