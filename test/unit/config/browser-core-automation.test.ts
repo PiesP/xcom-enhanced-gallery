@@ -15,7 +15,7 @@ describe('browser-core workflow composition', () => {
   it('runs local policy from the trusted default branch after runtime setup', () => {
     const checkout = workflow.indexOf('ref: master');
     const runtime = workflow.indexOf(
-      'automation/actions/setup-project@38cd1cb18c9c37e57e8b53a98e811450bb1a18fc'
+      'automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e'
     );
     const prepare = workflow.indexOf(
       'run: node --experimental-strip-types scripts/ci/update-browser-core.ts prepare'

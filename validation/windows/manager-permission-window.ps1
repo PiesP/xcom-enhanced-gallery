@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory=$true)][ValidateSet('chrome','msedge')][string]$BrowserName,
     [Parameter(Mandatory=$true)][string]$Profile,
     [Parameter(Mandatory=$true)][string]$Output,
+    [ValidatePattern('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')][string]$ObservationId,
     [switch]$InvokeAllow,
     [string]$ExpectedCreationUtcTicks,
     [int]$ExpectedSessionId,
@@ -48,7 +49,8 @@ $script:DownloadsPermissionLabel = $(if ($BrowserName -eq 'msedge') {
 $script:AllowButtonLabel = [string]::Concat([char[]]@(0xD5C8,0xC6A9))
 $script:DenyButtonLabel = [string]::Concat([char[]]@(0xAC70,0xBD80))
 
-Add-Type -TypeDefinition @'
+function Initialize-NativeWindowObserver {
+    Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -83,6 +85,7 @@ public static class XegPermissionWindow {
     }
 }
 '@
+}
 
 function Test-OwnedProcess {
     $process = Get-CimInstance Win32_Process -Filter "ProcessId = $BrowserPid"
@@ -445,7 +448,11 @@ function Test-FinalEdgeRefocusCandidate {
 }
 
 try {
+    $stage = 'native-helper'
+    Initialize-NativeWindowObserver
+    $stage = 'browser-ownership'
     $before = Test-OwnedProcess
+    $stage = 'window-ownership'
     $windows = [XegPermissionWindow]::OwnedVisibleWindows([uint32]$BrowserPid)
     $foreground = [XegPermissionWindow]::GetForegroundWindow()
     $windowOwnership = @{
@@ -462,6 +469,7 @@ try {
     $receipt.windowOwnership = $windowOwnership
     if ($windows.Count -eq 0 -or $foreground -eq [IntPtr]::Zero -or
         -not ($windows -contains $foreground)) { throw 'owned-window-not-foreground' }
+    $stage = 'uia-initialize'
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
     $root = [Windows.Automation.AutomationElement]::FromHandle($foreground)
@@ -469,6 +477,7 @@ try {
         throw 'uia-root-unverified'
     }
     $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+    $stage = 'uia-inspect'
     $queue = New-Object System.Collections.Queue
     $queue.Enqueue(@($root, 0))
     $controls = New-Object System.Collections.ArrayList
@@ -519,6 +528,7 @@ try {
             nameTruncated = $inspection.nameTruncated }
     }
     $receipt.promptScope = $promptScope
+    $stage = 'identity-recheck'
     $after = Test-OwnedProcess
     $afterForeground = [XegPermissionWindow]::GetForegroundWindow()
     $foregroundOwnedAndVisible = [XegPermissionWindow]::IsOwned($foreground, [uint32]$BrowserPid)
@@ -682,6 +692,18 @@ try {
     $receipt.status = $(if ($receipt.permissionGrantAttempted) { 'unverified-after-invoke' }
         else { 'skipped' })
     $receipt.reason = $reason
+    if (-not $InvokeAllow) { $receipt.stage = $stage }
 } finally {
-    [IO.File]::WriteAllText($receiptPath, ($receipt | ConvertTo-Json -Depth 6))
+    if ($InvokeAllow) {
+        [IO.File]::WriteAllText($receiptPath, ($receipt | ConvertTo-Json -Depth 6))
+    } else {
+        $receipt.observationId = $ObservationId
+        $stream = [IO.File]::Open($receiptPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try {
+            $bytes = [Text.Encoding]::UTF8.GetBytes(($receipt | ConvertTo-Json -Depth 6))
+            $stream.Write($bytes, 0, $bytes.Length)
+        } finally {
+            $stream.Dispose()
+        }
+    }
 }

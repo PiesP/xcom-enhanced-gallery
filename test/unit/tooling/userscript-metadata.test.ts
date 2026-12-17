@@ -46,12 +46,13 @@ describe('userscript release metadata provenance', () => {
     try {
       process.env.VP_RESOLVING_CONFIG_METADATA = '1';
       const metadata = solidPreset({ isDev: false, cssClassNamePattern: 'xg-test' });
+      expect(metadata.dev).toMatchObject({ sourcemap: { css: false } });
       expect(metadata.plugins).toEqual([]);
       expect(metadata.css).toMatchObject({ modules: { generateScopedName: 'xg-test' } });
 
       delete process.env.VP_RESOLVING_CONFIG_METADATA;
       const build = solidPreset({ isDev: true, cssClassNamePattern: 'dev-test' });
-      expect(build.css?.devSourcemap).toBe(true);
+      expect(build.dev).toMatchObject({ sourcemap: { css: true } });
       const pluginGroup = await build.plugins?.[0];
       expect(pluginGroup).toEqual(
         expect.arrayContaining([expect.objectContaining({ name: 'solid' })])

@@ -55,8 +55,13 @@ for another, and none is a required CI lane.
    through its visible **Later** control, then
    recapture the still-pending permission prompt and make one guarded retry.
    It preserves the initial permission receipts and never invokes **Disable**.
+   Read-only native observation binds its receipt to the current attempt. Its
+   status records a bounded reason for profile or process admission, observer
+   launch or timeout, receipt validation, UIA, and prompt recognition failures.
    An independent manager permission probe records whether the permission was
-   actually granted or remains pending.
+   actually granted or remains pending. A pending result does not establish
+   that the user denied a prompt. A missing history API differs from a query
+   that completed with no matching downloads.
    Native completion and saved bytes require separate evidence.
    The fresh manager profile sets General > LogLevel to Info (60) through its
    options UI, and the manager-console receipt keeps only bounded known branch counts.
@@ -68,6 +73,17 @@ for another, and none is a required CI lane.
    observational and can finish as `unverified`. A separate ignored
    `inputs/live-acceptance.json` selector opts the installed extension into
    actual-site image navigation, downloads, settings, and status-navigation checks.
+
+For independent Tampermonkey Browser API download admission, stage the exclusive
+ignored `inputs/manager-download-preflight.json` selector with
+`{"scenario":"manager-download-preflight"}`. Use the ordinary prepared desktop
+Chrome userscript installation with the admitted manager directory and no public
+URLs. The owned profile imports one separately named, hash-verified probe through
+the manager UI. Its fixture checks the existing whitelist and effective
+permission, an empty native history baseline, and one JPEG with a
+manager-owned native ID, exact filename, and matching loopback and saved bytes.
+The fixture keeps Gallery acceptance separate and retains a receipt even when
+admission stops before the fixture action.
 
 The focused `inputs/live-photo-collection.json` route is separate from the
 2-4-item full actual-site selector. It declares one 20-photo owner or a requested
@@ -291,10 +307,10 @@ Run `node --experimental-strip-types --check validation/windows/profile.ts` for 
 
 `--browser firefox --mode desktop --installation extension` uses the maintained
 controller's shared Firefox WebDriver BiDi transport and the production
-`dist-extension-firefox` distribution. It runs a focused filename fixture rather
-than the broader Chromium gallery matrix. An optional `attachment-filenames.json`
-selector must contain exactly `{"scenario":"attachment-filenames"}`; other
-focused selectors are rejected.
+`dist-extension-firefox` distribution. By default it runs the focused filename
+fixture described below. Supply at most one supported Firefox selector. See
+[the selector guide](inputs/README.md) for the filename fixture and the separate
+native gallery UI fixture, including its optional scrollbar takeover check.
 
 The runner creates a task-owned profile and an installation copy. Its diagnostic
 extension page is added only to that copy; an inventory proves that every
