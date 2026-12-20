@@ -40,13 +40,12 @@ A partial ZIP remains the user's first output. Rebuilding the original archive
 would require retaining every successful input under the shared live-byte budget
 or fetching those entries again, so recovery uses an explicit supplementary ZIP
 containing only failed entries. Each additional attempt uses a distinct
-`-missing` ZIP filename. The original action keeps an immutable snapshot
-of each failed entry's selection index, media identity, verified preferred save
-URL, assigned ZIP filename, and error. Retry never derives a newer gallery's
-media or filenames, and the new ZIP is labeled as missing items rather than a
-replacement for the first archive. A resolved provider miss may use the same
-verified URL; a rejected provider request does not trigger an alternate URL
-within an attempt.
+`-missing` ZIP filename. The ZIP result reports each failed entry's error.
+The retry snapshot keeps each eligible entry's original selection index and
+media identity. For verified sources it also keeps the preferred save URL and
+assigned ZIP filename. Retry never takes media or filenames from a newer gallery.
+A resolved provider miss may use the same verified URL. A rejected provider
+request does not trigger an alternate URL within an attempt.
 
 The snapshot belongs to the open gallery and the visible partial-result action.
 Dismissal requests cancellation of an active recovery and revokes its result
@@ -60,8 +59,13 @@ fails before saving, the producer's `saveAttempted: false` proof, zero successfu
 entries and complete matching failed-entry identities preserve the original
 missing descriptors for another explicit attempt. Names, order, source/owner
 identity and attempt numbering survive repeated provider or resource refusals.
-For a saved partial ZIP, unverified originals remain excluded without revoking
-other eligible missing entries.
+After a partial save, the gallery can retry an unverified DOM original if the
+failed entry has an empty URL, the snapshot has a valid original URL to probe,
+and the ZIP result lists a filename for every saved entry. On explicit retry,
+the gallery checks the original and its format again before assigning a final
+name. It reserves the names already saved. An ineligible original does not
+block other eligible entries.
+
 This does not offer recovery for an initially all-failed selection. Missing or
 ambiguous proof revokes recovery: an unconfirmed save could duplicate an unknown
 native handoff. Browser acceptance must verify the saved
@@ -71,10 +75,11 @@ ZIP members and bytes independently; an adapter handoff alone is insufficient.
 
 For a partial result, keep the saved archive and review the included/omitted
 counts. The explicit missing-items action prepares a separate ZIP for eligible
-failed entries; an unverified original remains excluded. Wait for active saves
-before retrying or reloading. If the page allowance remains exhausted with no
-active save, reload and select fewer items; gallery close/reopen does not release
-userscript-owned downloads. The failure list is session-local, not persistent.
+failed entries. An original must pass verification before it can enter the
+supplementary ZIP. Wait for active saves before retrying or reloading. If the
+page allowance remains exhausted with no active save, reload and select fewer
+items. Closing and reopening the gallery does not release userscript-owned
+downloads. The failure list is session-local, not persistent.
 
 A streamed file sink is also deferred. The current extension path hands a
 finished Blob URL to the native downloads API and releases its owner only

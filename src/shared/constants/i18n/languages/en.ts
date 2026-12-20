@@ -121,7 +121,7 @@ export const en: LanguageStrings = {
         titleFailed: 'No ZIP handed off',
         previous: 'Previous ZIP result',
         scope: 'Scope: {total} media items shown in this gallery.',
-        scopeSupplementary: 'Scope: {total} previously missing items from this gallery.',
+        scopeSupplementary: 'Previously missing media from this gallery ({total}).',
         counts: 'ZIP includes {included}; left out {omitted}.',
         browserHandoff:
           'The browser accepted the ZIP request. Completion on disk is not confirmed.',
@@ -132,13 +132,15 @@ export const en: LanguageStrings = {
           'An original image source could not be verified. Reopen the original post to try that item.',
         sourceFetchFailed:
           'A media source request failed (HTTP {statuses}). Reopen the original post and retry the omitted items.',
-        zipSaveFailed: 'The ZIP was prepared, but the browser did not accept the save request.',
+        zipSaveFailed: 'The ZIP was prepared, but the save did not finish.',
+        zipSaveUnconfirmed:
+          'Could not confirm that the ZIP was saved. Check your browser downloads before trying again.',
         other: 'Some items could not be included. Reopen the gallery to try again.',
         nextAction:
           'Download all starts a new ZIP for every shown item, including items already handed off. Reopen the post and try fewer items if needed.',
         nextActionSupplementary:
           'This ZIP only contains recovered missing items. Keep the earlier ZIP for the other items.',
-        recoverMissing: 'Download {count} missing items as a separate ZIP',
+        recoverMissing: 'Download missing media as a separate ZIP ({count})',
         dismiss: 'Dismiss ZIP result',
       },
       status: {
@@ -158,9 +160,9 @@ export const en: LanguageStrings = {
       },
       part: {
         t: 'Partial Failure',
-        b: 'Failed to download {count} items.',
+        b: 'Failed downloads ({count}).',
         resourceLimit:
-          'The ZIP includes {count} files; {failed} files were left out. The download memory limit was reached. Wait for active downloads to finish. If none are active and the limit remains, reload this page. Then retry with fewer files.',
+          'In the ZIP ({count}) · Left out ({failed}). The download memory limit was reached. Wait for active downloads to finish. If none are active and the limit remains, reload this page. Then retry with fewer files.',
       },
       noMedia: 'No media item selected. Please re-open the gallery and try again.',
       zipFail: 'Failed to save ZIP file',

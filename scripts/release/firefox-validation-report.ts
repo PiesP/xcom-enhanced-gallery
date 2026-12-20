@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 export const LINTER_VERSION = '10.18.0';
+// Reviewed against the 47 browser-parsed stock templates. This binds every
+// descriptor, its import/clone mode and its multiplicity in the final IIFE.
+export const NATIVE_TEMPLATE_CORPUS =
+  '4885fd4792d95a882bf06378a7589b37a81023bb900f97cab35e61bfaff5dc3f';
 export const FINAL_FIREFOX_ZIP = 'release-bundle/release/xcom-enhanced-gallery-firefox.zip';
 
 const STATIC_HTML_FLOW =
@@ -39,7 +43,7 @@ export type LinterResult = {
 export function assessLinterResult(
   result: LinterResult,
   version: string,
-  sink: { line: number; column: number }
+  sink: { line: number; column: number } | null
 ): void {
   if (
     result.metadata?.version !== version ||
@@ -57,6 +61,12 @@ export function assessLinterResult(
   }
   if (result.notices.length !== 0) {
     throw new Error('Unreviewed addons-linter notice');
+  }
+  if (sink === null) {
+    if (result.warnings.length) {
+      throw new Error('Unreviewed native-template linter warning');
+    }
+    return;
   }
   if (result.warnings.length !== 1) {
     throw new Error('Unreviewed addons-linter warning count');
@@ -88,6 +98,7 @@ type Report = {
     line?: unknown;
     column?: unknown;
     directCalls?: unknown;
+    corpus?: unknown;
   };
 };
 
@@ -119,6 +130,17 @@ export function verifyFinalFirefoxHandoff(root: string, sourceSha: string, versi
     );
   }
   const disposition = report.disposition;
+  if (disposition?.code === 'NATIVE_STATIC_TEMPLATES') {
+    if (
+      disposition.file !== 'content.js' ||
+      disposition.corpus !== NATIVE_TEMPLATE_CORPUS ||
+      disposition.directCalls !== 47
+    ) {
+      throw new Error('Native Firefox template proof is missing or changed');
+    }
+    assessLinterResult(raw, version, null);
+    return;
+  }
   if (
     disposition?.code !== 'UNSAFE_VAR_ASSIGNMENT' ||
     disposition.file !== 'content.js' ||

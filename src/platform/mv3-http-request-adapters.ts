@@ -36,6 +36,8 @@ class HttpBodyReadError extends Error {
 }
 
 export class MV3HttpRequestAdapter implements HttpRequestAdapter {
+  readonly nativeBoundedBlob = true;
+
   request(details: HttpRequestDetails): HttpRequestControl {
     // SSRF prevention: validate URL before making the request (M1)
     if (!isAllowedUrl(details.url)) {
@@ -222,9 +224,8 @@ export class MV3HttpRequestAdapter implements HttpRequestAdapter {
       response: responseBody,
       readable: true,
       ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-      // L1: Only stringify for text responses; return empty string for binary types
       responseText:
-        responseType === 'text' || responseType === 'json' || responseType === undefined
+        responseType === 'text' || (responseType === 'json' && !details.parsedJsonOnly)
           ? typeof responseBody === 'string'
             ? responseBody
             : JSON.stringify(responseBody)

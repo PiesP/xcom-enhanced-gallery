@@ -217,38 +217,72 @@ describe('MV3HttpRequestAdapter', () => {
     }
   );
 
-  it('keeps caller abort as cancellation after headers', async () => {
+  it.each(['text', 'json'] as const)(
+    'keeps caller abort as cancellation after headers for %s',
+    async (responseType) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((_url: string, init?: RequestInit) =>
+          Promise.resolve(stalledResponse(429, init?.signal))
+        )
+      );
+      const onload = vi.fn();
+      const onerror = vi.fn();
+      const ontimeout = vi.fn();
+      let control: ReturnType<MV3HttpRequestAdapter['request']> | undefined;
+      const pending = new Promise<HttpRequestResponse>((resolve) => {
+        control = new MV3HttpRequestAdapter().request({
+          url: ALLOWED_URL,
+          responseType,
+          ...(responseType === 'json' ? { parsedJsonOnly: true } : {}),
+          onload,
+          onerror,
+          ontimeout,
+          onabort: resolve,
+        });
+      });
+      await Promise.resolve();
+      control?.abort();
+      await expect(pending).resolves.toMatchObject({
+        status: 429,
+        retryAfterMs: 6_000,
+        readable: false,
+        errorCategory: 'abort',
+      });
+      expect(onload).not.toHaveBeenCalled();
+      expect(onerror).not.toHaveBeenCalled();
+      expect(ontimeout).not.toHaveBeenCalled();
+    }
+  );
+
+  it('retains the byte limit and retry metadata when the JSON snapshot is omitted', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn((_url: string, init?: RequestInit) =>
-        Promise.resolve(stalledResponse(429, init?.signal))
+      vi.fn(
+        async () =>
+          new Response('{"x":1}', {
+            status: 429,
+            headers: { 'content-length': '1', 'retry-after': '6' },
+          })
       )
     );
-    const onload = vi.fn();
-    const onerror = vi.fn();
-    const ontimeout = vi.fn();
-    let control: ReturnType<MV3HttpRequestAdapter['request']> | undefined;
-    const pending = new Promise<HttpRequestResponse>((resolve) => {
-      control = new MV3HttpRequestAdapter().request({
+    const response = await new Promise<HttpRequestResponse>((resolve, reject) => {
+      new MV3HttpRequestAdapter().request({
         url: ALLOWED_URL,
-        responseType: 'text',
-        onload,
-        onerror,
-        ontimeout,
-        onabort: resolve,
+        responseType: 'json',
+        parsedJsonOnly: true,
+        maxResponseBytes: 6,
+        onload: reject,
+        onerror: resolve,
       });
     });
-    await Promise.resolve();
-    control?.abort();
-    await expect(pending).resolves.toMatchObject({
+    expect(response).toMatchObject({
       status: 429,
-      retryAfterMs: 6_000,
       readable: false,
-      errorCategory: 'abort',
+      retryAfterMs: 6_000,
+      errorCategory: 'resource_limit',
+      responseText: '',
     });
-    expect(onload).not.toHaveBeenCalled();
-    expect(onerror).not.toHaveBeenCalled();
-    expect(ontimeout).not.toHaveBeenCalled();
   });
 
   it('keeps status and Retry-After when JSON cannot be read', async () => {
@@ -550,6 +584,104 @@ describe('MV3HttpRequestAdapter', () => {
       ALLOWED_URL,
       expect.objectContaining({ method: 'POST', body: form })
     );
+  });
+
+  it.each([
+    ['{"id":19}', { id: 19 }, '{"id":19}'],
+    ['"title"', 'title', 'title'],
+    ['null', null, 'null'],
+    ['\uFEFF"한글"', '한글', '한글'],
+  ] as const)(
+    'preserves the raw JSON snapshot and supports parsed-only requests for %s',
+    async (json, parsed, snapshot) => {
+      const padded = new TextEncoder().encode('!' + json + '!');
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(padded.subarray(1, -1));
+                  controller.close();
+                },
+              })
+            )
+        )
+      );
+      const serialize = vi.spyOn(JSON, 'stringify');
+      for (const parsedJsonOnly of [undefined, false, true]) {
+        const result = await new Promise<HttpRequestResponse>((resolve, reject) => {
+          new MV3HttpRequestAdapter().request({
+            url: ALLOWED_URL,
+            responseType: 'json',
+            maxResponseBytes: padded.length - 2,
+            ...(parsedJsonOnly === undefined ? {} : { parsedJsonOnly }),
+            onload: resolve,
+            onerror: reject,
+          });
+        });
+        if (parsed !== null && typeof parsed === 'object') {
+          const snapshots = serialize.mock.calls.filter(([value]) => value === result.response);
+          expect(snapshots).toHaveLength(parsedJsonOnly ? 0 : 1);
+        }
+        expect(result.response).toEqual(parsed);
+        expect(result.responseText).toBe(parsedJsonOnly ? '' : snapshot);
+        expect(result.readable).toBe(true);
+      }
+    }
+  );
+
+  it.each(['', '{"ok":true}!', '{"incomplete"'])(
+    'rejects malformed bounded JSON %j',
+    async (body) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => new Response(body))
+      );
+      const result = await new Promise<HttpRequestResponse>((resolve, reject) => {
+        new MV3HttpRequestAdapter().request({
+          url: ALLOWED_URL,
+          responseType: 'json',
+          parsedJsonOnly: true,
+          maxResponseBytes: 64,
+          onload: reject,
+          onerror: resolve,
+        });
+      });
+      expect(result.errorCategory).toBe('unreadable');
+    }
+  );
+
+  it('decodes JSON containing a multibyte character across chunk boundaries', async () => {
+    const bytes = new TextEncoder().encode('"한"');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(bytes.subarray(0, 2));
+                controller.enqueue(bytes.subarray(2));
+                controller.close();
+              },
+            })
+          )
+      )
+    );
+    const result = await new Promise<HttpRequestResponse>((resolve, reject) => {
+      new MV3HttpRequestAdapter().request({
+        url: ALLOWED_URL,
+        responseType: 'json',
+        parsedJsonOnly: true,
+        maxResponseBytes: bytes.length,
+        onload: resolve,
+        onerror: reject,
+      });
+    });
+    expect(result.response).toBe('한');
+    expect(result.responseText).toBe('');
   });
 
   it('returns a stream without buffering it as text', async () => {
