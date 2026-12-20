@@ -2112,6 +2112,75 @@ describe('background native archive handoff', () => {
     }
   });
 
+  it.each([
+    'unique',
+    'ambiguous',
+    'wrong URL',
+    'wrong extension',
+    'lookup error',
+    'unmarked',
+  ] as const)('handles Stop before the archive allocation returns its ID (%s)', async (match) => {
+    vi.stubGlobal('location', {
+      protocol: match === 'unmarked' ? 'moz-extension:' : 'chrome-extension:',
+    });
+    const requestId = freshRequestId();
+    const allocation = deferred<number>();
+    state.download.mockReturnValueOnce(allocation.promise);
+    const start = sendMessage(request(requestId), owner);
+    try {
+      await vi.waitFor(() => expect(state.download).toHaveBeenCalledOnce());
+      const url = state.download.mock.calls[0]![0].url as string;
+      if (match === 'unmarked') {
+        expect(url).toBe(objectUrl);
+      } else {
+        expect(url).toMatch(/#xeg-archive-[a-f0-9-]{36}$/);
+      }
+      const native = { id: 1318, url, byExtensionId: owner.id, state: 'in_progress', error: '' };
+      state.searchDownload.mockImplementation(async () => {
+        if (match === 'lookup error') {
+          throw new Error('unavailable');
+        }
+        if (match === 'wrong extension') {
+          return [{ ...native, byExtensionId: 'other' }];
+        }
+        if (match === 'wrong URL') {
+          return [{ ...native, url: url.replace('blob:', 'blob:other-') }];
+        }
+        if (match === 'ambiguous') {
+          return [native, { ...native, id: 1319 }];
+        }
+        return [native];
+      });
+      state.cancelDownload.mockImplementation(async () => {
+        native.state = 'interrupted';
+        native.error = 'USER_CANCELED';
+      });
+      await sendMessage(status(requestId, true), peer);
+      await sendMessage(status(requestId, false), owner);
+      expect(state.searchDownload).not.toHaveBeenCalled();
+      expect(await sendMessage(status(requestId, true), owner)).toMatchObject({
+        data: { status: 'unknown' },
+      });
+      if (match === 'unmarked') {
+        expect(state.searchDownload).not.toHaveBeenCalled();
+      }
+      if (match === 'unique') {
+        expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(native.id);
+      } else {
+        expect(state.cancelDownload).not.toHaveBeenCalled();
+      }
+      state.searchDownload.mockResolvedValue([native]);
+      allocation.resolve(native.id);
+      expect(await start).toMatchObject({ data: { status: 'cancelled', downloadId: native.id } });
+      expect(state.cancelDownload).toHaveBeenCalledExactlyOnceWith(native.id);
+      expect(state.download).toHaveBeenCalledOnce();
+    } finally {
+      allocation.resolve(1318);
+      await start;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('recovers the exact native ID after restart before binding without allocating again', async () => {
     const requestId = freshRequestId();
     const allocation = deferred<number>();

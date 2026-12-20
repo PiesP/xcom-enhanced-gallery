@@ -805,6 +805,18 @@ async function recoverClosedArchiveTerminals(): Promise<void> {
   }
 }
 
+function hasArchiveConflict(requestId: string, nonce: string, downloadId: number): boolean {
+  return (
+    downloadTracking.isFirefoxDownload(downloadId) ||
+    downloadTracking
+      .entries()
+      .some(
+        ([id, row]) =>
+          id !== requestId && (row.archiveNonce === nonce || row.downloadId === downloadId)
+      )
+  );
+}
+
 async function restoreArchiveDownload(
   requestId: string,
   record: PersistedDownloadRecord,
@@ -831,13 +843,7 @@ async function restoreArchiveDownload(
         !record.cancellationRequested ||
         downloadTracking.get(requestId) !== record ||
         downloadTracking.hasLiveAllocation(requestId) ||
-        downloadTracking
-          .entries()
-          .some(
-            ([id, row]) =>
-              id !== requestId &&
-              (row.archiveNonce === record.archiveNonce || row.downloadId === downloadId)
-          )
+        hasArchiveConflict(requestId, record.archiveNonce, downloadId)
       ) {
         return;
       }
@@ -953,6 +959,20 @@ async function inspectArchiveDownload(
     const nativeUrl = archiveNativeUrl(objectUrl, record.archiveNonce);
     let downloadId = record.downloadId;
     if (downloadId === undefined && downloadTracking.hasLiveAllocation(requestId)) {
+      // The browser may already be writing while downloads.download() is pending.
+      // Stop the uniquely marked transfer now. Only the allocator may bind its ID.
+      if (identity.cancelRequested && record.cancellationRequested && record.archiveNonce) {
+        const active = await findUnboundArchive(record);
+        if (
+          active?.state === 'in_progress' &&
+          active.url === nativeUrl &&
+          downloadTracking.get(requestId) === record &&
+          downloadTracking.hasLiveAllocation(requestId) &&
+          !hasArchiveConflict(requestId, record.archiveNonce, active.id)
+        ) {
+          await cancelArchiveDownload(active.id);
+        }
+      }
       return unknown;
     }
     const matches = (
