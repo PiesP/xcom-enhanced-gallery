@@ -382,10 +382,11 @@ Vite+ owns the Vite, Vitest, coverage, and core-tool versions. Dependabot keeps
 `vite`, `vitest`, `@vitest/*`, and `@voidzero-dev/vite-plus-core`. Security updates
 and alerts remain visible. For a Vite+ update, select an exact stable release
 published at least 24 hours earlier and set `VERSION` to that release. The
-current catalog pairs Vite+ and its managed Vite alias at 1.6.0 with Vitest,
-coverage and Browser Mode at 5.1.0. Update that whole set and the exact peer
-selectors together, then perform a fresh strict lockfile resolution and audit
-its complete graph before invoking the migrator. Follow the
+workspace catalog pins the Vite+ CLI and its managed Vite package separately.
+Read the loaded Vite version and verify its peer compatibility. Review Vitest,
+coverage and Browser Mode alongside the managed package, then perform a fresh
+strict lockfile resolution and audit its complete graph before invoking the
+migrator. Follow the
 [project upgrade guide](https://viteplus.dev/guide/upgrade-project): run
 `pnpm dlx --package="vite-plus@$VERSION" vp help migrate`, then
 `pnpm dlx --package="vite-plus@$VERSION" vp migrate --no-interactive --no-agent --no-editor --no-hooks`.
@@ -458,9 +459,9 @@ procedure when compiler or dependency output changes.
 
 Provenance first verifies that the tagged source declares every command the
 current release jobs invoke (`quality:coverage-owned`, `test:cov`, `build:e2e`,
-`test:e2e:all`, `build:all:ci` and `release:prepare`). Older tags without one
-of these public entrypoints fail before checkout jobs, with the missing names
-reported. Compatible tags retain their own pinned Node runtime and scripts.
+`test:e2e:all`, `build:all:ci`, `release:prepare` and `release:firefox-validate`).
+The provenance check reports missing commands and stops before checkout jobs
+run. Compatible tags retain their own pinned Node runtime and scripts.
 Defer replaying an immutable historical tag that selects an unremediated runtime
 until that runtime's trust behavior or an environment-specific mitigation is qualified. The current manifest pin
 does not change existing tags.
@@ -480,7 +481,9 @@ each version; the preparation script does not infer or inherit them.
 
 Keep changes focused and describe what changed, why it changed, and how it was
 validated. Update README or CHANGELOG content when user-visible behavior or
-release notes change.
+release notes change. The required `pr-gate/build` check validates a packaged
+Firefox ZIP from the routed production build and the checked-out source.
+See the [Firefox artifact validation reference](./docs/firefox-artifact-validation.md).
 
 By contributing, you agree that your changes are licensed under the
 [project license](./LICENSE).

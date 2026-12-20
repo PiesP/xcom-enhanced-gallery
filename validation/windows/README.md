@@ -55,8 +55,13 @@ for another, and none is a required CI lane.
    through its visible **Later** control, then
    recapture the still-pending permission prompt and make one guarded retry.
    It preserves the initial permission receipts and never invokes **Disable**.
+   Read-only native observation binds its receipt to the current attempt. Its
+   status records a bounded reason for profile or process admission, observer
+   launch or timeout, receipt validation, UIA, and prompt recognition failures.
    An independent manager permission probe records whether the permission was
-   actually granted or remains pending.
+   actually granted or remains pending. A pending result does not establish
+   that the user denied a prompt. A missing history API differs from a query
+   that completed with no matching downloads.
    Native completion and saved bytes require separate evidence.
    The fresh manager profile sets General > LogLevel to Info (60) through its
    options UI, and the manager-console receipt keeps only bounded known branch counts.
@@ -68,6 +73,17 @@ for another, and none is a required CI lane.
    observational and can finish as `unverified`. A separate ignored
    `inputs/live-acceptance.json` selector opts the installed extension into
    actual-site image navigation, downloads, settings, and status-navigation checks.
+
+For independent Tampermonkey Browser API download admission, stage the exclusive
+ignored `inputs/manager-download-preflight.json` selector with
+`{"scenario":"manager-download-preflight"}`. Use the ordinary prepared desktop
+Chrome userscript installation with the admitted manager directory and no public
+URLs. The owned profile imports one separately named, hash-verified probe through
+the manager UI. Its fixture checks the existing whitelist and effective
+permission, an empty native history baseline, and one JPEG with a
+manager-owned native ID, exact filename, and matching loopback and saved bytes.
+The fixture keeps Gallery acceptance separate and retains a receipt even when
+admission stops before the fixture action.
 
 The focused `inputs/live-photo-collection.json` route is separate from the
 2-4-item full actual-site selector. It declares one 20-photo owner or a requested
@@ -942,18 +958,18 @@ manager will download and apply updates automatically.
 
 ### Optional same-version artifact attribution
 
-To compare the public, older source, and current candidate Chrome extensions at
+To compare the public, older source, and historical candidate Chrome extensions at
 version 2.3.8, run the installed extension profile three times, each with a fresh
 owned browser profile and a separate evidence output directory. For one run,
 place `validation/windows/release-upgrade/same-version-input.json` beside exactly
 one declared extension directory. The `role` is `public`, `stale`, or `candidate`;
 their paths are fixed in `release-upgrade/source.ts`. The two copied historical
-directories and input are ignored by Git. The current build supplies
-`dist-extension` for `candidate`.
+directories and input are ignored by Git. Use the historical candidate checkout that reproduces the pinned
+2.3.8 inventory in `dist-extension`. Later builds cannot substitute for it.
 
 The input has schema 1, `role`, `version: "2.3.8"`, exact `sourceSha` and
 `coreSha`, and `extension: { path, inventorySha256, contentSha256 }`. Set the
-candidate `sourceSha` to the current clean checkout commit recorded in the
+candidate `sourceSha` to the historical clean checkout commit recorded in the
 Windows bundle. Use `extensionInventorySha256(path)` for its inventory. The
 parser fixes the public and stale source, core, content and inventory hashes,
 and pins the candidate's complete inventory and content hash to the maintained

@@ -19,8 +19,11 @@ import {
 } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { verifyStoredZip } from './download-memory.ts';
 import { startExtensionNativeFixtureLoopback } from './extension-native-loopback.ts';
 import { startFirefoxNativeProxy } from './firefox-native-proxy.ts';
+import { expectedFirefoxZip, firefoxZipUrl, startFirefoxZipFixture } from './firefox-native-zip.ts';
 import {
   firefoxNativeKey,
   prepareFirefoxNativeUiImages,
@@ -77,6 +80,7 @@ type DownloadItem = {
   error?: string;
   bytesReceived?: number;
   totalBytes?: number;
+  exists?: boolean;
   mime?: string;
 };
 
@@ -573,6 +577,119 @@ function errorText(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 }
 
+async function verifyNativeZip(
+  session: FirefoxSession,
+  fixture: Awaited<ReturnType<typeof startFirefoxZipFixture>>,
+  downloads: string,
+  diagnosticUrl: string,
+  extensionId: string
+) {
+  assert.deepEqual((await readDownloads(session, diagnosticUrl)).items, []);
+  await session.navigate(firefoxZipUrl);
+  await session.waitFor(
+    "document.documentElement.getAttribute('data-xeg-gallery-ready') === 'true'",
+    'installed gallery on the ZIP fixture'
+  );
+  await click(session, '#original-video');
+  await session.waitFor(
+    'Boolean(document.querySelector(\'#xeg-toolbar-counter[data-total="3"]\'))',
+    'gallery with exactly three videos'
+  );
+  await session.waitFor(
+    `(() => {
+    const video = document.querySelector('[data-xeg-gallery-container] [data-media-active=true] video, [data-xeg-gallery-container] video[data-media-active=true]');
+    if (!(video instanceof HTMLVideoElement) || video.readyState < 1 || !video.videoWidth) return false;
+    video.pause();
+    return video.paused;
+  })()`,
+    'real Firefox video metadata'
+  );
+  const button = 'button[aria-label="Download 3 shown files as ZIP"]';
+  await session.evaluateJson(`(() => {
+    const button = document.querySelector(${JSON.stringify(button)});
+    if (!button) throw new Error('Missing installed ZIP button');
+    window.__xegTrustedZipClick = false;
+    button.addEventListener('click', event => { window.__xegTrustedZipClick = event.isTrusted; }, { once: true, capture: true });
+    return true;
+  })()`);
+  const mark = fixture.mark();
+  await click(session, button);
+  assert.equal(await session.evaluateJson('window.__xegTrustedZipClick'), true);
+  await session.waitFor(
+    `(() => {
+    const result = document.querySelector('[data-gallery-element="bulk-download-outcome"]');
+    return result?.querySelector('strong')?.textContent?.trim() === 'ZIP handed off to browser'
+      && /includes 3; left out 0/i.test(result.textContent ?? '');
+  })()`,
+    'successful ZIP handoff for all three items',
+    55_000
+  );
+
+  let native: DownloadItem | undefined;
+  const until = Date.now() + 45_000;
+  while (Date.now() < until) {
+    const { items } = await readDownloads(session, diagnosticUrl);
+    assert(items.length <= 1, 'More than one native ZIP download');
+    native = items[0];
+    if (native?.state === 'complete') {
+      break;
+    }
+    assert(!native?.error, 'Native ZIP reported an error');
+    await delay(300);
+  }
+  assert(native && Number.isSafeInteger(native.id) && native.id > 0);
+  assert.equal(native.state, 'complete');
+  assert.equal(native.exists, true);
+  assert.equal(native.byExtensionId, extensionId);
+  assert(
+    native.url.startsWith('blob:' + 'moz-extension://' + new URL(diagnosticUrl).hostname + '/')
+  );
+  // Firefox can report a trailing bytesReceived update after the terminal state.
+  assert.equal(native.totalBytes, expectedFirefoxZip.bytes);
+  assert.equal(basename(native.filename), expectedFirefoxZip.name);
+  const { bytes } = await readOwnedNativeBytes(
+    downloads,
+    native.filename,
+    expectedFirefoxZip.bytes
+  );
+  assert.equal(digest(bytes), expectedFirefoxZip.sha256);
+  const { entries } = verifyStoredZip(bytes, fixture.items);
+  assert.deepEqual(
+    entries.map(({ filename }) => filename),
+    fixture.items.map(({ filename }) => filename)
+  );
+  const originals = fixture
+    .since(mark)
+    .filter((event) => event.kind === 'original' && event.method === 'GET' && event.status === 200);
+  assert.deepEqual(
+    originals.map(({ path, bytes, sha256, framing, result }) => ({
+      path,
+      bytes,
+      sha256,
+      framing,
+      result,
+    })),
+    fixture.items.map((item, i) => ({
+      path: item.path,
+      bytes: item.bytes.length,
+      sha256: item.sha256,
+      framing: ['chunked', 'gzip', 'fixed'][i],
+      result: 'served',
+    }))
+  );
+  assert.equal(fixture.snapshot().overflow, false);
+  return {
+    trustedClick: true,
+    nativeId: native.id,
+    owner: native.byExtensionId,
+    state: native.state,
+    exists: native.exists,
+    archive: expectedFirefoxZip,
+    entries,
+    originals,
+  };
+}
+
 export async function validateFirefoxSelectors(root: string) {
   const inputDirectory = join(root, 'validation/windows/inputs');
   const names = await readdir(inputDirectory).catch((error: NodeJS.ErrnoException) => {
@@ -588,10 +705,12 @@ export async function validateFirefoxSelectors(root: string) {
   }
   const name = selectors[0];
   assert(
-    name === 'attachment-filenames.json' || name === 'native-browser-ui.json',
+    name === 'attachment-filenames.json' ||
+      name === 'native-browser-ui.json' ||
+      name === 'native-zip.json',
     'Firefox acceptance does not implement this selector'
   );
-  const scenario = name === 'native-browser-ui.json' ? 'native-browser-ui' : 'attachment-filenames';
+  const scenario = name.slice(0, -'.json'.length);
   const selector: unknown = JSON.parse(await readFile(join(inputDirectory, name), 'utf8'));
   const scrollbarTakeover =
     scenario === 'native-browser-ui' &&
@@ -684,32 +803,45 @@ export async function runFirefoxInstallation({
   let session: FirefoxSession | undefined;
   let extensionId: string | undefined;
   let nativeLoopback: Awaited<ReturnType<typeof startExtensionNativeFixtureLoopback>> | undefined;
+  let zipFixture: Awaited<ReturnType<typeof startFirefoxZipFixture>> | undefined;
   let nativeProxy: Awaited<ReturnType<typeof startFirefoxNativeProxy>> | undefined;
   let intercept: Awaited<ReturnType<typeof installFixtureIntercept>> | undefined;
   let fixtureNetwork: Awaited<ReturnType<typeof installFixtureIntercept>> | undefined;
   const errors: string[] = [];
   const cleanup = receipt.cleanup as Record<string, unknown>;
   try {
-    nativeLoopback = await startExtensionNativeFixtureLoopback(
-      join(root, 'validation/windows/userscript-fixture-certificate.ps1')
-    );
-    const unusedVideo = Buffer.from('unreachable Firefox fixture video');
-    nativeLoopback.setPayloads(
-      [image, image, image],
-      Object.fromEntries(
-        ['quote-one', 'quote-two', 'linked-four', 'quote-three', 'nested-c'].map((name) => [
-          name,
-          unusedVideo,
-        ])
-      )
-    );
-    nativeProxy = await startFirefoxNativeProxy(nativeLoopback.port);
+    if (selector === 'native-zip') {
+      assert.equal(headless, false, 'Native ZIP requires desktop Firefox');
+      zipFixture = await startFirefoxZipFixture(root);
+      receipt.fixture = { url: firefoxZipUrl, expected: expectedFirefoxZip };
+    } else {
+      nativeLoopback = await startExtensionNativeFixtureLoopback(
+        join(root, 'validation/windows/userscript-fixture-certificate.ps1')
+      );
+      const unusedVideo = Buffer.from('unreachable Firefox fixture video');
+      nativeLoopback.setPayloads(
+        [image, image, image],
+        Object.fromEntries(
+          ['quote-one', 'quote-two', 'linked-four', 'quote-three', 'nested-c'].map((name) => [
+            name,
+            unusedVideo,
+          ])
+        )
+      );
+    }
+    const loopback = zipFixture ?? nativeLoopback;
+    assert(loopback, 'Missing Firefox fixture transport');
+    nativeProxy = await startFirefoxNativeProxy(loopback.port, Boolean(zipFixture));
     receipt.fixtureTransport = {
       kind: 'task-owned-connect-proxy-to-https-loopback',
       proxyPort: nativeProxy.port,
-      nativePort: nativeLoopback.port,
-      allowedAuthorities: ['x.com:443', 'pbs.twimg.com:443'],
-      certificateSpkiSha256: nativeLoopback.spkiSha256,
+      nativePort: loopback.port,
+      allowedAuthorities: [
+        'x.com:443',
+        'pbs.twimg.com:443',
+        ...(zipFixture ? ['video.twimg.com:443'] : []),
+      ],
+      certificateSpkiSha256: loopback.spkiSha256,
       certificateScope: 'one-run-BiDi-acceptInsecureCerts',
     };
     session = await firefox.launch({
@@ -723,6 +855,9 @@ export async function runFirefoxInstallation({
         'browser.download.folderList': 2,
         'browser.download.useDownloadDir': true,
         'browser.download.always_ask_before_handling_new_types': false,
+        ...(zipFixture
+          ? { 'browser.helperApps.neverAsk.saveToDisk': 'application/zip,application/octet-stream' }
+          : {}),
         'intl.accept_languages': 'en-US,en',
         'extensions.webextensions.uuids': JSON.stringify({ [EXTENSION_ID]: uuid }),
         'network.proxy.type': 1,
@@ -759,11 +894,24 @@ export async function runFirefoxInstallation({
             images: await prepareFirefoxNativeUiImages(session, scrollbarTakeover),
           }
         : undefined;
-    intercept = await installFixtureIntercept(session, fixture, image, experience);
-    fixtureNetwork = intercept;
+    if (!zipFixture) {
+      intercept = await installFixtureIntercept(session, fixture, image, experience);
+      fixtureNetwork = intercept;
+    }
     extensionId = await session.installExtension(prepared.copy);
     assert.equal(extensionId, EXTENSION_ID, 'Installed Firefox extension ID mismatch');
-    if (selector === 'native-browser-ui') {
+    if (zipFixture) {
+      receipt.nativeZip = await verifyNativeZip(
+        session,
+        zipFixture,
+        downloads,
+        diagnosticUrl,
+        extensionId
+      );
+      cleanup.fixtureIntercept = 'not-requested';
+      receipt.status = 'passed';
+    } else if (selector === 'native-browser-ui') {
+      assert(intercept);
       assert(experience, 'Firefox UI fixture was not prepared');
       if (scrollbarTakeover) {
         experience.html = experience.html.replace('height="900"', 'height="6000"');
@@ -898,6 +1046,7 @@ export async function runFirefoxInstallation({
       intercept = undefined;
       receipt.status = 'passed';
     } else {
+      assert(intercept && nativeLoopback);
       let previous = await readDownloads(session, diagnosticUrl);
       const capability = receipt.capability as Record<string, unknown>;
       capability.onDeterminingFilename = previous.determiningFilename;
@@ -1100,9 +1249,10 @@ export async function runFirefoxInstallation({
       }
     }
   } finally {
-    if (nativeProxy && nativeLoopback) {
+    const loopback = zipFixture ?? nativeLoopback;
+    if (nativeProxy && loopback) {
       (receipt.fixtureTransport as Record<string, unknown>).proxy = nativeProxy.snapshot();
-      (receipt.fixtureTransport as Record<string, unknown>).https = nativeLoopback.snapshot();
+      (receipt.fixtureTransport as Record<string, unknown>).https = loopback.snapshot();
     }
     if (fixtureNetwork) {
       receipt.requests = fixtureNetwork.requests;
@@ -1149,18 +1299,18 @@ export async function runFirefoxInstallation({
         cleanup.nativeProxy = 'failed';
       }
     }
-    if (nativeLoopback) {
+    if (loopback) {
       try {
-        await nativeLoopback.close();
+        await loopback.close();
         cleanup.nativeHttps = 'closed';
       } catch (error) {
         errors.push(`native HTTPS cleanup: ${errorText(error)}`);
         cleanup.nativeHttps = 'failed';
       }
     }
-    if (nativeProxy && nativeLoopback) {
+    if (nativeProxy && loopback) {
       cleanup.nativeProxyAfter = nativeProxy.snapshot();
-      cleanup.nativeHttpsAfter = nativeLoopback.snapshot();
+      cleanup.nativeHttpsAfter = loopback.snapshot();
     }
     try {
       assert((await readFile(sentinel)).equals(sentinelBytes));
@@ -1195,21 +1345,61 @@ export async function runFirefoxInstallation({
         assert((await lstat(downloads)).isDirectory(), 'Native directory was replaced');
         const files = await readdir(downloads);
         assert(files.length <= 16, 'Native directory contains too many files to retain safely');
-        const originals: Array<{ name: string; bytes: number; sha256: string; retained: string }> =
-          [];
-        for (const [index, name] of files.entries()) {
-          if (name === basename(sentinel)) {
-            continue;
-          }
-          const path = join(downloads, name);
-          const { bytes } = await readOwnedNativeBytes(downloads, path, 20_000_000);
-          const retained = `firefox-original-${index}.bin`;
-          await writeFile(join(output, retained), bytes, { flag: 'wx' });
+        const nativeFiles = files.filter((name) => name !== basename(sentinel));
+        if (zipFixture) {
+          const sizes = await Promise.all(nativeFiles.map((name) => lstat(join(downloads, name))));
           assert(
-            (await readFile(join(output, retained))).equals(bytes),
-            'Original failure retention changed bytes'
+            sizes.every((file) => file.isFile()),
+            'Native ZIP output contains a non-file'
           );
-          originals.push({ name, bytes: bytes.length, sha256: digest(bytes), retained });
+          assert(
+            sizes.reduce((total, file) => total + file.size, 0) <= expectedFirefoxZip.bytes,
+            'Native ZIP retention exceeds its registered aggregate bound'
+          );
+          if (receipt.status === 'passed') {
+            assert.deepEqual(nativeFiles, [expectedFirefoxZip.name]);
+          }
+        }
+        const originals: Array<{
+          name: string;
+          bytes: number;
+          sha256: string;
+          retained?: string;
+          parts?: Array<{ file: string; bytes: number; sha256: string }>;
+        }> = [];
+        for (const [index, name] of nativeFiles.entries()) {
+          const path = join(downloads, name);
+          const { bytes } = await readOwnedNativeBytes(
+            downloads,
+            path,
+            zipFixture ? expectedFirefoxZip.bytes : 20_000_000
+          );
+          const original = { name, bytes: bytes.length, sha256: digest(bytes) };
+          if (zipFixture) {
+            if (receipt.status === 'passed') {
+              assert.equal(original.sha256, expectedFirefoxZip.sha256);
+            }
+            // Keep each output below the controller's 64 MiB per-file cap.
+            const partBytes = 32 * 1024 * 1024;
+            const parts: Array<{ file: string; bytes: number; sha256: string }> = [];
+            for (let start = 0; start < bytes.length; start += partBytes) {
+              const part = bytes.subarray(start, start + partBytes);
+              const file = 'firefox-original-' + index + '-part-' + parts.length + '.bin';
+              const retained = join(output, file);
+              await writeFile(retained, part, { flag: 'wx' });
+              assert((await readFile(retained)).equals(part), 'Native archive part changed');
+              parts.push({ file, bytes: part.length, sha256: digest(part) });
+            }
+            originals.push({ ...original, parts });
+          } else {
+            const retained = 'firefox-original-' + files.indexOf(name) + '.bin';
+            await writeFile(join(output, retained), bytes, { flag: 'wx' });
+            assert(
+              (await readFile(join(output, retained))).equals(bytes),
+              'Original failure retention changed bytes'
+            );
+            originals.push({ ...original, retained });
+          }
         }
         cleanup.originals = originals;
         assert((await readFile(sentinel)).equals(sentinelBytes), 'Sentinel changed during cleanup');

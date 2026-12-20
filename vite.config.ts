@@ -231,6 +231,7 @@ export default defineConfig(({ mode }): UserConfig => {
           {
             files: ['src/**/*.{ts,tsx}'],
             rules: {
+              'typescript/explicit-module-boundary-types': 'error',
               'typescript/no-non-null-assertion': 'error',
               'no-restricted-imports': [
                 'error',

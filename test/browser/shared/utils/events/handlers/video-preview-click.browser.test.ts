@@ -19,7 +19,7 @@ describe('video preview event routing', () => {
   it('does not classify ordinary photo interstitials as video under block-all', () => {
     settings.mode = 'block-all';
     document.body.innerHTML =
-      '<article><div data-testid="tweetPhoto"><div data-testid="previewInterstitial"><img id="photo" src="https://pbs.twimg.com/media/ordinary.jpg"></div></div></article>';
+      '<article><a href="/example/status/101"><time>Post</time></a><div data-testid="tweetPhoto"><div data-testid="previewInterstitial"><img id="photo" src="https://pbs.twimg.com/media/ordinary.jpg"></div></div></article>';
     const onMediaClick = vi.fn(async () => undefined);
     const capture = (event: MouseEvent): void => {
       void handleMediaClick(

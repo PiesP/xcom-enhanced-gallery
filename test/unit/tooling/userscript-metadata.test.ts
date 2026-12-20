@@ -12,8 +12,8 @@ import { solidPreset } from '../../../tooling/vite/presets/solid.ts';
 import {
   DISTRIBUTION_NOTICE_PATHS,
   readDistributionNotices,
-  readRegularNoticeFile,
 } from '../../../tooling/vite/utils/distribution-licenses.ts';
+import { readRegularFile } from '../../../tooling/vite/utils/read-regular-file.ts';
 import {
   generateMetaOnlyHeader,
   generateUserscriptHeader,
@@ -46,12 +46,13 @@ describe('userscript release metadata provenance', () => {
     try {
       process.env.VP_RESOLVING_CONFIG_METADATA = '1';
       const metadata = solidPreset({ isDev: false, cssClassNamePattern: 'xg-test' });
+      expect(metadata.dev).toMatchObject({ sourcemap: { css: false } });
       expect(metadata.plugins).toEqual([]);
       expect(metadata.css).toMatchObject({ modules: { generateScopedName: 'xg-test' } });
 
       delete process.env.VP_RESOLVING_CONFIG_METADATA;
       const build = solidPreset({ isDev: true, cssClassNamePattern: 'dev-test' });
-      expect(build.css?.devSourcemap).toBe(true);
+      expect(build.dev).toMatchObject({ sourcemap: { css: true } });
       const pluginGroup = await build.plugins?.[0];
       expect(pluginGroup).toEqual(
         expect.arrayContaining([expect.objectContaining({ name: 'solid' })])
@@ -102,12 +103,12 @@ describe('userscript release metadata provenance', () => {
     try {
       const source = join(root, 'LICENSE');
       copyFileSync(join(projectRoot, 'LICENSE'), source);
-      expect(readRegularNoticeFile(source)).toEqual(readFileSync(join(projectRoot, 'LICENSE')));
-      expect(() => readRegularNoticeFile(root)).toThrow();
+      expect(readRegularFile(source)).toEqual(readFileSync(join(projectRoot, 'LICENSE')));
+      expect(() => readRegularFile(root)).toThrow();
       if (process.platform !== 'win32') {
         const linked = join(root, 'linked');
         symlinkSync(source, linked);
-        expect(() => readRegularNoticeFile(linked)).toThrow();
+        expect(() => readRegularFile(linked)).toThrow();
       }
       expect(() => readDistributionNotices(root)).toThrow(/NOTICE\.md.*missing or invalid/u);
     } finally {

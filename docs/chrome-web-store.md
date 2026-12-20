@@ -14,9 +14,13 @@ and the public [v2.3.8 Chrome ZIP](https://github.com/PiesP/xcom-enhanced-galler
 `846be500bc2b2a8f99ed674304f3df60370777a5c07790af1a96b0e94da13356`.
 Release `metadata.json` identifies build source
 `8a410efb02837933f8e4798ddcc2501b502c4005`, also the `v2.3.8` tag target.
-The packaged manifest matches [the source manifest](../extension/manifest.json).
+The packaged manifest matches [the v2.3.8 source manifest](https://github.com/PiesP/xcom-enhanced-gallery/blob/8a410efb02837933f8e4798ddcc2501b502c4005/extension/manifest.json).
 This review inspected source and package bytes; it did not perform a new
 installed-browser test or inspect a signed-in store dashboard.
+
+Current Chrome builds name the background module using the SHA-256 digest
+of its emitted bytes. Check the packaged manifest and that exact file when
+reviewing a new build. The fixed name below describes the reviewed v2.3.8 ZIP.
 
 Before submitting a different ZIP, recheck its identity and these declarations
 whenever permissions, storage, network behavior or functionality change. GitHub
@@ -65,7 +69,7 @@ Save user-selected X/Twitter media and locally generated ZIP archives through th
 ### Permission: storage
 
 ```text
-Keep theme, language, gallery and playback preferences in local extension storage. Also keep download recovery records: request/download IDs, cancellation state and, for direct saves, originating tab ID, media-URL hash, timestamps and terminal state. These records reconcile downloads after background-worker restarts; they are not analytics or sync storage.
+Keep theme, language, gallery and playback preferences in local extension storage. Keep request and download IDs and cancellation state for recovery after background restarts. Direct and ZIP saves also retain the originating tab ID, a hash of the media or Blob URL, timestamps and terminal state. A direct save can include the requested filename and a ZIP can include a random archive identifier. These records remain local to the extension.
 ```
 
 ### Permission: notifications
@@ -92,7 +96,7 @@ Select **No, I am not using remote code** for the checked package. If an
 explanation is requested:
 
 ```text
-All executable extension code is bundled in the submitted package, including content.js, background.js and local ZIP assembly code. The extension retrieves X/Twitter JSON metadata and image/video data, not remote JavaScript or WebAssembly to execute. It does not download executable updates outside the browser's extension update mechanism.
+All executable extension code is bundled in the submitted package, including content.js, the local background worker and ZIP assembly code. The extension retrieves X/Twitter JSON metadata and image/video data, not remote JavaScript or WebAssembly to execute. It does not download executable updates outside the browser's extension update mechanism.
 ```
 
 The checked ZIP's executable files are `content.js` and `background.js`; its
