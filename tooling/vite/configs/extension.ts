@@ -47,7 +47,9 @@ function extensionPlugins(): Plugin[] {
   ];
 }
 
-function sharedConfig(): Pick<UserConfig, 'define' | 'logLevel' | 'resolve' | 'root'> {
+function sharedConfig(
+  browser: ExtensionBrowser
+): Pick<UserConfig, 'define' | 'logLevel' | 'resolve' | 'root'> {
   const version = getVersionFromPackageJson();
   if (!version) {
     throw new Error('package.json does not define a valid version.');
@@ -60,6 +62,7 @@ function sharedConfig(): Pick<UserConfig, 'define' | 'logLevel' | 'resolve' | 'r
     },
     define: {
       __DEV__: JSON.stringify(false),
+      __FIREFOX_EXTENSION__: JSON.stringify(browser === 'firefox'),
       __VERSION__: JSON.stringify(version),
     },
     logLevel: 'warn',
@@ -82,7 +85,7 @@ export function extensionBackgroundConfig(browser: ExtensionBrowser): UserConfig
   }
 
   return {
-    ...sharedConfig(),
+    ...sharedConfig(browser),
     plugins,
     build: {
       outDir: target.outDir,
@@ -110,7 +113,7 @@ export function extensionContentConfig(browser: ExtensionBrowser): UserConfig {
   const target = targets[browser];
 
   return {
-    ...sharedConfig(),
+    ...sharedConfig(browser),
     plugins: [
       ...extensionPlugins(),
       cssInlinePlugin(),
