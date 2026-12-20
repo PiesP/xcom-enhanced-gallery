@@ -145,8 +145,7 @@ function createMediaInfoFromAPI(
  */
 export function convertAPIMediaToMediaInfo(
   apiMedias: TweetMediaEntry[],
-  tweetInfo: TweetInfo,
-  _tweetTextContent?: string | undefined
+  tweetInfo: TweetInfo
 ): MediaInfo[] {
   const mediaItems: MediaInfo[] = [];
 

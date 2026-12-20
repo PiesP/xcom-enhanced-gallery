@@ -639,34 +639,43 @@ describe('createDownloadHandler bulk resource limits', () => {
     }
   );
 
-  it('does not count prepared ZIP files as included when the browser rejects the save', async () => {
-    state.downloadBulk.mockResolvedValue({
-      success: false,
-      status: 'error',
-      filesProcessed: 2,
-      filesSuccessful: 1,
-      filename: 'gallery.zip',
-      failedEntries: [
-        { index: 0, url: 'https://example.test/first.jpg', filename: 'first.jpg', error: 'failed' },
-      ],
-      code: 'ALL_FAILED',
-      error: 'Save rejected',
-    });
+  it.each([false, true])(
+    'reports zero files after ZIP save rejection with source warning %s',
+    async (sourceUnavailable) => {
+      state.downloadBulk.mockResolvedValue({
+        success: false,
+        status: 'error',
+        filesProcessed: 2,
+        filesSuccessful: 1,
+        filename: 'gallery.zip',
+        failedEntries: [
+          {
+            index: 0,
+            url: 'https://example.test/first.jpg',
+            filename: 'first.jpg',
+            error: 'failed',
+          },
+        ],
+        code: 'ALL_FAILED',
+        error: 'Save rejected',
+        ...(sourceUnavailable ? { sourceUnavailable } : {}),
+      });
 
-    const handler = createDownloadHandler();
-    await handler.handleDownload('all');
-    await handler.recoverFailedEntries();
-    expect(state.downloadFailedEntries).not.toHaveBeenCalled();
+      const handler = createDownloadHandler();
+      await handler.handleDownload('all');
+      await handler.recoverFailedEntries();
+      expect(state.downloadFailedEntries).not.toHaveBeenCalled();
 
-    expect(state.setBulkDownloadOutcome).toHaveBeenLastCalledWith({
-      total: 2,
-      included: 0,
-      omitted: 2,
-      handedOff: false,
-      reason: 'zipSaveFailed',
-      sourceUnavailable: false,
-    });
-  });
+      expect(state.setBulkDownloadOutcome).toHaveBeenLastCalledWith({
+        total: 2,
+        included: 0,
+        omitted: 2,
+        handedOff: false,
+        reason: 'zipSaveFailed',
+        sourceUnavailable,
+      });
+    }
+  );
 
   it('retries only the failed original identity and name in a separate action', async () => {
     state.downloadBulk.mockResolvedValue({

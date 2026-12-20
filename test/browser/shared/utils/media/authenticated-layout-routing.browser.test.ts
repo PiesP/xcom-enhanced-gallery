@@ -3,6 +3,7 @@
 
 import { clearSettings, registerSettings } from '@shared/container/settings-registry';
 import type { EventHandlers, GalleryEventOptions } from '@shared/services/event-manager';
+import { extractClickContext } from '@shared/services/media-extraction/extractors/tweet-info-extractor';
 import { closeGallery } from '@shared/state/signals/gallery.signals';
 import type { VideoClickMode } from '@shared/types/settings.types';
 import { handleMediaClick } from '@shared/utils/events/handlers/media-click';
@@ -131,6 +132,97 @@ describe('authenticated X layout click routing', () => {
       expect(nativeClick).not.toHaveBeenCalled();
     }
   );
+
+  it.each([
+    {
+      name: 'a preview outside the adjacent post',
+      markup: `
+        <article data-testid="tweet"><a href="/first/status/101"><time>First</time></a></article>
+        <div data-testid="tweetPhoto"><img id="preview" width="32" height="32" alt=""></div>
+      `,
+    },
+    {
+      name: 'a nested article without a local owner',
+      markup: `
+        <article data-testid="tweet">
+          <a href="/first/status/101"><time>Outer</time></a>
+          <article><div data-testid="tweetPhoto"><img id="preview" width="32" height="32" alt=""></div></article>
+        </article>
+      `,
+    },
+    {
+      name: 'a nested preview wrapped by the outer post link',
+      markup: `
+        <article data-testid="tweet">
+          <a href="/outer/status/101/photo/1">
+            <article><div data-testid="tweetPhoto"><img id="preview" width="32" height="32" alt=""></div></article>
+          </a>
+        </article>
+      `,
+    },
+    {
+      name: 'a preview with competing post links',
+      markup: `
+        <article data-testid="tweet">
+          <a href="/first/status/101"><time>First</time></a>
+          <a href="/second/status/102"><time>Second</time></a>
+          <div data-testid="tweetPhoto"><img id="preview" width="32" height="32" alt=""></div>
+        </article>
+      `,
+    },
+  ])('preserves the native click for $name', ({ markup }) => {
+    document.body.innerHTML = markup;
+    const target = document.querySelector<HTMLImageElement>('#preview')!;
+    const source = URL.createObjectURL(
+      new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>'], {
+        type: 'image/svg+xml',
+      })
+    );
+    try {
+      target.src = source;
+      expect(isProcessableMedia(target)).toBe(true);
+      expect(extractClickContext(target)).toBeNull();
+      const { nativeClick, productDefaultPrevented, onMediaClick } = clickThroughHandler(target);
+      expect(nativeClick).toHaveBeenCalledOnce();
+      expect(productDefaultPrevented).toBe(false);
+      expect(onMediaClick).not.toHaveBeenCalled();
+    } finally {
+      URL.revokeObjectURL(source);
+    }
+  });
+
+  it('routes the nearest article even when only the outer post is marked', () => {
+    document.body.innerHTML = `
+      <article data-testid="tweet">
+        <a href="/outer/status/101"><time>Outer</time></a>
+        <article>
+          <a href="/inner/status/102"><time>Inner</time></a>
+          <div data-testid="tweetPhoto"><img id="preview" width="32" height="32" alt=""></div>
+        </article>
+      </article>
+    `;
+    const target = requireTarget('#preview');
+    expect(extractClickContext(target)?.ownership.ownerTweetId).toBe('102');
+    expectClickRouting(target, true);
+  });
+
+  it('dispatches a click inside a quote with request context and no confirmed owner', () => {
+    document.body.innerHTML = `
+      <article data-testid="tweet">
+        <a href="/first/status/101"><time>First</time></a>
+        <div data-testid="quoteTweet">
+          <div data-testid="tweetPhoto"><img id="preview" width="32" height="32" alt=""></div>
+        </div>
+      </article>
+    `;
+    const target = requireTarget('#preview');
+    expect(extractClickContext(target)?.ownership).toEqual({
+      requestTweetId: '101',
+      ownerTweetId: null,
+      scope: 'quoted',
+    });
+    expectClickRouting(target, true);
+  });
 
   it.each(['block-all', 'block-controls-only', 'allow-all'] as const)(
     'preserves the captured Korean carousel controls under %s',
