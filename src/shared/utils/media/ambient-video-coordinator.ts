@@ -5,11 +5,7 @@
  * @fileoverview Ambient video pauser: silences background videos when gallery opens.
  */
 
-import {
-  IMAGE_CONTAINER_SELECTORS,
-  TWEET_CONTAINER_SELECTORS,
-  VIDEO_CONTAINER_SELECTORS,
-} from '@constants/selectors';
+import { IMAGE_CONTAINER_SELECTORS, VIDEO_CONTAINER_SELECTORS } from '@constants/selectors';
 import { isGalleryInternalElement } from '@shared/dom/utils';
 import { logger } from '@shared/logging/logger';
 import { closestWithFallback } from '@shared/utils/dom/query-helpers';
@@ -42,7 +38,7 @@ function findTweetContainer(element?: HTMLElement | null): HTMLElement | null {
   if (!element) {
     return null;
   }
-  return closestWithFallback<HTMLElement>(element, TWEET_CONTAINER_SELECTORS);
+  return element.closest('article');
 }
 
 function resolveContext(request: AmbientVideoPauseRequest): {

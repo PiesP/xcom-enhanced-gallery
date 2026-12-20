@@ -57,11 +57,7 @@ describe('API media factory ownership', () => {
     });
     const outer = entry();
 
-    const result = convertAPIMediaToMediaInfo(
-      [quoted, outer],
-      request,
-      '<div>clicked outer DOM markup</div>'
-    );
+    const result = convertAPIMediaToMediaInfo([quoted, outer], request);
 
     expect(result).toHaveLength(2);
     expect(result[0]).toMatchObject({
