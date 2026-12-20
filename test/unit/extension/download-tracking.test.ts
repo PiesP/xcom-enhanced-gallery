@@ -4,7 +4,7 @@
 import { DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS } from '@constants/performance';
 import { DownloadTrackingStore, type PersistedDownloadRecord } from '@extension/download-tracking';
 import type { MV3StorageAdapter } from '@platform/mv3-storage-adapters';
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 
 const SHARED_KEY = 'xeg.download-tracking.v1';
 const ARCHIVE_KEY = 'xeg.archive-tracking.v1';
@@ -83,6 +83,49 @@ function createStorage(): {
 
 describe('DownloadTrackingStore', () => {
   const urlHash = 'a'.repeat(64);
+
+  it('replaces an expired Firefox ZIP receipt with the new native owner', async ({
+    onTestFinished,
+  }) => {
+    vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const worker = createStorage();
+    let now = 1_000;
+    const store = new DownloadTrackingStore(worker.storage, undefined, () => now);
+    const original = {
+      tabId: 7,
+      frameId: 0,
+      origin: 'https://x.com',
+      objectUrl: 'blob:moz-extension://test/original',
+      createdAt: now,
+    };
+    await store.registerRequest('zip-1', original);
+    await store.bindDownload('zip-1', 41);
+    await store.markFirefoxZipComplete('zip-1', 41);
+    await store.finishBlobWithoutCompletion('zip-1');
+    expect(store.get('zip-1')).toMatchObject({ terminalState: 'complete' });
+
+    now += 10 * 60_000;
+    expect(store.get('zip-1')).toBeUndefined();
+    const replacement = {
+      ...original,
+      tabId: 8,
+      documentId: 'new-document',
+      objectUrl: 'blob:moz-extension://test/replacement',
+      createdAt: now,
+    };
+    await store.registerRequest('zip-1', replacement);
+    await store.bindDownload('zip-1', 42);
+    const restarted = new DownloadTrackingStore(worker.storage, undefined, () => now);
+    await restarted.ready();
+    expect(restarted.get('zip-1')).toEqual({
+      downloadId: 42,
+      firefoxZip: replacement,
+      cancellationRequested: false,
+    });
+  });
 
   it('keeps a direct owner and terminal result across worker restart without storing a media URL', async () => {
     const worker = createStorage();
@@ -206,6 +249,37 @@ describe('DownloadTrackingStore', () => {
       cancellationRequested: true,
       cancellationRequestedAt: now,
     });
+  });
+
+  it('persists a Firefox owner cancellation once without changing a removed or replaced request', async () => {
+    const worker = createStorage();
+    const store = new DownloadTrackingStore(worker.storage);
+    const owner = {
+      tabId: 7,
+      frameId: 0,
+      origin: 'https://x.com',
+      objectUrl: 'blob:moz-extension://test/original',
+      createdAt: Date.now(),
+    };
+    await store.registerRequest('zip', owner);
+    const set = vi.spyOn(worker.storage, 'set');
+    await store.requestCancellation('zip', owner);
+    await store.requestCancellation('zip', owner);
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(store.get('zip')?.cancellationRequested).toBe(true);
+
+    await store.remove('zip');
+    set.mockClear();
+    await store.requestCancellation('zip', owner);
+    expect(store.get('zip')).toBeUndefined();
+    expect(set).not.toHaveBeenCalled();
+
+    const replacement = { ...owner, objectUrl: 'blob:moz-extension://test/replacement' };
+    await store.registerRequest('zip', replacement);
+    set.mockClear();
+    await store.requestCancellation('zip', owner);
+    expect(store.get('zip')?.cancellationRequested).toBe(false);
+    expect(set).not.toHaveBeenCalled();
   });
 
   it('serializes a reload before a concurrent mutation', async () => {
@@ -701,6 +775,41 @@ describe('DownloadTrackingStore archive persistence', () => {
     createdAt: 1,
     bytes: 8192,
   };
+
+  it('preserves a Firefox Stop through a Chromium write and restores the original owner in Firefox', async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const worker = createStorage();
+    vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+    const firefox = new DownloadTrackingStore(worker.storage, undefined, now);
+    await firefox.registerRequest('zip', firefoxZip);
+    await firefox.requestCancellation('zip', firefoxZip);
+    const later = () => now() + DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS + 1;
+
+    vi.stubGlobal('__FIREFOX_EXTENSION__', false);
+    const chromium = new DownloadTrackingStore(worker.storage, undefined, later);
+    await chromium.registerRequest('ordinary');
+    await chromium.bindDownload('ordinary', 90);
+    await expect(chromium.registerRequest('zip')).rejects.toThrow('ownership');
+    await chromium.remove('ordinary');
+    expect(
+      await chromium.registerOwnedRequest('archive', 8, urlHash, 'blob', undefined, nonce)
+    ).toBe('new');
+    await chromium.bindOwnedDownload('archive', 42, 8, urlHash, undefined, 'blob');
+    chromium.finishOwnedAllocation('archive');
+
+    vi.stubGlobal('__FIREFOX_EXTENSION__', true);
+    const restarted = new DownloadTrackingStore(worker.storage, undefined, later);
+    await restarted.ready();
+    expect(restarted.get('zip')).toMatchObject({ firefoxZip, cancellationRequested: true });
+    expect(await restarted.bindDownload('zip', 91)).toBe(true);
+    await restarted.finishBlobWithoutCompletion('zip');
+    expect(restarted.get('zip')?.terminalState).toBe('settled');
+    expect(worker.values[ARCHIVE_KEY]).toEqual({ archive: chromium.get('archive') });
+  });
 
   it('preserves Firefox ownership across shared writes, archive migration and fresh reads', async () => {
     const worker = createStorage();

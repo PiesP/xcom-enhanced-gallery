@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2026 PiesP
 
-import { DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS } from '@constants/performance';
+import { DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS, ZIP_MAX_ARCHIVE_BYTES } from '@constants/performance';
 import type { MV3StorageAdapter } from '@platform/mv3-storage-adapters';
 import { isSafeFilename } from './message-validation';
 
@@ -13,6 +13,18 @@ const DIRECT_UNASSIGNED_TTL_MS = 10 * 60_000;
 export const MAX_RECORDS_PER_OWNED_ROUTE = 200;
 
 export type OwnedDownloadRoute = 'direct' | 'blob';
+const MAX_FIREFOX_ZIP_RECEIPTS = 200;
+type FirefoxZipTerminalState = 'complete' | 'settled';
+
+export interface FirefoxZipTrackingOwner {
+  readonly tabId: number;
+  readonly frameId: number;
+  readonly documentId?: string;
+  readonly origin: string;
+  readonly objectUrl: string;
+  readonly createdAt: number;
+  readonly bytes?: number;
+}
 
 export type OwnedTerminalState = 'never-started' | 'complete' | 'interrupted' | 'cancelled';
 
@@ -22,12 +34,13 @@ export interface PersistedDownloadRecord {
   readonly cancellationRequested: boolean;
   readonly cancellationRequestedAt?: number;
   readonly route?: OwnedDownloadRoute | 'firefox-zip';
+  readonly firefoxZip?: FirefoxZipTrackingOwner;
   readonly firefoxRecord?: Record<string, unknown>;
   readonly ownerTabId?: number;
   readonly urlHash?: string;
   readonly archiveNonce?: string;
   readonly createdAt?: number;
-  readonly terminalState?: OwnedTerminalState;
+  readonly terminalState?: OwnedTerminalState | FirefoxZipTerminalState;
   readonly terminalAt?: number;
 }
 
@@ -46,6 +59,44 @@ class DownloadTrackingStorageError extends Error {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseFirefoxZipOwner(value: unknown): FirefoxZipTrackingOwner | undefined {
+  if (
+    !isRecord(value) ||
+    typeof value.tabId !== 'number' ||
+    !Number.isSafeInteger(value.tabId) ||
+    value.tabId < 0 ||
+    typeof value.frameId !== 'number' ||
+    !Number.isSafeInteger(value.frameId) ||
+    value.frameId < 0 ||
+    (value.origin !== 'https://x.com' && value.origin !== 'https://twitter.com') ||
+    typeof value.objectUrl !== 'string' ||
+    !value.objectUrl.startsWith('blob:moz-extension://') ||
+    value.objectUrl.length > 256 ||
+    typeof value.createdAt !== 'number' ||
+    !Number.isSafeInteger(value.createdAt) ||
+    value.createdAt < 0
+  ) {
+    return undefined;
+  }
+  const { tabId, frameId, origin, objectUrl, createdAt, bytes } = value;
+  return {
+    tabId,
+    frameId,
+    ...(typeof value.documentId === 'string' && value.documentId
+      ? { documentId: value.documentId }
+      : {}),
+    origin,
+    objectUrl,
+    createdAt,
+    ...(typeof bytes === 'number' &&
+    Number.isSafeInteger(bytes) &&
+    bytes > 0 &&
+    bytes <= ZIP_MAX_ARCHIVE_BYTES
+      ? { bytes }
+      : {}),
+  };
 }
 
 function snapshot(records: ReadonlyMap<string, PersistedDownloadRecord>, archive: boolean) {
@@ -73,18 +124,24 @@ function parseStoredRecords(
     if (!requestId || !isRecord(rawRecord)) {
       continue;
     }
-    // Firefox owns this format, including its Stop lifetime. Keep the original
-    // row opaque even when its owner is incomplete. Never expose an actionable ID.
+    // Only Firefox can act on an extension-owned ZIP. Preserve opaque rows
+    // across writes by other builds, including unrecognized owner formats.
+    const firefoxZip =
+      typeof __FIREFOX_EXTENSION__ !== 'undefined' && __FIREFOX_EXTENSION__
+        ? parseFirefoxZipOwner(rawRecord.firefoxZip)
+        : undefined;
     if (Object.hasOwn(rawRecord, 'firefoxZip')) {
       if (rawRecord.route !== undefined) {
         throw new Error('Conflicting Firefox ZIP ownership');
       }
-      records.set(requestId, {
-        route: 'firefox-zip',
-        firefoxRecord: rawRecord,
-        cancellationRequested: false,
-      });
-      continue;
+      if (!firefoxZip) {
+        records.set(requestId, {
+          route: 'firefox-zip',
+          firefoxRecord: rawRecord,
+          cancellationRequested: false,
+        });
+        continue;
+      }
     }
     if (typeof rawRecord.cancellationRequested !== 'boolean') {
       continue;
@@ -151,6 +208,20 @@ function parseStoredRecords(
     }
 
     const rawCancellationRequestedAt = rawRecord.cancellationRequestedAt;
+    const firefoxTerminalAt =
+      firefoxZip &&
+      downloadId !== undefined &&
+      (rawRecord.terminalState === 'complete' || rawRecord.terminalState === 'settled') &&
+      typeof rawRecord.terminalAt === 'number' &&
+      Number.isSafeInteger(rawRecord.terminalAt) &&
+      rawRecord.terminalAt >= 0
+        ? rawRecord.terminalAt
+        : undefined;
+    if (firefoxTerminalAt !== undefined && nowMs - firefoxTerminalAt >= OWNED_TERMINAL_TTL_MS) {
+      needsPersistence = true;
+      continue;
+    }
+
     const hasValidCancellationRequestedAt =
       rawCancellationRequestedAt === undefined ||
       (typeof rawCancellationRequestedAt === 'number' &&
@@ -158,7 +229,7 @@ function parseStoredRecords(
         rawCancellationRequestedAt >= 0);
     if (!hasValidCancellationRequestedAt) {
       needsPersistence = true;
-      if (downloadId === undefined && rawRecord.cancellationRequested) {
+      if (downloadId === undefined && rawRecord.cancellationRequested && !firefoxZip) {
         continue;
       }
     }
@@ -172,7 +243,10 @@ function parseStoredRecords(
         // grace period, then are normalized on the next successful write.
         cancellationRequestedAt = nowMs;
         needsPersistence = true;
-      } else if (nowMs - cancellationRequestedAt >= DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS) {
+      } else if (
+        !firefoxZip &&
+        nowMs - cancellationRequestedAt >= DOWNLOAD_PRE_ID_CANCELLATION_TTL_MS
+      ) {
         needsPersistence = true;
         continue;
       }
@@ -183,6 +257,13 @@ function parseStoredRecords(
 
     records.set(requestId, {
       ...(typeof downloadId === 'number' ? { downloadId } : {}),
+      ...(firefoxZip ? { firefoxZip } : {}),
+      ...(firefoxTerminalAt === undefined
+        ? {}
+        : {
+            terminalState: rawRecord.terminalState as FirefoxZipTerminalState,
+            terminalAt: firefoxTerminalAt,
+          }),
       ...(route === 'direct' &&
       typeof downloadId === 'number' &&
       isSafeFilename(rawRecord.requestedFilename)
@@ -324,6 +405,7 @@ function restoreTracking(
 function isExpiredPreIdCancellation(record: PersistedDownloadRecord, nowMs: number): boolean {
   return (
     record.route === undefined &&
+    !record.firefoxZip &&
     record.downloadId === undefined &&
     record.cancellationRequested &&
     record.cancellationRequestedAt !== undefined &&
@@ -390,7 +472,15 @@ export class DownloadTrackingStore {
   }
 
   get(requestId: string): PersistedDownloadRecord | undefined {
-    return this.records.get(requestId);
+    const record = this.records.get(requestId);
+    if (
+      record?.firefoxZip &&
+      record.terminalAt !== undefined &&
+      this.now() - record.terminalAt >= OWNED_TERMINAL_TTL_MS
+    ) {
+      return undefined;
+    }
+    return record;
   }
 
   isFirefoxDownload(downloadId: number): boolean {
@@ -407,16 +497,36 @@ export class DownloadTrackingStore {
     return [...this.records.entries()];
   }
 
-  async registerRequest(requestId: string): Promise<void> {
+  async registerRequest(requestId: string, firefoxZip?: FirefoxZipTrackingOwner): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded();
-      if (this.records.get(requestId)?.route !== undefined) {
+      const existing = this.get(requestId);
+      if (existing?.route !== undefined) {
         throw new Error('Download request ownership mismatch');
       }
-      if (!this.records.has(requestId)) {
-        this.setRecord(requestId, { cancellationRequested: false });
+      if (!existing) {
+        this.setRecord(requestId, {
+          cancellationRequested: false,
+          ...(firefoxZip ? { firefoxZip } : {}),
+        });
         await this.persist();
       }
+    });
+  }
+
+  async markFirefoxZipComplete(requestId: string, downloadId: number): Promise<void> {
+    await this.enqueue(async () => {
+      await this.ensureLoaded();
+      const current = this.records.get(requestId);
+      if (
+        !current?.firefoxZip ||
+        current.downloadId !== downloadId ||
+        current.terminalState !== undefined
+      ) {
+        return;
+      }
+      this.setFirefoxZipTerminal(requestId, current, 'complete');
+      await this.persist();
     });
   }
 
@@ -722,12 +832,23 @@ export class DownloadTrackingStore {
     });
   }
 
-  async requestCancellation(requestId: string): Promise<void> {
+  async requestCancellation(
+    requestId: string,
+    expectedFirefoxOwner?: FirefoxZipTrackingOwner
+  ): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded();
       const current = this.records.get(requestId);
       if (current?.route !== undefined) {
         throw new Error('Download request ownership mismatch');
+      }
+      if (
+        expectedFirefoxOwner &&
+        (current?.firefoxZip !== expectedFirefoxOwner ||
+          current.terminalState !== undefined ||
+          (current.cancellationRequested && current.cancellationRequestedAt !== undefined))
+      ) {
+        return;
       }
       const cancellationRequestedAt =
         current?.cancellationRequested === true &&
@@ -745,6 +866,22 @@ export class DownloadTrackingStore {
     });
   }
 
+  async finishBlobWithoutCompletion(requestId: string): Promise<void> {
+    await this.enqueue(async () => {
+      await this.ensureLoaded();
+      const current = this.records.get(requestId);
+      if (!current || current.route !== undefined || current.terminalState !== undefined) {
+        return;
+      }
+      if (current.firefoxZip && current.downloadId !== undefined) {
+        this.setFirefoxZipTerminal(requestId, current, 'settled');
+      } else {
+        this.deleteRecord(requestId);
+      }
+      await this.persist();
+    });
+  }
+
   async remove(requestId: string): Promise<void> {
     await this.enqueue(async () => {
       await this.ensureLoaded();
@@ -753,6 +890,27 @@ export class DownloadTrackingStore {
       }
       await this.persist();
     });
+  }
+
+  private setFirefoxZipTerminal(
+    requestId: string,
+    current: PersistedDownloadRecord,
+    terminalState: FirefoxZipTerminalState
+  ): void {
+    const now = this.now();
+    const receipts = [...this.records].filter(
+      ([, record]) => record.firefoxZip && record.terminalAt !== undefined
+    );
+    receipts.sort(([, left], [, right]) => (left.terminalAt ?? 0) - (right.terminalAt ?? 0));
+    for (const [index, [id, record]] of receipts.entries()) {
+      if (
+        index <= receipts.length - MAX_FIREFOX_ZIP_RECEIPTS ||
+        now - (record.terminalAt ?? now) >= OWNED_TERMINAL_TTL_MS
+      ) {
+        this.deleteRecord(id);
+      }
+    }
+    this.setRecord(requestId, { ...current, terminalState, terminalAt: now });
   }
 
   async retireOrphanedArchives(

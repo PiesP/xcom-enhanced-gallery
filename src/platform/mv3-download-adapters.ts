@@ -11,8 +11,8 @@
  *
  * Architecture notes:
  * - Chromium MV3 service workers cannot create Blob URLs. The content
- *   document owns the URL across worker restarts. The same page URL can
- *   be rejected by Firefox even when the background supports the protocol.
+ *   document owns the URL across worker restarts. Firefox sends ZIP Blobs by
+ *   structured clone so its background owns the native download URL.
  * - Promise-based sendMessage is required; the callback pattern (3rd arg)
  *   does not work when the receiver responds asynchronously.
  * - Blob URLs remain owned by the content script until Chrome reports a
@@ -31,6 +31,8 @@ import type {
   DownloadBlobStatusResponse,
   DownloadBlobUrlRequestMessage,
   DownloadDirectStatusResponse,
+  DownloadFirefoxZipRequestMessage,
+  DownloadFirefoxZipStatusRequestMessage,
   DownloadRequestMessage,
   ExtensionMessageResponse,
 } from '@extension/extension-message-types';
@@ -201,6 +203,204 @@ export class MV3DownloadAdapter implements DownloadAdapter {
     return this.sendDirectDownloadRequest(url, filename, headers, signal);
   }
 
+  private async downloadFirefoxZip(
+    blob: Blob,
+    filename: string,
+    signal?: AbortSignal,
+    onObjectUrlReleased?: () => void
+  ): Promise<void> {
+    let rejectAbort: ((reason: unknown) => void) | undefined;
+    const abortPromise = signal
+      ? new Promise<never>((_, reject) => {
+          rejectAbort = reject;
+        })
+      : null;
+    const rejectCancellation = (): void =>
+      rejectAbort?.(getUserCancelledAbortErrorFromSignal(signal));
+    let requestId: string;
+    try {
+      const admission = browserApi.runtime.sendMessage({
+        type: 'PREPARE_FIREFOX_ZIP_REQUEST',
+        payload: {},
+      });
+      // Only a ticket is pending. No Blob has reached the background yet.
+      signal?.addEventListener('abort', rejectCancellation, { once: true });
+      if (signal?.aborted) {
+        rejectCancellation();
+      }
+      const reply = await (abortPromise ? Promise.race([admission, abortPromise]) : admission);
+      if (signal?.aborted) {
+        throw getUserCancelledAbortErrorFromSignal(signal);
+      }
+      if (
+        !reply ||
+        typeof reply !== 'object' ||
+        !('success' in reply) ||
+        reply.success !== true ||
+        !('data' in reply) ||
+        typeof reply.data !== 'string' ||
+        !reply.data
+      ) {
+        throw new Error(unwrapResponse(reply) ?? 'Firefox ZIP admission unavailable');
+      }
+      requestId = reply.data;
+    } catch (error: unknown) {
+      onObjectUrlReleased?.();
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', rejectCancellation);
+    }
+    let terminalObserved = false;
+    let polling = false;
+    let pollDelayMs = 250;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    let resolveRecovery: ((completed: boolean) => void) | undefined;
+    const recovery = new Promise<boolean>((resolve) => {
+      resolveRecovery = resolve;
+    });
+    const scheduleRelease = (): void => {
+      if (terminalObserved) {
+        return;
+      }
+      terminalObserved = true;
+      signal?.removeEventListener('abort', onAbort);
+      if (pollTimer !== undefined) {
+        clearTimeout(pollTimer);
+      }
+      onObjectUrlReleased?.();
+    };
+    const sendStatusRequest = async (cancelRequested: boolean): Promise<unknown> => {
+      const payload = { requestId, ...(cancelRequested ? { cancelRequested: true } : {}) };
+      const request: DownloadFirefoxZipStatusRequestMessage = {
+        type: 'DOWNLOAD_FIREFOX_ZIP_STATUS_REQUEST',
+        payload,
+      };
+      return browserApi.runtime.sendMessage(request);
+    };
+    const observeStatus = (response: unknown): void => {
+      if (
+        response &&
+        typeof response === 'object' &&
+        'success' in response &&
+        response.success === true &&
+        'data' in response &&
+        response.data &&
+        typeof response.data === 'object'
+      ) {
+        const data = response.data as Partial<DownloadBlobStatusResponse>;
+        if (data.requestId === requestId && data.status === 'terminal') {
+          resolveRecovery?.(data.completed === true);
+          scheduleRelease();
+        }
+      }
+    };
+    const inspectStatus = async (): Promise<void> => {
+      if (terminalObserved || polling) {
+        return;
+      }
+      polling = true;
+      try {
+        observeStatus(await sendStatusRequest(signal?.aborted === true));
+      } catch {
+        // An unavailable background or failed lookup cannot prove native completion.
+      } finally {
+        polling = false;
+        if (!terminalObserved) {
+          pollTimer = setTimeout(() => void inspectStatus(), pollDelayMs);
+          pollDelayMs = Math.min(pollDelayMs * 2, 5_000);
+        }
+      }
+    };
+    const startInspection = (): void => {
+      if (!terminalObserved && pollTimer === undefined && !polling) {
+        void inspectStatus();
+      }
+    };
+    const onAbort = (): void => {
+      if (polling || pollTimer !== undefined) {
+        // An earlier status request must not delay forwarding the abort.
+        void sendStatusRequest(true)
+          .then(observeStatus)
+          .catch(() => undefined);
+      }
+      startInspection();
+      rejectCancellation();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const recoverFirefoxZip = async (error: unknown): Promise<ExtensionMessageResponse> => {
+      startInspection();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), DOWNLOAD_TIMEOUT_MS);
+      });
+      try {
+        const completed = await Promise.race([
+          recovery,
+          deadline,
+          ...(abortPromise ? [abortPromise] : []),
+        ]);
+        if (!completed) {
+          throw error;
+        }
+        return { success: true };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const request: DownloadFirefoxZipRequestMessage = {
+      type: 'DOWNLOAD_FIREFOX_ZIP_REQUEST',
+      payload: { blob, filename, requestId },
+    };
+    let dispatched: Promise<unknown>;
+    try {
+      dispatched = browserApi.runtime.sendMessage(request);
+    } catch (error: unknown) {
+      // A synchronous throw happens before the request is handed to the background.
+      scheduleRelease();
+      throw error;
+    }
+    const responsePromise = dispatched.then((response: unknown) => {
+      if (
+        !response ||
+        typeof response !== 'object' ||
+        !('success' in response) ||
+        typeof response.success !== 'boolean'
+      ) {
+        return recoverFirefoxZip(new Error('Firefox ZIP save response was unavailable'));
+      }
+      if (
+        response &&
+        typeof response === 'object' &&
+        'success' in response &&
+        response.success === true
+      ) {
+        scheduleRelease();
+      } else if (
+        response &&
+        typeof response === 'object' &&
+        'data' in response &&
+        response.data &&
+        typeof response.data === 'object' &&
+        'requestId' in response.data &&
+        response.data.requestId === requestId &&
+        'terminal' in response.data &&
+        response.data.terminal === true
+      ) {
+        scheduleRelease();
+      } else {
+        startInspection();
+      }
+      return response as ExtensionMessageResponse;
+    }, recoverFirefoxZip);
+    const response = await (abortPromise
+      ? Promise.race([responsePromise, abortPromise])
+      : responsePromise);
+    const error = unwrapResponse(response);
+    if (error) {
+      throw new Error(error);
+    }
+  }
+
   async downloadBlob(
     blob: Blob,
     filename: string,
@@ -211,6 +411,13 @@ export class MV3DownloadAdapter implements DownloadAdapter {
     if (signal?.aborted) {
       onObjectUrlReleased?.();
       throw getUserCancelledAbortErrorFromSignal(signal);
+    }
+    if (
+      typeof __FIREFOX_EXTENSION__ !== 'undefined' &&
+      __FIREFOX_EXTENSION__ &&
+      blob.type === 'application/zip'
+    ) {
+      return this.downloadFirefoxZip(blob, filename, signal, onObjectUrlReleased);
     }
     const archiveKey =
       blob.type === 'application/zip'
