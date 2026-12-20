@@ -6,10 +6,9 @@
  * @description Extracts tweet metadata using a concise strategy pipeline.
  */
 
-import { STATUS_LINK_SELECTOR, TWEET_CONTAINER_SELECTORS } from '@constants/selectors';
+import { STATUS_LINK_SELECTOR } from '@constants/selectors';
 import { logger } from '@shared/logging/logger';
 import type { TweetClickContext, TweetInfo } from '@shared/types/media.types';
-import { closestWithFallback } from '@shared/utils/dom/query-helpers';
 import { extractUsernameFromUrl, isHostMatching, TWITTER_HOSTS } from '@shared/utils/url/host';
 import { isValidMediaUrl } from '@shared/utils/url/validator';
 
@@ -135,7 +134,8 @@ function getOwnStatusLinks(
 
 /** Strategy 3: Tweet container fallback */
 const extractFromDOM: ExtractionStrategy = (element) => {
-  const article = closestWithFallback<HTMLElement>(element, TWEET_CONTAINER_SELECTORS);
+  // A marked outer post never takes precedence over a nearer, unmarked article.
+  const article = element.closest('article');
   if (!article) {
     return null;
   }
@@ -175,10 +175,19 @@ const extractFromDOM: ExtractionStrategy = (element) => {
   };
 };
 
+/** An enclosing post link can wrap a whole nested article without owning its media. */
+export function closestLocalStatusLink(element: HTMLElement): HTMLAnchorElement | null {
+  const link = element.closest<HTMLAnchorElement>('a[href]');
+  return link?.matches(STATUS_LINK_SELECTOR) &&
+    link.closest('article') === element.closest('article')
+    ? link
+    : null;
+}
+
 /** Strategy 2: Status link enclosing the clicked media */
 const extractFromMediaGridItem: ExtractionStrategy = (element) => {
   // Media links use paths such as /User/status/ID/photo/1 or /video/1.
-  const link = element.closest(STATUS_LINK_SELECTOR);
+  const link = closestLocalStatusLink(element);
   if (!link) {
     return null;
   }
@@ -293,15 +302,17 @@ function requestInfo(
 /** Keep query context separate from ownership in a bounded clickable branch. */
 export function extractClickContext(element: HTMLElement): TweetClickContext | null {
   let owner = extractTweetInfo(element);
-  const enclosing = element.closest(STATUS_LINK_SELECTOR);
+  const enclosing = closestLocalStatusLink(element);
   const enclosingOwner = enclosing ? strictStatusLink(enclosing) : null;
   const attributeId = element.dataset.tweetId;
   if (attributeId && enclosingOwner && attributeId !== enclosingOwner.tweetId) {
     return null;
   }
-  const domOwner = extractFromDOM(element);
-  if (attributeId && domOwner && attributeId !== domOwner.tweetId) {
-    return null;
+  if (attributeId) {
+    const domOwner = extractFromDOM(element);
+    if (domOwner && attributeId !== domOwner.tweetId) {
+      return null;
+    }
   }
 
   const owned = (info: TweetInfo): TweetClickContext => ({

@@ -27,7 +27,6 @@ import type {
   TweetInfo,
 } from '@shared/types/media.types';
 import { createFailureResult } from '@shared/types/media.types';
-import { extractTweetTextHTMLFromClickedElement } from '@shared/utils/dom/tweet-extractor';
 
 /** Owns one metadata cache and flight collection through TweetMetadataReuse. */
 export class TwitterAPIExtractor implements ApiMetadataSession {
@@ -56,7 +55,6 @@ export class TwitterAPIExtractor implements ApiMetadataSession {
 
       const clickEvidence =
         options.clickedMediaEvidence ?? captureClickedMediaEvidence(clickedElement);
-      const tweetTextContent = extractTweetTextHTMLFromClickedElement(clickedElement);
       // Request failures are distinct from parsing, missing media and click matching.
       let apiMedias: TweetMediaEntry[];
       let apiRequestToken: object | undefined;
@@ -145,7 +143,7 @@ export class TwitterAPIExtractor implements ApiMetadataSession {
       }
 
       // Step 3: Transform API response to MediaInfo[]
-      const mediaItems = convertAPIMediaToMediaInfo(apiMedias, tweetInfo, tweetTextContent);
+      const mediaItems = convertAPIMediaToMediaInfo(apiMedias, tweetInfo);
 
       // Step 4: Calculate which media user clicked
       const match = matchClickedMedia(clickEvidence, mediaItems, tweetInfo.tweetId);

@@ -8,6 +8,10 @@ roughly adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Photo clicks in nested posts** — Leave a preview to X when the gallery cannot identify the post to request. When a post appears more than once, keep recovered photos, captions and original-image requests within the selected article.
+
 ## [2.4.0] - 2026-11-11
 
 ### Fixed
