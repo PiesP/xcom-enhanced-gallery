@@ -305,38 +305,65 @@ describe('DownloadOrchestrator bulk resource limits', () => {
     orchestrator.destroy();
   });
 
-  it('saves verified ZIP entries and reports excluded unverified originals as a partial result', async () => {
-    const orchestrator = new DownloadOrchestrator();
-    orchestrator.initialize();
-    const safeUrl = 'https://pbs.twimg.com/media/verified.jpg?name=orig';
-    const result = await orchestrator.downloadBulk(
-      [
+  it.each([
+    ['accepted', 'SOURCE_UNAVAILABLE'],
+    ['rejected', 'ALL_FAILED'],
+    ['cancelled', 'CANCELLED'],
+  ] as const)(
+    'reports an excluded unverified original when the prepared ZIP save is %s',
+    async (save, code) => {
+      const orchestrator = new DownloadOrchestrator();
+      orchestrator.initialize();
+      const controller = new AbortController();
+      const safeUrl = 'https://pbs.twimg.com/media/verified.jpg?name=orig';
+      if (save !== 'accepted') {
+        state.downloadBlob.mockImplementationOnce(async (_blob, _filename, _signal, released) => {
+          released?.();
+          if (save === 'cancelled') {
+            controller.abort();
+          }
+          throw new Error('ZIP save rejected');
+        });
+      }
+      const result = await orchestrator.downloadBulk(
+        [
+          {
+            id: '222_dom_0',
+            type: 'image',
+            url: 'https://pbs.twimg.com/media/photo.jpg?name=small&name=large',
+            downloadSource: { url: '', quality: 'unverified-original', provenance: 'dom' },
+          },
+          {
+            id: '222_dom_1',
+            type: 'image',
+            url: safeUrl,
+            downloadSource: { url: safeUrl, quality: 'cdn-original', provenance: 'dom' },
+          },
+        ],
         {
-          id: '222_dom_0',
-          type: 'image',
-          url: 'https://pbs.twimg.com/media/photo.jpg?name=small&name=large',
-          downloadSource: { url: '', quality: 'unverified-original', provenance: 'dom' },
-        },
-        {
-          id: '222_dom_1',
-          type: 'image',
-          url: safeUrl,
-          downloadSource: { url: safeUrl, quality: 'cdn-original', provenance: 'dom' },
-        },
-      ],
-      { cachedBlobs: new Map([[safeUrl, ownedBlob(new Blob(['verified original bytes']))]]) }
-    );
-    expect(result).toMatchObject({
-      success: true,
-      status: 'partial',
-      code: 'SOURCE_UNAVAILABLE',
-      filesSuccessful: 1,
-      filesProcessed: 2,
-    });
-    expect(result.failures).toHaveLength(1);
-    expect(state.downloadBlob).toHaveBeenCalledOnce();
-    orchestrator.destroy();
-  });
+          cachedBlobs: new Map([[safeUrl, ownedBlob(new Blob(['verified original bytes']))]]),
+          signal: controller.signal,
+        }
+      );
+      const handedOff = save === 'accepted';
+      expect(result).toMatchObject({
+        success: handedOff,
+        status: handedOff ? 'partial' : 'error',
+        code,
+        sourceUnavailable: true,
+        filesSuccessful: 1,
+        filesProcessed: 2,
+        failures: [{ url: '', error: expect.stringContaining('original image') }],
+        failedEntries: [{ index: 0, url: '' }],
+      });
+      expect(result).not.toHaveProperty('saveAttempted');
+      if (!handedOff) {
+        expect(result).not.toHaveProperty('successfulFilenames');
+      }
+      expect(state.downloadBlob).toHaveBeenCalledOnce();
+      orchestrator.destroy();
+    }
+  );
 
   it('makes a failed-only ZIP with the original assigned name and no success refetch', async () => {
     const orchestrator = new DownloadOrchestrator();

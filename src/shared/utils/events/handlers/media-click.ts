@@ -16,6 +16,8 @@ import {
 } from '@shared/dom/utils';
 import { logger } from '@shared/logging/logger';
 import type { EventHandlers, GalleryEventOptions } from '@shared/services/event-manager';
+import { captureClickedMediaEvidence } from '@shared/services/media-extraction/determine-clicked-index';
+import { extractClickContext } from '@shared/services/media-extraction/extractors/tweet-info-extractor';
 import { gallerySignals } from '@shared/state/signals/gallery.signals';
 import type { VideoClickMode } from '@shared/types/settings.types';
 import { isProcessableMedia } from '@shared/utils/media/media-click-detector';
@@ -80,12 +82,20 @@ export async function handleMediaClick(
     return;
   }
 
-  event.stopImmediatePropagation();
-  event.preventDefault();
-
   try {
+    // Video has a separate native-player recovery path. Other previews need
+    // a local request context before we take the click away from the host.
+    if (
+      !extractClickContext(mediaTarget) &&
+      captureClickedMediaEvidence(mediaTarget).mediaType !== 'video'
+    ) {
+      return;
+    }
+
+    event.stopImmediatePropagation();
+    event.preventDefault();
     await handlers.onMediaClick(mediaTarget, event);
   } catch (error) {
-    logger.warn('onMediaClick failed', error);
+    logger.warn('Media click handling failed', error);
   }
 }

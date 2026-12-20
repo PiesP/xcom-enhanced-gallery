@@ -417,7 +417,7 @@ export function VerticalGalleryView(props: VerticalGalleryViewProps): JSXElement
                   : 'msg.dl.bulkOutcome.noZip'
               )}
             </p>
-            {outcome().supplementary && (
+            {outcome().supplementary && outcome().handedOff && (
               <p>{translate('msg.dl.bulkOutcome.nextActionSupplementary')}</p>
             )}
             {(outcome().recoverableCount ?? 0) === 0 &&
