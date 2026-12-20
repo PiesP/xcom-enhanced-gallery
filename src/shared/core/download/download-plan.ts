@@ -26,6 +26,7 @@ export interface PlannedZipItem {
   readonly desiredName: string;
   readonly identitySuffix: string;
   readonly inputKind: ZipInputKind;
+  readonly nativeBlobProvider?: true;
   readonly sourceUnavailable?: boolean;
   readonly expectedSizeBytes?: number | undefined;
   readonly blob?: OwnedBlob | Promise<OwnedBlob> | undefined;
@@ -83,6 +84,7 @@ export function planBulkDownload(input: BulkDownloadPlanningInput): BulkDownload
       desiredName: name.filename,
       identitySuffix: name.identitySuffix,
       inputKind: getZipInputKind({ blob, getBlob }),
+      ...(getBlob && provider?.nativeBlob === true ? { nativeBlobProvider: true } : {}),
       ...(media.downloadSource?.quality === 'unverified-original'
         ? { sourceUnavailable: true }
         : {}),

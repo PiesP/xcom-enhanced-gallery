@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { emitChromeWorker } from '../../tooling/vite/utils/chrome-worker.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test, vi } from 'vite-plus/test';
@@ -57,6 +58,10 @@ beforeEach(async () => {
   vi.clearAllMocks();
   routeOverflowAssertion.mockReset();
   root = await mkdtemp(join(tmpdir(), 'xeg-api-selector-'));
+  const dist = join(root, 'dist-extension');
+  await mkdir(dist);
+  await writeFile(join(dist, 'background.js'), 'export {};');
+  emitChromeWorker(dist, join(import.meta.dirname, '../../extension/manifest.json'));
   output = join(root, 'output');
   inputs = join(root, 'validation/windows/inputs');
   await mkdir(inputs, { recursive: true });

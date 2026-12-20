@@ -66,7 +66,7 @@ describe('download-plan', () => {
     const owner = { value: new Blob(['cached']), lease: new LiveByteBudget(6).reserve(6) };
     const provider = vi.fn(async () => owner) as MediaBlobProvider;
     const supports = vi.fn((media: (typeof mediaItems)[number]) => media.type === 'image');
-    Object.assign(provider, { supports });
+    Object.assign(provider, { supports, nativeBlob: true });
     const plan = planBulkDownload({
       mediaItems,
       cachedBlobs: new Map([[mediaItems[3]!.url, owner]]),
@@ -75,12 +75,18 @@ describe('download-plan', () => {
     });
 
     expect(
-      plan.items.map(({ url, desiredName, inputKind }) => ({ url, desiredName, inputKind }))
+      plan.items.map(({ url, desiredName, inputKind, nativeBlobProvider }) => ({
+        url,
+        desiredName,
+        inputKind,
+        nativeBlobProvider,
+      }))
     ).toEqual(
       mediaItems.map((media, index) => ({
         url: media.url,
         desiredName: generateMediaFilename(media, { nowMs: 1 }),
         inputKind: index === 0 ? 'blob-provider' : index === 3 ? 'owned-blob' : 'direct-url',
+        nativeBlobProvider: index === 0 ? true : undefined,
       }))
     );
     expect(plan.items[3]?.blob).toBe(owner);
@@ -99,6 +105,7 @@ describe('download-plan', () => {
     const plan = planBulkDownload({ mediaItems, mediaBlobProvider: provider });
 
     expect(plan.items.map((item) => item.inputKind)).toEqual(['blob-provider', 'blob-provider']);
+    expect(plan.items.every((item) => item.nativeBlobProvider === undefined)).toBe(true);
     expect(provider).not.toHaveBeenCalled();
   });
 });

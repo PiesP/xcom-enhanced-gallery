@@ -18,7 +18,7 @@ export interface SingleDownloadOutcome {
   readonly filenameConforms?: boolean;
 }
 export interface BulkDownloadOutcome {
-  /** The count refers to the media shown when Download all was requested. */
+  /** Media in this attempt. A supplementary ZIP counts only the entries being retried. */
   readonly total: number;
   /** DOM observation cannot establish the post's attachment total. */
   readonly unknownPostTotal?: boolean;
@@ -34,6 +34,7 @@ export interface BulkDownloadOutcome {
     | 'sourceUnavailable'
     | 'sourceFetchFailed'
     | 'zipSaveFailed'
+    | 'zipSaveUnconfirmed'
     | 'other';
   readonly sourceUnavailable: boolean;
   readonly sourceFetchStatuses?: readonly number[];

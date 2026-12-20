@@ -11,6 +11,7 @@ import type { BrowserContext, Page, Worker } from '@playwright/test';
 import { describe, expect, it } from 'vitest';
 import { COMPACT_FIXTURE_URL } from './install-preparation.ts';
 import { resolveFilenameCaptureLine, withFilenameCorrelation } from './filename-correlation.ts';
+import { bindInstalledChromeWorker } from './installed-chrome-worker.ts';
 
 const url = 'https://pbs.twimg.com/media/GkE5678GHIJKL.jpg?format=jpg&name=orig';
 const pageUrl = `${COMPACT_FIXTURE_URL}?compact=evidence`;
@@ -45,8 +46,16 @@ async function fixture() {
   const downloads = join(root, 'downloads');
   const savedPath = join(downloads, nativeName);
   await Promise.all([mkdir(join(root, 'dist-extension')), mkdir(output), mkdir(downloads)]);
+  const workerSource = 'export {};';
+  const workerPath = `background-${sha256(workerSource)}.js`;
+  const extensionDirectory = join(root, 'dist-extension');
   await Promise.all([
-    writeFile(join(root, 'dist-extension/content.js'), source),
+    writeFile(join(extensionDirectory, 'content.js'), source),
+    writeFile(join(extensionDirectory, workerPath), workerSource),
+    writeFile(
+      join(extensionDirectory, 'manifest.json'),
+      JSON.stringify({ background: { type: 'module', service_worker: workerPath } })
+    ),
     writeFile(savedPath, bytes),
   ]);
 
@@ -100,7 +109,7 @@ async function fixture() {
   const contentRealm = createContext({ URL });
   const cdpSessions: Array<{ detachError?: Error }> = [];
   const worker = {
-    url: () => `chrome-extension://${extensionId}/background.js`,
+    url: () => `chrome-extension://${extensionId}/${workerPath}`,
     evaluate: async (callback: (...args: never[]) => unknown, arg?: unknown) =>
       evaluateInRealm(workerRealm, callback, arg),
   } as unknown as Worker;
@@ -176,9 +185,14 @@ async function fixture() {
         },
       };
     },
-    serviceWorkers: () => [worker],
+    serviceWorkers: () => [
+      { url: () => `chrome-extension://${extensionId}/background.js` },
+      { url: () => `chrome-extension://foreign-extension/${workerPath}` },
+      worker,
+    ],
     browser: () => browser,
   } as unknown as BrowserContext;
+  bindInstalledChromeWorker(context, extensionId, extensionDirectory);
   const page = {
     context: () => context,
     url: () => pageUrl,

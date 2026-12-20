@@ -104,14 +104,16 @@ function captureIdentity(
     const nativeControl = findNativeVideoControlMedia(target);
     const media = nativeControl?.video ?? nativeControl?.thumbnail ?? findMediaElementInDOM(target);
     const sourceValues = sourceValuesOf(media);
-    if (!sourceValues) {
+    const owner = ownerOf(target, extractor);
+    const evidence = captureClickedMediaEvidence(target);
+    if (!sourceValues || (!owner && evidence.mediaType !== 'video')) {
       return null;
     }
     return {
       documentUrl: documentRef.URL,
       ancestry,
-      owner: ownerOf(target, extractor),
-      evidence: captureClickedMediaEvidence(target),
+      owner,
+      evidence,
       media,
       thumbnail: nativeControl?.thumbnail ?? null,
       sourceValues,

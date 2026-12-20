@@ -15,6 +15,7 @@ export interface OrchestratorItem {
   /** Generator-owned post/attachment suffix retained when ZIP names collide. */
   readonly identitySuffix?: string;
   readonly inputKind?: ZipInputKind;
+  readonly nativeBlobProvider?: true;
   readonly sourceUnavailable?: boolean;
   readonly expectedSizeBytes?: number | undefined;
   readonly blob?: OwnedBlob | Promise<OwnedBlob> | undefined;
@@ -32,6 +33,8 @@ export type MediaBlobProvider = ((
 ) => Promise<OwnedBlob | null> | null) & {
   /** Pure capability check; no fetch or Blob creation during planning. */
   readonly supports?: (media: MediaInfo) => boolean;
+  /** Non-null responses always use native Blob bytes with no custom read methods. */
+  readonly nativeBlob?: boolean;
 };
 
 /** Infer actual input fields; callers cannot undercharge a Blob using a label. */
@@ -123,7 +126,9 @@ export interface ZipResult {
 
 export interface BulkDownloadResult {
   success: boolean;
-  status: 'success' | 'partial' | 'error';
+  status: 'success' | 'partial' | 'error' | 'unconfirmed';
+  /** Resolves once the native owner supplies a terminal receipt, without retrying. */
+  confirmation?: Promise<BulkDownloadResult>;
   filesProcessed: number;
   filesSuccessful: number;
   /** Explicit proof from the producer that no native save was attempted. Absence is unknown. */
