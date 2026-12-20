@@ -151,6 +151,16 @@ describe('authenticated X layout click routing', () => {
       `,
     },
     {
+      name: 'a nested preview wrapped by the outer post link',
+      markup: `
+        <article data-testid="tweet">
+          <a href="/outer/status/101/photo/1">
+            <article><div data-testid="tweetPhoto"><img id="preview" width="32" height="32" alt=""></div></article>
+          </a>
+        </article>
+      `,
+    },
+    {
       name: 'a preview with competing post links',
       markup: `
         <article data-testid="tweet">

@@ -178,6 +178,13 @@ test('leaves unsupported trusted previews native during bootstrap and retains an
               width="32" height="32" alt="">
           </div>
           <article data-testid="tweet">
+            <a href="/outer/status/104/photo/1">
+              <article><div data-testid="tweetPhoto">
+                <img id="wrapped" src="${imageOrigin}/media/wrapped.png" width="32" height="32" alt="">
+              </div></article>
+            </a>
+          </article>
+          <article data-testid="tweet">
             <a href="/first/status/102"><time>First candidate</time></a>
             <a href="/second/status/103"><time>Second candidate</time></a>
             <div data-testid="tweetPhoto">
@@ -197,11 +204,15 @@ test('leaves unsupported trusted previews native during bootstrap and retains an
   await page.addScriptTag({ content: earlyInputBundle });
   await page.evaluate(() => {
     for (const target of document.querySelectorAll<HTMLImageElement>(
-      '#ownerless, #owned-second, #ambiguous'
+      '#ownerless, #owned-second, #ambiguous, #wrapped'
     )) {
       let clicks = 0;
       target.addEventListener('click', (event) => {
         target.dataset.nativeClicks = `${++clicks} ${event.isTrusted} ${event.defaultPrevented}`;
+        // Observe native delivery before suppressing navigation in this fixture.
+        if (target.id === 'wrapped') {
+          event.preventDefault();
+        }
       });
     }
     window.__xegEarlyInputObserver = window.__xegEarlyInputFixture.observeEarlyClicks();
@@ -222,6 +233,9 @@ test('leaves unsupported trusted previews native during bootstrap and retains an
   const ambiguous = page.locator('#ambiguous');
   await owned.click();
   await ambiguous.click();
+  const wrapped = page.locator('#wrapped');
+  await wrapped.click();
+  expect.soft(await wrapped.getAttribute('data-native-clicks')).toBe('1 true false');
   await page.evaluate(() => window.__xegEarlyInputObserver?.complete());
   expect(await owned.getAttribute('data-native-clicks')).toBeNull();
   expect.soft(await ambiguous.getAttribute('data-native-clicks')).toBe('1 true false');

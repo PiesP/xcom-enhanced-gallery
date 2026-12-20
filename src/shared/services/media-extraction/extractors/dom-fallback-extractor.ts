@@ -8,7 +8,7 @@
  */
 
 import { MEDIA } from '@constants/media';
-import { STATUS_LINK_SELECTOR, TWEET_TEXT_SELECTOR } from '@constants/selectors';
+import { TWEET_TEXT_SELECTOR } from '@constants/selectors';
 import { normalizeErrorMessage } from '@shared/error/app-error-reporter';
 import { logger } from '@shared/logging/logger';
 import {
@@ -21,6 +21,7 @@ import {
   resolveDomImageOriginal,
 } from '@shared/services/media-extraction/extractors/dom-image-original';
 import {
+  closestLocalStatusLink,
   extractClickContext,
   extractTweetInfo,
 } from '@shared/services/media-extraction/extractors/tweet-info-extractor';
@@ -55,7 +56,7 @@ const DOM_MEDIA_SELECTOR = [
 ].join(', ');
 
 function getOwnedAttachmentOrdinal(element: MediaElement, tweetInfo: TweetInfo): number | null {
-  const link = element.closest<HTMLAnchorElement>('a[href]');
+  const link = closestLocalStatusLink(element);
   if (!link || link.querySelectorAll('img, video').length !== 1) {
     return null;
   }
@@ -238,7 +239,7 @@ export class DOMFallbackExtractor implements MediaExtractorStrategy {
       // Step 1: Find the tweet container
       const article = clickedElement.closest('article');
 
-      const anchor = clickedElement.closest<HTMLElement>(STATUS_LINK_SELECTOR);
+      const anchor = closestLocalStatusLink(clickedElement);
       const anchorOwner = anchor ? extractTweetInfo(anchor) : null;
       // Article-less recovery is bounded to a positively owned enclosing link.
       const tile = anchorOwner?.tweetId === tweetInfo.tweetId ? anchor : null;
@@ -401,7 +402,7 @@ export class DOMFallbackExtractor implements MediaExtractorStrategy {
       const currentSource = currentClicked ? extractMediaUrlFromElement(currentClicked) : null;
       const currentContainer = article
         ? clickedElement.closest('article')
-        : clickedElement.closest<HTMLElement>(STATUS_LINK_SELECTOR);
+        : closestLocalStatusLink(clickedElement);
       if (
         !clickedElement.isConnected ||
         !currentClicked?.isConnected ||

@@ -137,6 +137,19 @@ describe('scoped DOM recovery', () => {
     expect(result.mediaItems[result.clickedIndex!]?.url).toContain('v2.mp4');
   });
 
+  it('does not borrow a photo ordinal from a link wrapping a different article', async () => {
+    document.body.innerHTML = `<article><a href="/author/status/222/photo/8">
+      <article><img id="selected" data-tweet-id="222" data-user="author"
+        src="https://pbs.twimg.com/media/selected.jpg"></article>
+    </a></article>`;
+    const result = await recover('selected');
+    expect(result.success).toBe(true);
+    expect(result.mediaItems[0]?.attachmentOrdinal).toBeUndefined();
+    expect(generateMediaFilename(result.mediaItems[0]!)).toMatch(
+      /^author_222_source-[0-9a-f]{16}\.jpg$/u
+    );
+  });
+
   it('recovers only the trusted article-less tile with explicit partial scope', async () => {
     document.body.innerHTML = `<div><a href="/author/status/222/photo/2">${photo('selected')}</a><a href="/other/status/333/photo/1">${photo('neighbor')}</a></div>`;
     const result = await recover('selected');

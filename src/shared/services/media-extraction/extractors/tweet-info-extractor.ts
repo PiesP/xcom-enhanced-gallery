@@ -175,10 +175,19 @@ const extractFromDOM: ExtractionStrategy = (element) => {
   };
 };
 
+/** An enclosing post link can wrap a whole nested article without owning its media. */
+export function closestLocalStatusLink(element: HTMLElement): HTMLAnchorElement | null {
+  const link = element.closest<HTMLAnchorElement>('a[href]');
+  return link?.matches(STATUS_LINK_SELECTOR) &&
+    link.closest('article') === element.closest('article')
+    ? link
+    : null;
+}
+
 /** Strategy 2: Status link enclosing the clicked media */
 const extractFromMediaGridItem: ExtractionStrategy = (element) => {
   // Media links use paths such as /User/status/ID/photo/1 or /video/1.
-  const link = element.closest(STATUS_LINK_SELECTOR);
+  const link = closestLocalStatusLink(element);
   if (!link) {
     return null;
   }
@@ -293,7 +302,7 @@ function requestInfo(
 /** Keep query context separate from ownership in a bounded clickable branch. */
 export function extractClickContext(element: HTMLElement): TweetClickContext | null {
   let owner = extractTweetInfo(element);
-  const enclosing = element.closest(STATUS_LINK_SELECTOR);
+  const enclosing = closestLocalStatusLink(element);
   const enclosingOwner = enclosing ? strictStatusLink(enclosing) : null;
   const attributeId = element.dataset.tweetId;
   if (attributeId && enclosingOwner && attributeId !== enclosingOwner.tweetId) {
