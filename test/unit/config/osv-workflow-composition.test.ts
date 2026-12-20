@@ -9,7 +9,7 @@ const workflow = readFileSync(
   'utf8'
 );
 const providerPin = '9a9471ad301e439bcd1ebc52334cf6b4399510e7';
-const runtimePin = '38cd1cb18c9c37e57e8b53a98e811450bb1a18fc';
+const runtimePin = '5cbbf208035f4e771725d37f43bfdc73c3d7043e';
 const active = "${{ needs.changes.result != 'success' || needs.changes.outputs.osv != 'false' }}";
 const inactive = "${{ needs.changes.result == 'success' && needs.changes.outputs.osv == 'false' }}";
 const upload =

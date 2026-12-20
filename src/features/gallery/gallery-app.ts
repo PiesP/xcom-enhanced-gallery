@@ -8,7 +8,10 @@
 import { GALLERY_READY_ATTRIBUTE } from '@constants/readiness';
 import type { GalleryRenderer } from '@features/gallery/gallery-renderer';
 import { startOpeningFeedback } from '@features/gallery/opening-feedback';
-import { showEntryFailure } from '@features/gallery/entry-failure-feedback';
+import {
+  type EntryFailureAction,
+  showEntryFailure,
+} from '@features/gallery/entry-failure-feedback';
 import { mergeAbortSignalsWithCleanup } from '@piesp/browser-core/error';
 import { clampIndex } from '@piesp/browser-core/util';
 import { getNotificationAdapter, notifySafely } from '@platform/index';
@@ -80,7 +83,7 @@ export class GalleryApp {
   private sessionEpoch = 0;
   private sessionAbortController: AbortController | null = null;
   private nativeVideoRecoveryDispose: (() => void) | null = null;
-  private entryFailureDispose: (() => void) | null = null;
+  private entryFailure: ReturnType<typeof showEntryFailure> = null;
 
   constructor(renderer: GalleryRenderer) {
     this.renderer = renderer;
@@ -140,8 +143,8 @@ export class GalleryApp {
   }
 
   private async handleMediaClick(element: HTMLElement, _event: MouseEvent): Promise<void> {
-    this.entryFailureDispose?.();
-    this.entryFailureDispose = null;
+    this.entryFailure?.dispose();
+    this.entryFailure = null;
     this.nativeVideoRecoveryDispose?.();
     this.nativeVideoRecoveryDispose = null;
     const videoClick = captureClickedMediaEvidence(element).mediaType === 'video';
@@ -224,21 +227,11 @@ export class GalleryApp {
           metadata: { success: result.success, failureKind: result.failureKind },
         });
         const lang = getLanguageService();
-        const recovery = videoClick
-          ? this.armVideoRecoveryAndGetMessage(opId, epoch, element, clickUrl)
-          : '';
-        this.showEntryFailure(
-          element,
-          opId,
-          epoch,
-          clickUrl,
-          lang.translate(mediaFailureMessage(result.failureKind)) + recovery
-        );
-        notifySafely(
-          getNotificationAdapter(),
-          lang.translate('msg.err.loadMedia.title'),
-          lang.translate(mediaFailureMessage(result.failureKind)) + recovery
-        );
+        const recovery = videoClick ? this.armVideoRecovery(opId, epoch, element, clickUrl) : null;
+        const message =
+          lang.translate(mediaFailureMessage(result.failureKind)) + (recovery?.message ?? '');
+        this.showEntryFailure(element, opId, epoch, clickUrl, message, recovery?.action);
+        notifySafely(getNotificationAdapter(), lang.translate('msg.err.loadMedia.title'), message);
       }
     } catch (error) {
       if (!this.isCurrentMediaClick(opId, epoch, clickController, clickUrl)) {
@@ -247,20 +240,19 @@ export class GalleryApp {
       stopOpeningFeedback();
       mediaErrorReporter.error(error, { code: 'MEDIA_EXTRACTION_ERROR' });
       const lang = getLanguageService();
-      const recovery = videoClick
-        ? this.armVideoRecoveryAndGetMessage(opId, epoch, element, clickUrl)
-        : '';
+      const recovery = videoClick ? this.armVideoRecovery(opId, epoch, element, clickUrl) : null;
       this.showEntryFailure(
         element,
         opId,
         epoch,
         clickUrl,
-        lang.translate('msg.err.loadMedia.body') + recovery
+        lang.translate('msg.err.loadMedia.body') + (recovery?.message ?? ''),
+        recovery?.action
       );
       notifySafely(
         getNotificationAdapter(),
         lang.translate('msg.err.generic'),
-        normalizeErrorMessage(error).slice(0, 240) + recovery
+        normalizeErrorMessage(error).slice(0, 240) + (recovery?.message ?? '')
       );
     } finally {
       stopOpeningFeedback();
@@ -277,12 +269,14 @@ export class GalleryApp {
     opId: number,
     epoch: number,
     clickUrl: string,
-    message: string
+    message: string,
+    action?: EntryFailureAction
   ): void {
     const lang = getLanguageService();
-    this.entryFailureDispose = showEntryFailure({
+    this.entryFailure = showEntryFailure({
       element,
       message,
+      action,
       nextAction: lang.translate('msg.gal.entryFailureNext'),
       dismissLabel: lang.translate('msg.gal.dismissFailure'),
       // This message outlives extraction, but never its attempt/source/session.
@@ -311,17 +305,17 @@ export class GalleryApp {
     );
   }
 
-  private armVideoRecoveryAndGetMessage(
+  private armVideoRecovery(
     opId: number,
     epoch: number,
     element: HTMLElement,
     clickUrl: string
-  ): string {
+  ): { readonly message: string; readonly action?: EntryFailureAction } {
     const lang = getLanguageService();
     if (!tryGetSettings()) {
-      return ` ${lang.translate('msg.err.loadMedia.nativeVideoControls')}`;
+      return { message: ` ${lang.translate('msg.err.loadMedia.nativeVideoControls')}` };
     }
-    this.nativeVideoRecoveryDispose = startNativeVideoRecovery({
+    const recovery = startNativeVideoRecovery({
       isCurrent: () =>
         this.initialized &&
         opId === this.mediaClickCounter &&
@@ -329,12 +323,15 @@ export class GalleryApp {
         location.href === clickUrl &&
         element.isConnected &&
         !gallerySignals.isOpen,
-      onEnabled: () =>
+      onEnabled: () => {
+        this.entryFailure?.dismiss();
+        this.entryFailure = null;
         notifySafely(
           getNotificationAdapter(),
           lang.translate('st.videoClickMode'),
           lang.translate('msg.err.loadMedia.nativeVideoEnabled')
-        ),
+        );
+      },
       onError: (error) => {
         mediaErrorReporter.error(error, { code: 'NATIVE_VIDEO_MODE_SAVE_FAILED' });
         notifySafely(
@@ -344,7 +341,11 @@ export class GalleryApp {
         );
       },
     });
-    return ` ${lang.translate('msg.err.loadMedia.nativeVideoRecovery')}`;
+    this.nativeVideoRecoveryDispose = recovery.dispose;
+    return {
+      message: ` ${lang.translate('msg.err.loadMedia.nativeVideoRecovery')}`,
+      action: { label: lang.translate('st.videoClickNative'), activate: recovery.enable },
+    };
   }
 
   openGallery(
@@ -355,8 +356,8 @@ export class GalleryApp {
     if (mediaItems.length === 0) {
       return;
     }
-    this.entryFailureDispose?.();
-    this.entryFailureDispose = null;
+    this.entryFailure?.dispose();
+    this.entryFailure = null;
 
     try {
       const validIndex = clampIndex(startIndex, mediaItems.length);
@@ -381,8 +382,8 @@ export class GalleryApp {
   }
 
   close(): void {
-    this.entryFailureDispose?.();
-    this.entryFailureDispose = null;
+    this.entryFailure?.dispose();
+    this.entryFailure = null;
     this.nativeVideoRecoveryDispose?.();
     this.nativeVideoRecoveryDispose = null;
     this.mediaClickAbortController?.abort();
@@ -394,8 +395,8 @@ export class GalleryApp {
   }
 
   async cleanup(): Promise<void> {
-    this.entryFailureDispose?.();
-    this.entryFailureDispose = null;
+    this.entryFailure?.dispose();
+    this.entryFailure = null;
     this.nativeVideoRecoveryDispose?.();
     this.nativeVideoRecoveryDispose = null;
     document.documentElement.removeAttribute(GALLERY_READY_ATTRIBUTE);

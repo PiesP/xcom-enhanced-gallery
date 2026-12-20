@@ -216,6 +216,42 @@ describe('SettingsService', () => {
       expect(stored.gallery.theme).toBe('dark');
       expect(service.hasUnsavedChanges()).toBe(false);
     });
+
+    it('persists the same video mode when an explicit retry follows an unsaved write', async () => {
+      let stored = createDefaultSettings(1_000);
+      stored.gallery.videoClickMode = 'allow-all';
+      let denied = true;
+      const repository: SettingsRepository = {
+        loadState: vi.fn(async () => ({
+          settings: globalThis.structuredClone(stored),
+          available: true,
+        })),
+        saveChanges: vi.fn(async (changes, timestamp) => {
+          if (denied) {
+            throw new Error('denied');
+          }
+          stored = applyChanges(stored, changes, timestamp);
+          return globalThis.structuredClone(stored);
+        }),
+      };
+      service = new SettingsService(repository);
+      await service.initialize();
+      await expect(service.set('gallery.videoClickMode', 'block-all')).rejects.toThrow('denied');
+      expect(stored.gallery.videoClickMode).toBe('allow-all');
+      expect(service.get('gallery.videoClickMode')).toBe('block-all');
+      expect(service.hasUnsavedChanges()).toBe(true);
+
+      denied = false;
+      await service.set('gallery.videoClickMode', 'block-all');
+      expect(service.hasUnsavedChanges()).toBe(false);
+      await service.set('gallery.videoClickMode', 'block-all');
+      expect(repository.saveChanges).toHaveBeenCalledTimes(2);
+
+      const reloaded = new SettingsService(repository);
+      await reloaded.initialize();
+      expect(reloaded.get('gallery.videoClickMode')).toBe('block-all');
+      reloaded.destroy();
+    });
   });
 
   it('serializes a delayed retry ahead of a newer setting so the newer edit wins', async () => {

@@ -2,7 +2,13 @@
 // Copyright (c) 2026 PiesP
 
 import { HttpResponseSizeLimitError } from '@shared/error/http-response-size-limit-error';
-import { downloadLiveByteBudget } from '@shared/services/download/live-byte-budget';
+import { CRC32_CHUNK_SIZE } from '@shared/external/zip/streaming-zip-writer';
+import {
+  downloadLiveByteBudget,
+  LiveByteBudget,
+  reserveBinaryResponse,
+  type LiveByteLease,
+} from '@shared/services/download/live-byte-budget';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 const fetchOwnedArrayBufferWithRetry = vi.hoisted(() => vi.fn());
@@ -173,5 +179,98 @@ describe('downloadAsZip response bounds', () => {
 
     expect(result).toMatchObject({ filesSuccessful: 2, resourceLimitExceeded: false });
     expect(getBlob).toHaveBeenCalledWith(undefined, 2);
+  });
+
+  it('admits the exact native-Blob cap while both transport charges are still retained', async () => {
+    const entryBytes = CRC32_CHUNK_SIZE + 3;
+    const entryAvailable = 3 * entryBytes + CRC32_CHUNK_SIZE;
+    // Two 22-byte EOCD units and two (256 + 8) metadata units for a one-byte filename.
+    const overhead = 2 * (22 + 256 + 8);
+    const onUsage = vi.fn<(bytes: number) => void>();
+    const budget = new LiveByteBudget(undefined, onUsage);
+    const competingOwner = budget.reserve(budget.limitBytes - entryAvailable - overhead);
+    const blob = new Blob([new Uint8Array(entryBytes)]);
+    let transport: LiveByteLease | undefined;
+    const provider = vi.fn(async (_signal?: AbortSignal, cap = 0) => {
+      const response = reserveBinaryResponse(budget, cap);
+      expect(response.maxBytes).toBe(entryBytes);
+      expect(budget.availableBytes).toBe(0);
+      transport = response.lease;
+      return { value: blob, lease: transport.fork() };
+    });
+    const item = {
+      url: 'https://pbs.twimg.com/media/photo.jpg',
+      desiredName: 'a',
+      expectedSizeBytes: entryBytes,
+    };
+
+    try {
+      const ordinary = await downloadAsZip([{ ...item, getBlob: provider }], {
+        liveBudget: budget,
+      });
+      expect(ordinary).toMatchObject({ filesSuccessful: 0, resourceLimitExceeded: true });
+      expect(provider).not.toHaveBeenCalled();
+      ordinary.dispose();
+
+      const admitted = await downloadAsZip(
+        [{ ...item, getBlob: provider, nativeBlobProvider: true }],
+        { liveBudget: budget }
+      );
+      expect(admitted).toMatchObject({ filesSuccessful: 1, resourceLimitExceeded: false });
+      expect(provider).toHaveBeenCalledWith(undefined, entryBytes);
+      expect(onUsage.mock.calls.every(([bytes]) => bytes <= budget.limitBytes)).toBe(true);
+      expect(fetchOwnedArrayBufferWithRetry).not.toHaveBeenCalled();
+      admitted.dispose();
+      expect(budget.usedBytes).toBe(competingOwner.bytes + 2 * entryBytes);
+    } finally {
+      transport?.release();
+      competingOwner.release();
+    }
+    expect(budget.usedBytes).toBe(0);
+  });
+
+  it('keeps a custom reader and URL fallback on their permitted paths', async () => {
+    const budget = new LiveByteBudget(800);
+    const customRead = vi.fn(async () => new Uint8Array([3]).buffer);
+    const value = new Blob(['x']);
+    Object.defineProperty(value, 'arrayBuffer', { value: customRead });
+    const getBlob = vi.fn(async () => ({ value, lease: budget.reserve(1) }));
+    const item = { url: 'https://pbs.twimg.com/media/photo.jpg', desiredName: 'a' };
+
+    const generic = await downloadAsZip([{ ...item, getBlob }], { liveBudget: budget });
+    expect(generic.filesSuccessful).toBe(1);
+    expect(getBlob).toHaveBeenCalledWith(undefined, 57);
+    expect(customRead).toHaveBeenCalledOnce();
+    generic.dispose();
+
+    const unexpected = await downloadAsZip([{ ...item, getBlob, nativeBlobProvider: true }], {
+      liveBudget: budget,
+    });
+    expect(unexpected).toMatchObject({
+      filesSuccessful: 0,
+      failures: [
+        { error: expect.stringContaining('Native ZIP Blob provider returned a custom Blob') },
+      ],
+    });
+    expect(customRead).toHaveBeenCalledOnce();
+    expect(fetchOwnedArrayBufferWithRetry).not.toHaveBeenCalled();
+    unexpected.dispose();
+    expect(budget.usedBytes).toBe(0);
+
+    const fallback = await downloadAsZip(
+      [{ ...item, getBlob: () => null, nativeBlobProvider: true }],
+      { liveBudget: budget }
+    );
+    expect(fallback.filesSuccessful).toBe(1);
+    expect(fetchOwnedArrayBufferWithRetry.mock.calls[0]?.[4]).toBe(57);
+    fallback.dispose();
+
+    const direct = await downloadAsZip([{ ...item, nativeBlobProvider: true }], {
+      liveBudget: budget,
+    });
+    expect(direct.filesSuccessful).toBe(1);
+    expect(fetchOwnedArrayBufferWithRetry.mock.calls[1]?.[4]).toBe(76);
+    direct.dispose();
+    expect(budget.usedBytes).toBe(0);
   });
 });

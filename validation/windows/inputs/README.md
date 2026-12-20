@@ -17,10 +17,11 @@ BiDi pointer/keyboard input. It records native modal and host inertness,
 Tab/Shift+Tab, anchored tooltips on a scrolled host and resized viewport,
 Arabic selection through the native select, narrow RTL tooltip layout,
 Settings/help/gallery Escape ownership, host state and opener restoration, and
-reopen. It retains `firefox-native-ui-observations.json`, screenshots, and the
-common `firefox-installation.json` receipt on success or failure. The filename
-download scenarios do not run in this focused route. Remove only this task-owned
-selector after the attempt; retain failed receipts and screenshots.
+reopen. Once the UI probe starts, it writes
+`firefox-native-ui-observations.json` and saves any screenshots it reaches.
+Keep those artifacts with the common `firefox-installation.json` receipt when
+available. This focused route runs the UI probe only. Remove only the
+task-owned selector after the attempt and retain any failure evidence.
 
 For Chrome/Edge:
 
@@ -220,11 +221,11 @@ For the focused #482 installed filename scenario, create ignored
 
 With `--installation extension`, this runs the owned A/B/C quote, DOM, ZIP,
 conflict and failed-only recovery cycle in Chrome/Edge. Firefox uses its separate
-focused installed filename, collision and notice fixture. With `--installation userscript`, it
-runs a smaller manager-backed visible `/photo/2` save and checks the native
-filename, source and bytes. Remove the selector after the attempt. The filename
-cycle uses controlled fixtures. Extension runs may append separate public-status
-observations with `--live-url`; the live observer does not save files.
+focused installed filename, collision and notice fixture. In Chrome/Edge,
+`--installation userscript` runs a smaller manager-backed visible `/photo/2`
+save and checks the native filename, source and bytes. Chrome/Edge extension
+runs may append a separate read-only public-status observation with
+`--live-url`. Remove the selector after the attempt.
 
 The Chrome/Edge extension cycle also opens one owner with four distinct
 JPG/PNG/PNG/JPG sources whose API navigation links all end in `/photo/1`. It
@@ -238,8 +239,9 @@ observation records at most twelve API media entities, their original list
 positions, validated same-owner navigation hints, and bounded source fields if
 the public post is accessible; it does not issue a native save.
 
-For a diagnosis that must retain nonconforming native names and continue to the
-public observation, add `"diagnosticOnly": true` to this selector. Only that
+For a Chrome/Edge extension diagnosis that must retain nonconforming native
+names and continue to the public observation, add `"diagnosticOnly": true` to
+this selector. Only that
 explicit mode records known CDN/active-control basenames without accepting
 filename conformance. Default qualification requires intended XEG-only names and visible actual-name
 reporting for browser filename overrides. Active controls use a distinct literal
@@ -537,3 +539,26 @@ fixture followed by language/theme selection, durable and fresh-document readbac
 and exact prior preference restoration on X. It does not run the previous full
 live download, keyboard, video or site-navigation campaign. Login, consent and
 challenge prerequisites remain untouched; a missing prerequisite is blocked.
+
+## Firefox native ZIP
+
+For the registered three-video native ZIP cohort, place exactly
+{"scenario":"native-zip"} in the ignored native-zip.json. Stage its manifest,
+public metadata, posters, and three exact original MP4 files in the ignored
+native-zip-fixture directory beside the selector. The runner verifies the frozen
+input digests and file sizes. Stage only in a disposable private checkout.
+Remove both the selector and fixture directory before unrelated bundles.
+The controller collects numbered archive parts within the per-file transport
+limit. Reassemble them in manifest order and verify the original ZIP digest.
+
+Use desktop Firefox in installed extension mode with this selector alone.
+The task-owned HTTPS loopback serves only registered paths and reproduces the
+chunked, gzip, fixed-length and bounded playback-range responses. The ZIP lane
+admits video.twimg.com to this loopback. Each of the other Firefox lanes keeps
+its existing routing and retention bounds.
+
+The receipt requires the trusted ZIP click, all three original transfers,
+an extension-owned completed native download, the exact ZIP name, member order,
+member CRCs and bytes, and the independently registered archive hash. It records
+the ordinary native save. Natural background retirement before download ID
+binding, measured performance, and live-site behavior require separate evidence.

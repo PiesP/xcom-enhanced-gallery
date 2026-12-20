@@ -211,7 +211,7 @@ export async function runInstalledVideoSaveFormatProbe({
         nativeDownloads: 0,
         nativeSettleMs,
       });
-      await notice.locator('button').click();
+      await notice.getByRole('button', { name: 'Dismiss error', exact: true }).click();
       await notice.waitFor({ state: 'detached' });
       if (kind === 'unknown') {
         // The three intentional API denials open this page's extraction circuit.
@@ -250,7 +250,7 @@ export async function runInstalledVideoSaveFormatProbe({
           nativeDownloads: 0,
           nativeSettleMs,
         });
-        await notice.locator('button').click();
+        await notice.getByRole('button', { name: 'Dismiss error', exact: true }).click();
         await notice.waitFor({ state: 'detached' });
         continue;
       }

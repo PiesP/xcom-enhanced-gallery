@@ -67,6 +67,7 @@ $cases = @(
       timeout: 30_000,
     }
   );
+  assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr || result.stdout);
   return JSON.parse(result.stdout.trim()) as Array<{ name: string; allowed: boolean }>;
 }

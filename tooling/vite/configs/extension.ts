@@ -1,3 +1,4 @@
+import { galleryTemplateCompiler } from '../plugins/gallery-static-template.ts';
 import { resolve } from 'node:path';
 import type { Plugin, UserConfig } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
@@ -11,7 +12,6 @@ export type ExtensionBrowser = 'chrome' | 'firefox';
 
 interface ExtensionTarget {
   buildTarget: string;
-  emptyBackgroundOutDir: boolean;
   inlineBackgroundCss: boolean;
   manifestFile: string;
   outDir: string;
@@ -21,14 +21,12 @@ const root = resolve(import.meta.dirname, '..', '..', '..');
 const targets: Record<ExtensionBrowser, ExtensionTarget> = {
   chrome: {
     buildTarget: 'chrome117',
-    emptyBackgroundOutDir: false,
     inlineBackgroundCss: false,
     manifestFile: 'manifest.json',
     outDir: resolve(root, 'dist-extension'),
   },
   firefox: {
     buildTarget: 'firefox128',
-    emptyBackgroundOutDir: true,
     inlineBackgroundCss: true,
     manifestFile: 'manifest.firefox.json',
     outDir: resolve(root, 'dist-extension-firefox'),
@@ -38,6 +36,7 @@ const targets: Record<ExtensionBrowser, ExtensionTarget> = {
 function extensionPlugins(): Plugin[] {
   return [
     solidPlugin({
+      babel: { plugins: [galleryTemplateCompiler] },
       solid: {
         omitNestedClosingTags: true,
       },
@@ -45,7 +44,9 @@ function extensionPlugins(): Plugin[] {
   ];
 }
 
-function sharedConfig(): Pick<UserConfig, 'define' | 'logLevel' | 'resolve' | 'root'> {
+function sharedConfig(
+  browser: ExtensionBrowser
+): Pick<UserConfig, 'define' | 'logLevel' | 'resolve' | 'root'> {
   const version = getVersionFromPackageJson();
   if (!version) {
     throw new Error('package.json does not define a valid version.');
@@ -58,6 +59,7 @@ function sharedConfig(): Pick<UserConfig, 'define' | 'logLevel' | 'resolve' | 'r
     },
     define: {
       __DEV__: JSON.stringify(false),
+      __FIREFOX_EXTENSION__: JSON.stringify(browser === 'firefox'),
       __VERSION__: JSON.stringify(version),
     },
     logLevel: 'warn',
@@ -72,6 +74,7 @@ export function extensionBackgroundConfig(browser: ExtensionBrowser): UserConfig
       root,
       outDir: target.outDir,
       manifestFile: target.manifestFile,
+      chromeWorker: browser === 'chrome',
     })
   );
   plugins.push(moduleFootprintPlugin(`${browser}-background`));
@@ -80,11 +83,11 @@ export function extensionBackgroundConfig(browser: ExtensionBrowser): UserConfig
   }
 
   return {
-    ...sharedConfig(),
+    ...sharedConfig(browser),
     plugins,
     build: {
       outDir: target.outDir,
-      emptyOutDir: target.emptyBackgroundOutDir,
+      emptyOutDir: true,
       sourcemap: false,
       minify: false,
       target: [target.buildTarget],
@@ -108,7 +111,7 @@ export function extensionContentConfig(browser: ExtensionBrowser): UserConfig {
   const target = targets[browser];
 
   return {
-    ...sharedConfig(),
+    ...sharedConfig(browser),
     plugins: [
       ...extensionPlugins(),
       cssInlinePlugin(),

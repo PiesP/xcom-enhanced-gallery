@@ -36,11 +36,15 @@ export interface DownloadAdapter {
     headers?: Record<string, string>,
     signal?: AbortSignal
   ): Promise<void | DownloadReceipt>;
+  /** Block an unresolved duplicate or wait only for cleanup of a terminal ZIP. */
+  archiveAdmission?(operationKey: string): 'pending' | Promise<void> | undefined;
   downloadBlob(
     blob: Blob,
     filename: string,
     signal?: AbortSignal,
-    onObjectUrlReleased?: () => void
+    onObjectUrlReleased?: () => void,
+    /** Stable selection identity for adapters that reconcile an unresolved ZIP. */
+    archiveOperationKey?: string
   ): Promise<void>;
   /**
    * Whether this runtime requires page-owned Blob handoff for a URL download.
@@ -54,6 +58,8 @@ export interface NotificationAdapter {
 }
 
 export interface HttpRequestAdapter {
+  /** A successful bounded Blob response uses an unmodified native Blob in this realm. */
+  readonly nativeBoundedBlob?: true;
   request(details: HttpRequestDetails): HttpRequestControl;
 }
 

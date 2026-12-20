@@ -8,6 +8,8 @@ import {
 } from '@shared/external/zip/streaming-zip-writer';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
+import { verifyStoredZip } from '../../../../../validation/windows/download-memory.ts';
+
 const BASELINE_ZIP_HEX =
   '504b0304140000080000000000002639f4cb09000000090000000900000066697273742e747874313233343536373839504b0304140000080000000000002438b23f04000000040000000a0000007365636f6e642e62696e000102ff504b01021400140000080000000000002639f4cb090000000900000009000000000000000000000000000000000066697273742e747874504b01021400140000080000000000002438b23f04000000040000000a00000000000000000000000000300000007365636f6e642e62696e504b050600000000020002006f0000005c0000000000';
 
@@ -44,6 +46,37 @@ describe('StreamingZipWriter cooperative CRC32', () => {
 
     const bytes = await archiveBytes(writer);
     expect(toHex(bytes)).toBe(BASELINE_ZIP_HEX);
+  });
+
+  it('rejects same-length archive defects in the acceptance verifier', async () => {
+    const entries = [
+      { filename: 'first.txt', bytes: Buffer.from('123456789') },
+      { filename: '두 번째.bin', bytes: Buffer.from([0, 31, 128, 255]) },
+    ];
+    const writer = new StreamingZipWriter();
+    for (const entry of entries) {
+      await writer.addFile(entry.filename, entry.bytes);
+    }
+    const clean = Buffer.from(await archiveBytes(writer));
+    const verified = verifyStoredZip(clean, entries);
+    expect(verified.entryOrder).toEqual(['first.txt', '두 번째.bin']);
+    expect(verified.entries[0]?.crc32).toBe(0xcbf43926);
+
+    const localPayloadOffset = 30 + Buffer.byteLength('first.txt');
+    const centralHeaderOffset = clean.readUInt32LE(clean.length - 22 + 16);
+    const variants = [
+      [localPayloadOffset, /ZIP contents differ for first\.txt/],
+      [14, /ZIP CRC differs for first\.txt/],
+      [centralHeaderOffset + 16, /Central CRC differs from local header/],
+    ] as const;
+    for (const [offset, diagnostic] of variants) {
+      const corrupt = Buffer.from(clean);
+      corrupt.writeUInt8(corrupt.readUInt8(offset) ^ 1, offset);
+      expect(() => verifyStoredZip(corrupt, entries)).toThrow(diagnostic);
+    }
+    expect(() => verifyStoredZip(clean, [...entries].reverse())).toThrow(
+      /ZIP entry order differs from fixture order/
+    );
   });
 
   it.each([

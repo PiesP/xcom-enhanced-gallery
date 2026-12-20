@@ -53,7 +53,7 @@ export const zhCn: LanguageStrings = {
     videoClickUnmarked: '也从支持的播放按钮打开',
     videoClickHelp:
       '选择符合条件的视频点击的处理方式。图库会使用已保存的音频设置，从头打开独立且暂停的播放器；关闭图库不会自动恢复 X 的播放。普通播放器控件仍由 X 处理。',
-    videoClickSaveError: '无法保存视频点击设置。当前设置仍然有效，请重试。',
+    videoClickSaveError: '无法确认视频点击设置已保存，请重试。',
     unsavedSettings: '设置仅在当前会话生效，尚未保存。',
     unsavedSession: '仅在此会话生效 · 未保存',
     retrySettingsSave: '重试保存',
@@ -75,8 +75,7 @@ export const zhCn: LanguageStrings = {
         ownerUnconfirmed: '无法确认所选媒体属于哪个帖子。',
         mismatch: '返回的媒体与所选项目不匹配。',
         cancelled: '媒体加载已取消。',
-        nativeVideoRecovery:
-          '使用 X 视频的播放或暂停控件，或按 Alt+Shift+V 让视频点击继续由 X 处理。',
+        nativeVideoRecovery: '选择“在 X 中处理视频点击”或按 Alt+Shift+V，然后使用视频控件。',
         nativeVideoControls: '要继续观看，请使用 X 视频的播放或暂停控件。',
         nativeVideoEnabled:
           '视频点击现在由 X 处理。若要再次使用图库，请在图库设置中更改“视频点击”。',
@@ -127,7 +126,8 @@ export const zhCn: LanguageStrings = {
         resourceLimit: '已达到下载内存上限。请等待正在进行的下载完成；若问题持续，请刷新页面。',
         sourceUnavailable: '无法核实原始图片来源。请打开原帖重试该项目。',
         sourceFetchFailed: '媒体源请求失败（HTTP {statuses}）。请重新打开原帖并重试遗漏的项目。',
-        zipSaveFailed: 'ZIP 已准备好，但浏览器未接受保存请求。',
+        zipSaveFailed: 'ZIP 已准备好，但未能完成保存。',
+        zipSaveUnconfirmed: '无法确认 ZIP 是否已保存。请先查看浏览器的下载列表，再重试。',
         other: '部分项目无法加入 ZIP。请重新打开图库后重试。',
         nextAction:
           '再次点击“下载全部”会为所有显示的项目创建新的 ZIP，包括已交付的项目。必要时请重新打开帖子，减少项目后重试。',

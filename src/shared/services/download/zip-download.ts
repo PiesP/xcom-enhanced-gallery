@@ -278,12 +278,18 @@ export async function downloadAsZip(
         blobOverhead = liveBudget.reserve(256 + filename.length * 8);
         const inputKind = getZipInputKind(item);
         const usesBlob = inputKind !== 'direct-url';
-        // Preserve conservative transport, CRC scratch and archive-copy admission.
+        const nativeBlobProvider =
+          inputKind === 'blob-provider' && item.nativeBlobProvider === true;
+        const available = liveBudget.availableBytes;
+        // A native Blob needs two transport reservations, the final ZIP copy and bounded CRC scratch.
+        // An arbitrary Blob reader may need a full additional copy before transport has settled.
         const liveEntryCap = Math.min(
           maxEntryBytes,
           supplied
             ? supplied.value.size
-            : Math.floor(liveBudget.availableBytes / (usesBlob ? 4 : 3))
+            : nativeBlobProvider
+              ? Math.max(Math.floor(available / 4), Math.floor((available - CRC32_CHUNK_SIZE) / 3))
+              : Math.floor(available / (usesBlob ? 4 : 3))
         );
         if (knownSize !== undefined && knownSize > liveEntryCap) {
           throw new DownloadResourceLimitError();
@@ -336,6 +342,9 @@ export async function downloadAsZip(
               );
             }
             const retained = BorrowedZipBlob.from(blob);
+            if (nativeBlobProvider && !retained) {
+              throw new TypeError('Native ZIP Blob provider returned a custom Blob');
+            }
             if (retained && retained.byteLength <= CRC32_CHUNK_SIZE) {
               // A single read can supply the stored typed member and its checksum.
               body = crcScratch;

@@ -53,8 +53,7 @@ export const ko: LanguageStrings = {
     videoClickUnmarked: '지원되는 재생 버튼에서도 열기',
     videoClickHelp:
       '적격 동영상 클릭을 처리할 위치를 선택합니다. 갤러리는 별도의 일시정지된 플레이어를 처음부터 열고 저장된 오디오 설정을 사용합니다. 닫아도 X의 재생은 자동으로 재개되지 않습니다. 일반 플레이어 컨트롤은 X에서 작동합니다.',
-    videoClickSaveError:
-      '동영상 클릭 설정을 저장하지 못했습니다. 현재 설정이 계속 적용됩니다. 다시 시도하세요.',
+    videoClickSaveError: '동영상 클릭 설정이 저장됐는지 확인하지 못했습니다. 다시 시도하세요.',
     unsavedSettings: '설정이 현재 세션에만 적용되었으며 저장되지 않았습니다.',
     unsavedSession: '현재 세션에만 적용됨 · 저장되지 않음',
     retrySettingsSave: '다시 저장',
@@ -82,7 +81,7 @@ export const ko: LanguageStrings = {
         mismatch: '받은 미디어가 선택한 항목과 일치하지 않습니다.',
         cancelled: '미디어 불러오기가 취소되었습니다.',
         nativeVideoRecovery:
-          'X 동영상의 재생·일시정지 컨트롤을 사용하거나 Alt+Shift+V를 눌러 동영상 클릭을 X에서 처리하세요.',
+          '‘동영상 클릭을 X에서 처리’를 선택하거나 Alt+Shift+V를 누른 뒤 동영상 컨트롤을 사용하세요.',
         nativeVideoControls: '계속 보려면 X 동영상의 재생·일시정지 컨트롤을 사용하세요.',
         nativeVideoEnabled:
           '이제 동영상 클릭은 X에서 처리됩니다. 갤러리를 다시 사용하려면 갤러리 설정의 동영상 클릭을 변경하세요.',
@@ -136,7 +135,9 @@ export const ko: LanguageStrings = {
           '원본 이미지 출처를 확인할 수 없습니다. 해당 항목은 원래 게시물에서 다시 시도하세요.',
         sourceFetchFailed:
           '미디어 원본 요청에 실패했습니다(HTTP {statuses}). 원래 게시물을 다시 열어 제외된 항목을 재시도하세요.',
-        zipSaveFailed: 'ZIP을 준비했지만 브라우저가 저장 요청을 받지 않았습니다.',
+        zipSaveFailed: 'ZIP을 준비했지만 저장을 완료하지 못했습니다.',
+        zipSaveUnconfirmed:
+          'ZIP 저장 여부를 확인할 수 없습니다. 다시 시도하기 전에 브라우저의 다운로드 목록을 확인하세요.',
         other: '일부 항목을 포함할 수 없습니다. 갤러리를 다시 열어 시도하세요.',
         nextAction:
           '모두 다운로드를 다시 누르면 이미 전달된 항목을 포함해 표시된 모든 항목으로 새 ZIP을 만듭니다. 필요한 경우 게시물을 다시 열고 더 적은 항목으로 시도하세요.',

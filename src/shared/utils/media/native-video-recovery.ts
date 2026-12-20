@@ -10,10 +10,35 @@ interface NativeVideoRecoveryOptions {
   readonly onError: (error: unknown) => void;
 }
 
-/** A failed video may offer one explicit, trusted switch to the existing native mode. */
-export function startNativeVideoRecovery(options: NativeVideoRecoveryOptions): () => void {
+interface NativeVideoRecovery {
+  enable(): Promise<void>;
+  dispose(): void;
+}
+
+/** The failure action and shortcut share one settings write. */
+export function startNativeVideoRecovery(options: NativeVideoRecoveryOptions): NativeVideoRecovery {
   let active = true;
   let saving = false;
+  const enable = async (): Promise<void> => {
+    if (!active || saving || !options.isCurrent()) {
+      return;
+    }
+    saving = true;
+    try {
+      await setTypedSetting('gallery.videoClickMode', 'block-all');
+      if (!active || !options.isCurrent()) {
+        return;
+      }
+      dispose();
+      options.onEnabled();
+    } catch (error) {
+      if (active && options.isCurrent()) {
+        options.onError(error);
+      }
+    } finally {
+      saving = false;
+    }
+  };
   const listener = withTrustedEvent((event: KeyboardEvent): void => {
     if (!active || saving || !options.isCurrent()) {
       return;
@@ -39,28 +64,7 @@ export function startNativeVideoRecovery(options: NativeVideoRecoveryOptions): (
     }
     event.preventDefault();
     event.stopPropagation();
-    saving = true;
-    void Promise.resolve()
-      .then(() => {
-        if (active && options.isCurrent()) {
-          return setTypedSetting('gallery.videoClickMode', 'block-all');
-        }
-        return undefined;
-      })
-      .then(
-        () => {
-          if (active && options.isCurrent()) {
-            dispose();
-            options.onEnabled();
-          }
-        },
-        (error: unknown) => {
-          saving = false;
-          if (active && options.isCurrent()) {
-            options.onError(error);
-          }
-        }
-      );
+    void enable();
   });
   const dispose = (): void => {
     if (!active) {
@@ -70,5 +74,5 @@ export function startNativeVideoRecovery(options: NativeVideoRecoveryOptions): (
     document.removeEventListener('keydown', listener, true);
   };
   document.addEventListener('keydown', listener, true);
-  return dispose;
+  return { enable, dispose };
 }

@@ -1,6 +1,8 @@
 overrides:
   vite@*: "catalog:"
   vitest@*: "catalog:"
+  cheerio-select@2.1.0>css-what: 8.1.0
+  css-select@5.2.2>css-what: 8.1.0
 
 strictDepBuilds: true
 
@@ -14,14 +16,6 @@ pmOnFail: ignore
 # Keep paired tooling and plugin peer requirements compatible during installs.
 strictPeerDependencies: true
 
-# The exact managed alias bundles Vite 8.3.7, within these callers' peer ranges.
-# Recheck callers, alias and bundled Vite together on each toolchain update.
-peerDependencyRules:
-  allowedVersions:
-    "@vitest/mocker@5.1.0>vite": 1.6.0
-    "vitest@5.1.0>vite": 1.6.0
-    "vite-plugin-solid@2.11.17>vite": 1.6.0
-    "vitefu@1.1.4>vite": 1.6.0
 
 # Prefer current releases while retaining a short supply-chain observation window.
 minimumReleaseAge: 1440
@@ -31,8 +25,8 @@ trustPolicy: no-downgrade
 # Old transitive releases predate widespread provenance; scrutinize recent ones.
 trustPolicyIgnoreAfter: 525600
 catalog:
-  vite: npm:@voidzero-dev/vite-plus-core@1.6.0
-  vitest: 5.1.0
-  vite-plus: 1.6.0
-  "@vitest/coverage-v8": 5.1.0
-  "@vitest/browser-playwright": 5.1.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
+  vitest: 5.1.2
+  vite-plus: 1.10.0
+  "@vitest/coverage-v8": 5.1.2
+  "@vitest/browser-playwright": 5.1.2

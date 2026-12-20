@@ -54,7 +54,7 @@ export const es: LanguageStrings = {
     videoClickHelp:
       'Elige dónde se gestionan los clics de vídeo admitidos. La galería abre otro reproductor, pausado desde el principio, con sus preferencias de audio guardadas. Al cerrarla, X no reanuda la reproducción automáticamente. Los controles habituales del reproductor siguen en X.',
     videoClickSaveError:
-      'No se pudo guardar la opción de clics en vídeos. La configuración actual sigue activa. Inténtalo de nuevo.',
+      'No se pudo confirmar que se guardó la opción de clics en vídeos. Inténtalo de nuevo.',
     unsavedSettings: 'Los ajustes están activos en esta sesión, pero no se guardaron.',
     unsavedSession: 'Activo en esta sesión · sin guardar',
     retrySettingsSave: 'Reintentar guardado',
@@ -81,7 +81,7 @@ export const es: LanguageStrings = {
         mismatch: 'El contenido recibido no coincide con el elemento seleccionado.',
         cancelled: 'Se canceló la carga del contenido multimedia.',
         nativeVideoRecovery:
-          'Usa los controles de reproducción y pausa del vídeo en X o pulsa Alt+Shift+V para mantener los clics en X.',
+          'Elige «Mantener los clics en X» o pulsa Alt+Shift+V y luego usa los controles del vídeo.',
         nativeVideoControls:
           'Usa los controles de reproducción y pausa del vídeo en X para seguir viendo.',
         nativeVideoEnabled:
@@ -128,8 +128,8 @@ export const es: LanguageStrings = {
         titleFailed: 'No se entregó ningún ZIP',
         previous: 'Resultado anterior del ZIP',
         scope: 'Alcance: {total} elementos mostrados en esta galería.',
-        scopeSupplementary: 'Alcance: {total} elementos omitidos anteriormente en esta galería.',
-        counts: 'El ZIP incluye {included}; se omitieron {omitted}.',
+        scopeSupplementary: 'Contenido multimedia omitido anteriormente en esta galería ({total}).',
+        counts: 'En el ZIP ({included}) · Sin incluir ({omitted})',
         browserHandoff:
           'El navegador aceptó la solicitud del ZIP. No se ha confirmado que se guardara en el disco.',
         noZip: 'No se entregó ningún ZIP al navegador.',
@@ -139,14 +139,16 @@ export const es: LanguageStrings = {
           'No se pudo verificar el origen de una imagen. Vuelve a la publicación original para intentar descargarla.',
         sourceFetchFailed:
           'Falló una solicitud al origen del contenido (HTTP {statuses}). Vuelve a la publicación original y reintenta los elementos omitidos.',
-        zipSaveFailed: 'El ZIP se preparó, pero el navegador no aceptó la solicitud de guardado.',
+        zipSaveFailed: 'El ZIP se preparó, pero no se completó el guardado.',
+        zipSaveUnconfirmed:
+          'No se pudo confirmar que el ZIP se haya guardado. Revisa las descargas de tu navegador antes de volver a intentarlo.',
         other:
           'No se pudieron incluir algunos elementos. Vuelve a abrir la galería e inténtalo de nuevo.',
         nextAction:
           'Descargar todo crea otro ZIP con todos los elementos mostrados, incluso los ya entregados. Si hace falta, vuelve a la publicación e inténtalo con menos elementos.',
         nextActionSupplementary:
           'Este ZIP solo contiene elementos recuperados. Conserva el ZIP anterior con los demás elementos.',
-        recoverMissing: 'Descargar {count} elementos pendientes en otro ZIP',
+        recoverMissing: 'Descargar el contenido multimedia pendiente en otro ZIP ({count})',
         dismiss: 'Cerrar resultado del ZIP',
       },
       status: {
@@ -166,9 +168,9 @@ export const es: LanguageStrings = {
       },
       part: {
         t: 'Fallo parcial',
-        b: 'No se pudieron descargar {count} elementos.',
+        b: 'Descargas fallidas ({count}).',
         resourceLimit:
-          'El ZIP incluye {count} archivos; se omitieron {failed}. Se alcanzó el límite de memoria para descargas. Espera a que terminen las descargas en curso. Si no hay ninguna activa y el límite persiste, recarga esta página. Después, vuelve a intentarlo con menos archivos.',
+          'En el ZIP ({count}) · Sin incluir ({failed}). Se alcanzó el límite de memoria para descargas. Espera a que terminen las descargas en curso. Si no hay ninguna activa y el límite persiste, recarga esta página. Después, vuelve a intentarlo con menos archivos.',
       },
       noMedia: 'Ningún elemento multimedia seleccionado. Reabra la galería e intente de nuevo.',
       zipFail: 'Error al guardar el archivo ZIP',
