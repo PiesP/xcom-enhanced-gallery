@@ -400,7 +400,10 @@ export function createDownloadHandler(): GalleryDownloadHandler {
                     'large-photo-scan'
                   )
                 : mediaService.getDownloadMedia(item, requestSignal, maxResponseBytes),
-            { supports: (item: MediaInfo) => item.type === 'image' }
+            {
+              supports: (item: MediaInfo) => item.type === 'image',
+              nativeBlob: mediaService.nativeDownloadBlobs,
+            }
           ),
           signal,
           domOriginalsResolved: true,
@@ -622,6 +625,7 @@ export function createDownloadHandler(): GalleryDownloadHandler {
           };
         }
         applyObservedDownloadSources(liveItems, observed, job.sessionRevision);
+        const mediaService = getGalleryMediaActions();
         prepared = await getDownloadOrchestrator().downloadFailedEntries(
           retryEntries,
           job.originalFilename,
@@ -629,8 +633,11 @@ export function createDownloadHandler(): GalleryDownloadHandler {
           {
             mediaBlobProvider: Object.assign(
               (item: MediaInfo, requestSignal?: AbortSignal, maxResponseBytes?: number) =>
-                getGalleryMediaActions().getDownloadMedia(item, requestSignal, maxResponseBytes),
-              { supports: (item: MediaInfo) => item.type === 'image' }
+                mediaService.getDownloadMedia(item, requestSignal, maxResponseBytes),
+              {
+                supports: (item: MediaInfo) => item.type === 'image',
+                nativeBlob: mediaService.nativeDownloadBlobs,
+              }
             ),
             signal,
             domOriginalsResolved: true,

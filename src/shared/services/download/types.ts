@@ -15,6 +15,7 @@ export interface OrchestratorItem {
   /** Generator-owned post/attachment suffix retained when ZIP names collide. */
   readonly identitySuffix?: string;
   readonly inputKind?: ZipInputKind;
+  readonly nativeBlobProvider?: true;
   readonly sourceUnavailable?: boolean;
   readonly expectedSizeBytes?: number | undefined;
   readonly blob?: OwnedBlob | Promise<OwnedBlob> | undefined;
@@ -32,6 +33,8 @@ export type MediaBlobProvider = ((
 ) => Promise<OwnedBlob | null> | null) & {
   /** Pure capability check; no fetch or Blob creation during planning. */
   readonly supports?: (media: MediaInfo) => boolean;
+  /** Non-null responses always use native Blob bytes with no custom read methods. */
+  readonly nativeBlob?: boolean;
 };
 
 /** Infer actual input fields; callers cannot undercharge a Blob using a label. */
