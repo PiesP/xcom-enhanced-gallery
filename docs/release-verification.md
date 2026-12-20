@@ -47,3 +47,55 @@ Release/source/artifact: <version, source SHA and artifact identity/report>.
 
 [v2.3.10's dated note](./releases/v2.3.10-verification.md) records that release's
 scope. It is an example of the procedure, not evidence for a later version.
+
+## Next release checks
+
+Before tagging, the release owner must review the outstanding checks from
+[#540](https://github.com/PiesP/xcom-enhanced-gallery/issues/540) and record
+each result in the coverage draft. This review is manual. Keep the browser,
+distribution, source, artifact and evidence date with each result.
+
+### Extension update and recovery
+
+Hold public extension publication until the supported signed update and
+recovery routes have been exercised for each target browser. Upgrade from the
+published version to a strictly higher version. Test rollback where supported
+or recovery with a later corrective build. Same-version unpacked replacement
+and a local version bump cannot demonstrate either route.
+
+- After update, cold restart and recovery, check receiver readiness and the
+  running Worker's version and protocol against the delivered files. Record
+  startup errors even when a retry succeeds.
+- Follow in-flight downloads across the transition. Check native IDs, pending
+  cancellation, physical files and absence of duplicate saves. Verify that a
+  stale or reused ID cannot cancel another owner's download.
+- In Firefox, check natural background retirement before ID binding separately
+  from a prepared Windows browser parent restart. Verify document, owner and
+  URL where applicable, retained Stop intent and an intact peer file. Report
+  unknown status until settlement. Controlled post-bind recovery covers only
+  that case.
+
+### Field coverage
+
+Keep unavailable checks explicitly unverified. Resume only with authorized
+access and qualifying inputs. Do not repeat unchanged denied requests or
+restart the interrupted storage experiment. Assess each claim separately.
+
+- On known 20- and 40-item collections and genuine large originals, verify the
+  direct post and quote boundaries, attachment IDs, original quality, capacity
+  and physical single and ZIP outputs. Compare filenames, order, CRCs and
+  member bytes with independent originals. Retry only missing items after a
+  partial save. Keep ambiguous handoffs distinct from confirmed failures.
+- Check opening, teardown, remount, navigation, settings, focus, zoom and
+  recovery in installed extensions and actual userscript managers. Record
+  page, MAIN, isolated and manager behavior separately.
+- For [Community Notes](https://github.com/PiesP/xcom-enhanced-gallery/issues/632),
+  compare the reported thread, canonical post and return navigation for click
+  handling, native actions, selected owner and index. The cause remains unknown.
+  For [inline video](https://github.com/PiesP/xcom-enhanced-gallery/issues/566),
+  first confirm the native control works with the extension disabled. Compare
+  direct and quoted videos while paused and playing in all three modes,
+  including fullscreen and adjacent controls.
+
+Reopen the affected issue on a reproducible failure. Retain the original
+observations and link the new evidence without exposing private session data.
