@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
+import { readChromeWorkerPath } from '../../../tooling/vite/utils/chrome-worker.ts';
 import { STATUS_TILE_DOM } from '../../fixtures/issue-217-dom';
 import {
   CHROME_EXTENSION_DIR,
@@ -149,6 +150,9 @@ test('loads the Chrome extension, completes a privileged download, and restores 
       };
     });
     expect(runtime.id).toBeTruthy();
+    expect(background.url()).toBe(
+      `chrome-extension://${runtime.id}/${readChromeWorkerPath(CHROME_EXTENSION_DIR)}`
+    );
     expect(runtime.name).toBe('X.com Enhanced Gallery');
 
     const extensionPage = await context.newPage();

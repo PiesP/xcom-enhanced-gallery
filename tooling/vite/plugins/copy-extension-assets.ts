@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { Plugin } from 'vite';
+import { emitChromeWorker } from '../utils/chrome-worker.ts';
 import { readDistributionNotices } from '../utils/distribution-licenses.ts';
 import { readExtensionIconDeclarations } from '../utils/extension-icons.ts';
 
@@ -8,6 +9,7 @@ export function copyExtensionAssetsPlugin(options: {
   root: string;
   outDir: string;
   manifestFile: string;
+  chromeWorker?: boolean;
 }): Plugin {
   const { root, outDir, manifestFile } = options;
 
@@ -37,7 +39,11 @@ export function copyExtensionAssetsPlugin(options: {
       const notices = readDistributionNotices(root);
 
       mkdirSync(outDir, { recursive: true });
-      copyFileSync(manifestSource, resolve(outDir, 'manifest.json'));
+      if (options.chromeWorker) {
+        emitChromeWorker(outDir, manifestSource);
+      } else {
+        copyFileSync(manifestSource, resolve(outDir, 'manifest.json'));
+      }
 
       rmSync(resolve(outDir, 'icons'), { force: true, recursive: true });
       for (const icon of copies) {

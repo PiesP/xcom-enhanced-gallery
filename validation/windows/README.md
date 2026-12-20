@@ -958,18 +958,18 @@ manager will download and apply updates automatically.
 
 ### Optional same-version artifact attribution
 
-To compare the public, older source, and current candidate Chrome extensions at
+To compare the public, older source, and historical candidate Chrome extensions at
 version 2.3.8, run the installed extension profile three times, each with a fresh
 owned browser profile and a separate evidence output directory. For one run,
 place `validation/windows/release-upgrade/same-version-input.json` beside exactly
 one declared extension directory. The `role` is `public`, `stale`, or `candidate`;
 their paths are fixed in `release-upgrade/source.ts`. The two copied historical
-directories and input are ignored by Git. The current build supplies
-`dist-extension` for `candidate`.
+directories and input are ignored by Git. Use the historical candidate checkout that reproduces the pinned
+2.3.8 inventory in `dist-extension`. Later builds cannot substitute for it.
 
 The input has schema 1, `role`, `version: "2.3.8"`, exact `sourceSha` and
 `coreSha`, and `extension: { path, inventorySha256, contentSha256 }`. Set the
-candidate `sourceSha` to the current clean checkout commit recorded in the
+candidate `sourceSha` to the historical clean checkout commit recorded in the
 Windows bundle. Use `extensionInventorySha256(path)` for its inventory. The
 parser fixes the public and stale source, core, content and inventory hashes,
 and pins the candidate's complete inventory and content hash to the maintained
