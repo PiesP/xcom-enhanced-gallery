@@ -10,6 +10,7 @@
 import { CSS } from '@constants/css';
 import {
   MEDIA_CONTAINER_SELECTORS,
+  X_WEB_VIDEO_SURFACE,
   MEDIA_VIEWER_SELECTORS,
   STATUS_LINK_SELECTOR,
 } from '@constants/selectors';
@@ -45,8 +46,10 @@ const INTERACTIVE_SELECTOR = [
 
 const STATUS_MEDIA_RE = /\/status\/\d+|\/photo\/\d+|\/video\/\d+/iu;
 const STATUS_PHOTO_RE = /^\/[^/]+\/status\/\d+\/photo\/\d+\/?$/iu;
-const isAllowAllNativeVideoControl = (target: HTMLElement, mode: string): boolean =>
-  mode === 'allow-all' && findNativeVideoControlMedia(target) !== null;
+const isNativeVideoTrigger = (target: HTMLElement, mode: string): boolean =>
+  (mode === 'allow-all' ||
+    (mode === 'block-controls-only' && target.matches(X_WEB_VIDEO_SURFACE))) &&
+  findNativeVideoControlMedia(target) !== null;
 
 function isNativeStatusMediaLink(href: string | null | undefined): boolean {
   if (!href) {
@@ -201,7 +204,7 @@ function shouldBlockMediaTrigger(target: HTMLElement | null, event?: MouseEvent)
         : interactive.matches(MEDIA_LINK_SELECTOR) ||
           interactive.matches(MEDIA_CONTAINER_SELECTOR) ||
           interactive.querySelector(MEDIA_CONTAINER_SELECTOR) !== null;
-    return !isMediaLink && !isAllowAllNativeVideoControl(target, videoMode);
+    return !isMediaLink && !isNativeVideoTrigger(target, videoMode);
   }
 
   return false;
@@ -224,7 +227,7 @@ export function isProcessableMedia(target: Element | null, event?: MouseEvent): 
   const videoMode = settings
     ? getTypedSettingOr('gallery.videoClickMode', DEFAULT_SETTINGS.gallery.videoClickMode)
     : DEFAULT_SETTINGS.gallery.videoClickMode;
-  if (isAllowAllNativeVideoControl(htmlTarget, videoMode)) {
+  if (isNativeVideoTrigger(htmlTarget, videoMode)) {
     return true;
   }
 

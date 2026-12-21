@@ -147,7 +147,7 @@ export function getMediaSourceKey(url: string | null): string | null {
   return `${parsed.hostname}${parsed.pathname.slice(0, parsed.pathname.lastIndexOf('/') + 1)}${name}`;
 }
 
-/** Validated photo spellings are equivalent; other thumbnail paths remain exact. */
+/** Compare validated media identities without changing the requested URLs. */
 function getMediaIdentityKey(url: string | null): string | null {
   if (!url || !isValidMediaUrl(url)) {
     return null;
@@ -159,12 +159,39 @@ function getMediaIdentityKey(url: string | null): string | null {
   const parsed = new URL(url, 'https://x.com');
   let path = parsed.pathname;
   if (parsed.hostname === 'pbs.twimg.com' && !/\.[A-Za-z0-9]+$/u.test(path)) {
-    const format = parsed.searchParams.get('format');
+    const formats = parsed.searchParams.getAll('format');
+    if (formats.some((value) => value !== formats[0])) {
+      return null;
+    }
+    const format = formats[0];
+    // X Web renders the API's JPEG video poster as an extensionless WebP.
+    // Keep the entire media ID and asset path, including for quoted posts.
+    if (
+      format === 'webp' &&
+      /^\/(?:amplify_video_thumb|ext_tw_video_thumb)\/[1-9]\d*\/img\/[A-Za-z0-9_-]+$/u.test(path)
+    ) {
+      return `${parsed.hostname}${path}?format=webp`;
+    }
     if (format && /^(?:jpg|jpeg|png|webp|gif)$/u.test(format)) {
       path += `.${format}`;
     }
   }
   return `${parsed.hostname}${path}`;
+}
+
+/** A rendered WebP may match either original. Count both as candidates to reject ambiguity. */
+function matchesMediaKeys(keys: readonly string[], candidates: string[]): boolean {
+  const identities = new Set(candidates.map(getMediaIdentityKey));
+  return keys.every((key) => {
+    if (identities.has(key)) {
+      return true;
+    }
+    if (!key.endsWith('?format=webp') || !key.includes('_video_thumb/')) {
+      return false;
+    }
+    const path = key.slice(0, -'?format=webp'.length);
+    return identities.has(path + '.jpg') || identities.has(path + '.webp');
+  });
 }
 
 /** Preserve evidence instead of turning a confirmed mismatch into index zero. */
@@ -194,10 +221,7 @@ export function matchClickedMedia(
         if (expectsVideo ? item.type !== 'video' && item.type !== 'gif' : item.type !== 'image') {
           return [];
         }
-        const candidates = new Set(
-          getMediaCandidates(item).map(getMediaIdentityKey).filter(Boolean)
-        );
-        return keys.every((key) => candidates.has(key)) ? [index] : [];
+        return matchesMediaKeys(keys, getMediaCandidates(item)) ? [index] : [];
       });
       if (matches.length > 1) {
         return { status: 'unknown', index: null };
@@ -271,9 +295,7 @@ export function matchClickedMedia(
         }
         const candidates = getMediaCandidates(item);
         if (expectsVideo && evidence.identityKeys?.length) {
-          return evidence.identityKeys.every((key) =>
-            candidates.some((candidate) => getMediaIdentityKey(candidate) === key)
-          );
+          return matchesMediaKeys(evidence.identityKeys, candidates);
         }
         return evidence.sourceKey
           ? candidates.some((candidate) => getMediaSourceKey(candidate) === evidence.sourceKey) &&

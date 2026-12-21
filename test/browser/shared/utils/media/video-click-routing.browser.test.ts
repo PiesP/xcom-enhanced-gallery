@@ -102,6 +102,28 @@ describe('unmarked video and icon click routing', () => {
     }
   );
 
+  it('routes the X Web hit surface independently of translated playback controls', () => {
+    document.body.innerHTML = `<article><a href="/author/status/333" data-status></a>
+      <div role="group" data-press-control><div>
+        <video src="blob:https://x.com/playing" poster="https://pbs.twimg.com/amplify_video_thumb/333/img/test.jpg"></video>
+        <div data-slot="xds-context-menu-trigger" data-press-control>
+          <div><button id="surface" aria-hidden="true" tabindex="-1" aria-label="Pause"></button></div>
+          <button id="control" data-slot="xds-button" aria-label="Full screen"></button>
+        </div>
+      </div></div></article>`;
+    const surface = requireElement('#surface');
+    for (const mode of ['allow-all', 'block-all', 'block-controls-only'] as const) {
+      setMode(mode);
+      expect(click(surface).productDefaultPrevented).toBe(mode !== 'block-all');
+    }
+    expect(click(requireElement('#control')).nativeClick).toHaveBeenCalledOnce();
+    surface.removeAttribute('aria-hidden');
+    expect(click(surface).nativeClick).toHaveBeenCalledOnce();
+    surface.setAttribute('aria-hidden', 'true');
+    requireElement('video').after(document.createElement('video'));
+    expect(click(surface).nativeClick).toHaveBeenCalledOnce();
+  });
+
   it('uses the default mode when no settings are registered', () => {
     clearSettings();
     document.body.innerHTML =

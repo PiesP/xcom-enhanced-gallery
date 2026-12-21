@@ -7,7 +7,7 @@
  */
 
 import { CSS as CSS_CONST } from '@constants/css';
-import { VIDEO_PLAYER_CONTEXT_SELECTOR } from '@constants/selectors';
+import { VIDEO_PLAYER_CONTEXT_SELECTOR, X_WEB_VIDEO_SURFACE } from '@constants/selectors';
 import { logger } from '@shared/logging/logger';
 import type { VideoClickMode } from '@shared/types/settings.types';
 import { isVideoPreview } from '@shared/utils/media/video-preview';
@@ -180,7 +180,7 @@ export function isVideoControlElement(element: HTMLElement | null): boolean {
 
   // <video> itself is the media area, not a control — allow gallery launch.
   const tagName = element.tagName.toLowerCase();
-  if (tagName === 'video') {
+  if (tagName === 'video' || element.matches(X_WEB_VIDEO_SURFACE)) {
     return false;
   }
 
