@@ -60,6 +60,45 @@ describe('gallery native scroll completion', () => {
     document.body.replaceChildren();
   });
 
+  it('suppresses transitions only after repeated movement in one user scroll', () => {
+    const { items, tracking, onScrollEnd, dispose } = startTracking();
+    const wheel = () => items.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }));
+    const move = () => items.dispatchEvent(new Event('scroll'));
+    const end = () => items.dispatchEvent(new Event('scrollend'));
+
+    wheel();
+    wheel();
+    expect(tracking.isScrolling()).toBe(true);
+    expect(tracking.suppressItemTransitions()).toBe(false);
+    move();
+    expect(tracking.suppressItemTransitions()).toBe(false);
+    end();
+    expect(onScrollEnd).toHaveBeenCalledOnce();
+
+    tracking.claimRedirectedWheel();
+    move();
+    expect(tracking.suppressItemTransitions()).toBe(false);
+    move();
+    expect(tracking.suppressItemTransitions()).toBe(true);
+    end();
+    expect(tracking.suppressItemTransitions()).toBe(false);
+    expect(onScrollEnd).toHaveBeenCalledTimes(2);
+
+    move();
+    move();
+    tracking.beginProgrammaticScroll();
+    expect(tracking.suppressItemTransitions()).toBe(false);
+    end();
+    expect(onScrollEnd).toHaveBeenCalledTimes(2);
+
+    move();
+    move();
+    expect(tracking.suppressItemTransitions()).toBe(true);
+    closeGallery();
+    expect(tracking.suppressItemTransitions()).toBe(false);
+    dispose();
+  });
+
   it('settles actual displacement only on scrollend and ignores a later stale completion', () => {
     vi.useFakeTimers();
     const { items, tracking, onScrollEnd, dispose } = startTracking();
