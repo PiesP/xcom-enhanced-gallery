@@ -1,3 +1,4 @@
+import {archive} from './workloads.ts';
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 PiesP
 
@@ -46,7 +47,7 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
     'size' in spec
       ? members(spec).map((m) => ({ filename: m.filename, bytes: Buffer.from(m.bytes.buffer) }))
       : [];
-  const boundedSlices = id === 'zip-large' || id === 'zip-video';
+  const boundedSlices = false;
   const input = hash(
     JSON.stringify([
       spec,
@@ -147,64 +148,49 @@ const subjects = {
   zip: { a: await bundle(baseline, 'zip'), b: await bundle(candidate, 'zip') },
   scroll: { a: await bundle(baseline, 'scroll'), b: await bundle(candidate, 'scroll') },
 };
-const browser = await chromium.launch();
-try {
-  const observations: Observation[] = [];
-  for (const id of Object.keys(cases) as CaseId[]) {
-    const { a, b } = id.startsWith('scroll') ? subjects.scroll : subjects.zip;
-    const page = await browser.newPage({
-      serviceWorkers: 'block',
-      acceptDownloads: true,
-      viewport: { width: 1280, height: 800 },
-    });
-    try {
-      observations.push(await measure(page, id, a, b));
-    } finally {
-      await page.close();
-    }
+const results=[];
+const kinds=['stock','first','partial','64k'];
+for(const kind of (replica===1?kinds:kinds.reverse())){
+ const browser=await chromium.launch();
+ let count=0;
+ const times=[];
+ try{
+  const page=await browser.newPage();
+  await prepare(page,'zip-video',{a:subjects.zip.a});
+  await page.evaluate(kind=>{
+   const original=ReadableStreamBYOBReader.prototype.read;
+   let last,offset=0,member=0;
+   window.stat={calls:0,short:0};
+   ReadableStreamBYOBReader.prototype.read=async function(view,options){
+    if(this!==last){last=this;offset=0;member++}
+    const n=view.byteLength;
+    window.stat.calls++;
+    const min=kind==='partial'||kind==='first'&&!offset?1:kind==='64k'?Math.min(65536,n):options?.min;
+    window.active={member,offset,n,min,reader:this};
+    const result=await original.call(this,view,min?{min}:undefined);
+    window.active=null;
+    if(!result.done){offset+=result.value.byteLength;if(result.value.byteLength<n)window.stat.short++;}
+    return result;
+   };
+  },kind);
+  for(;count<80;count++){
+   let t;
+   const result=await Promise.race([page.evaluate(archive,{id:'zip-video',arm:'a',delay:0,save:false}),new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('no progress')),5000)})]).finally(()=>clearTimeout(t));
+   assert.equal(result.hash,'f64845e0025749158cbdbc56f367c9d6e2045a40c6b5d3322aa56902679433c2');
+   times.push(result.ms);
   }
-  const video = observations.find((row) => row.id === 'zip-video');
-  assert(video);
-  const memory = [];
-  for (const arm of (replica === 1 ? ['a', 'b'] : ['b', 'a']) as Arm[]) {
-    const subject = arm === 'a' ? subjects.zip.a : subjects.zip.b;
-    const profile = await memoryProfile(
-      async (page) => {
-        const { input, errors } = await prepare(page, 'zip-video', { [arm]: subject });
-        assert.equal(input, video.input);
-        return errors;
-      },
-      arm,
-      video.warmup.a.sha256
-    );
-    memory.push(profile);
-  }
-  const report = {
-    memory,
-    head,
-    core,
-    baseline,
-    candidate,
-    replica,
-    run: process.env.GITHUB_RUN_ID,
-    attempt: process.env.GITHUB_RUN_ATTEMPT,
-    boot: hash(readFileSync('/proc/sys/kernel/random/boot_id')),
-    platform: process.platform,
-    arch: process.arch,
-    os: release(),
-    cpu: cpus()[0]?.model,
-    cores: cpus().length,
-    ram: totalmem(),
-    node: process.version,
-    chromium: browser.version(),
-    image: process.env.ImageVersion,
-    sources: {
-      zip: [subjects.zip.a.sources, subjects.zip.b.sources],
-      scroll: [subjects.scroll.a.sources, subjects.scroll.b.sources],
-    },
-    cases: observations,
-  };
-  writeFileSync(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
-} finally {
-  await browser.close();
+  results.push({kind,count,times,stat:await page.evaluate(()=>window.stat)});
+ }catch(e){
+  const page=browser.contexts()[0].pages()[0];
+  const info=await page.evaluate(async()=>{
+    if(!window.active)return {stat:window.stat};
+    const {reader,...read}=window.active;
+    const cancelled=await Promise.race([reader.cancel().then(()=>true,()=>false),new Promise(r=>setTimeout(()=>r(false),1000))]);
+    return {stat:window.stat,read,cancelled};
+  });
+  results.push({kind,count,times,info,error:String(e)});
+ }finally{await browser.close();}
+ const {times:_,...item}=results.at(-1);
+ console.log('PROBE',JSON.stringify(item));
 }
+writeFileSync(output,JSON.stringify(results));
