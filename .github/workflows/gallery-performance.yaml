@@ -54,39 +54,19 @@ jobs:
       - uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
       - name: Check the pinned browser image
         run: test "$(node -p "require('@playwright/test/package.json').version")" = "1.66.1"
-      - name: Measure ZIP, CRC and scrolling with null and delay controls
+      - name: Measure wheel phase and compositor delivery
         env:
+          INPUT_ORDER: ${{ inputs.candidate != '' && 'second' || 'first' }}
           BASE: ${{ inputs.baseline || 'fb657f0e9f0a90b314b6cb0da3c3c9357257d41b' }}
           CANDIDATE: ${{ inputs.candidate || github.sha }}
           REPLICA: ${{ matrix.replica }}
         run: |
-          node --experimental-strip-types validation/performance/run.ts \
-            "$BASE" "$CANDIDATE" "$REPLICA" "$RUNNER_TEMP/replica-$REPLICA.json"
+          node_modules/.bin/vp build --config vite.extension.config.ts
+          node validation/performance/frames.cjs \
+            "$REPLICA" "$RUNNER_TEMP/replica-$REPLICA.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gallery-observations-${{ matrix.replica }}
           path: ${{ runner.temp }}/replica-${{ matrix.replica }}.json
           if-no-files-found: error
           retention-days: 14
-
-  compare:
-    needs: measure
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Prepare Node trust
-        uses: PiesP/browser-core/automation/actions/prepare-node-trust@381b4ca733494cf069212cd0d16458389a83c623
-      - name: Checkout source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
-        with:
-          install-dependencies: 'false'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: gallery-observations-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/reports
-      - name: Compare independent runners
-        run: node --experimental-strip-types validation/performance/compare.ts "$RUNNER_TEMP/reports" >> "$GITHUB_STEP_SUMMARY"
