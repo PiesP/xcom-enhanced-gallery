@@ -376,6 +376,11 @@
   contain: layout style;
 }
 
+/* Avoid repainting interim hover targets while the scrollport is moving. */
+.isScrolling .galleryItem {
+  transition: none;
+}
+
 /* Keep the active item above neighboring media without a second animated highlight. */
 .itemActive {
   position: relative;
