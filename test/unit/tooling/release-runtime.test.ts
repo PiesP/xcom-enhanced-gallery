@@ -19,7 +19,7 @@ describe('release runtime selection', () => {
     expect(pin.trim()).toBe('26.15.0');
     expect(manifest.volta).toBeUndefined();
     expect(manifest.engines.node).toContain('>=26.15.0');
-    expect(manifest.packageManager).toBe('pnpm@12.29.0');
+    expect(manifest.packageManager).toBe('pnpm@12.30.1');
   });
 
   it('verifies the protected tag before installing its dependency graph', () => {

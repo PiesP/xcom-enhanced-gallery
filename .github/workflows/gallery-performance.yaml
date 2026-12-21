@@ -32,7 +32,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     container:
-      image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
       options: --user 1001 --shm-size=1g
     defaults:
       run:
@@ -53,7 +53,7 @@ jobs:
           persist-credentials: false
       - uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
       - name: Check the pinned browser image
-        run: test "$(node -p "require('@playwright/test/package.json').version")" = "1.66.0"
+        run: test "$(node -p "require('@playwright/test/package.json').version")" = "1.66.1"
       - name: Measure ZIP, CRC and scrolling with null and delay controls
         env:
           BASE: ${{ inputs.baseline || 'fb657f0e9f0a90b314b6cb0da3c3c9357257d41b' }}
