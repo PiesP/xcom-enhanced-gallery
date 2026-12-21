@@ -2,15 +2,16 @@
 // Copyright (c) 2026 PiesP
 
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { cpus, release, totalmem } from 'node:os';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { cpus, release, totalmem, tmpdir } from 'node:os';
 import { crc32 } from 'node:zlib';
 import { chromium, type Page } from 'playwright';
 import { verifyStoredZip } from '../windows/download-memory.ts';
-import { memoryProfile } from './memory.ts';
+import { memoryProfile, runArchive } from './memory.ts';
 import { analyze, pauses, schedule, type Pair, type Sample, type Observation } from './analysis.ts';
 import { git, hash, bundle } from './subject.ts';
-import { archive, cases, members, scroll, type Arm, type CaseId } from './workloads.ts';
+import { cases, members, scroll, type Arm, type CaseId } from './workloads.ts';
 
 type Bundle = Awaited<ReturnType<typeof bundle>>;
 
@@ -46,9 +47,48 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
     'size' in spec
       ? members(spec).map((m) => ({ filename: m.filename, bytes: Buffer.from(m.bytes.buffer) }))
       : [];
-  const input = hash(JSON.stringify([spec, ...expected.map((m) => [m.filename, hash(m.bytes)])]));
+  const fileBacked = id === 'zip-large' || id === 'zip-video';
+  const input = hash(
+    JSON.stringify([
+      spec,
+      fileBacked ? 'file-slice' : 'generated',
+      ...expected.map((m) => [m.filename, hash(m.bytes)]),
+    ])
+  );
   const crc = expected.map((m) => crc32(m.bytes));
-  if ('size' in spec) {
+  if (fileBacked) {
+    // Native in-memory Blob streams occasionally stall before their first
+    // BYOB read on CI. File slices keep the same writer and reader path.
+    const paths = expected.map(({ bytes }, index) => {
+      const path = join(directory, id + '-' + index);
+      if (!prepared.has(path)) {
+        writeFileSync(path, bytes, { flag: 'wx' });
+        prepared.add(path);
+      }
+      return path;
+    });
+    await page.evaluate(() => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = true;
+      document.body.append(input);
+    });
+    await page.locator('input').setInputFiles(paths);
+    await page.evaluate(
+      (names) => {
+        const files = document.querySelector('input')?.files;
+        if (!files || files.length !== names.length) {
+          throw new Error('Missing ZIP inputs');
+        }
+        window.members = Array.from(files, (file, i) => ({
+          filename: names[i]!,
+          blob: file.slice(),
+          bytes: new Uint8Array(0),
+        }));
+      },
+      expected.map((m) => m.filename)
+    );
+  } else if ('size' in spec) {
     await page.evaluate(
       'window.members=(' +
         members.toString() +
@@ -73,13 +113,14 @@ async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
       return { ...result, sha256: hash(JSON.stringify(result.selection)) };
     }
     const save = diagnose && id.startsWith('zip-');
-    const pending = save ? page.waitForEvent('download') : null;
-    const result = await page.evaluate(archive, { arm, id, delay: pause, save });
+    const [download, result] = await Promise.all([
+      save ? page.waitForEvent('download') : null,
+      runArchive(page, { arm, id, delay: pause, save }),
+    ]);
     if (id.startsWith('crc')) {
       assert.deepEqual(result.checksums, crc, 'Unexpected CRC32');
     }
-    if (pending) {
-      const download = await pending;
+    if (download) {
       const bytes = readFileSync(await download.path());
       assert.equal(hash(bytes), result.hash, 'Download differs from Blob');
       verifyStoredZip(bytes, expected);
@@ -130,6 +171,8 @@ const subjects = {
   zip: { a: await bundle(baseline, 'zip'), b: await bundle(candidate, 'zip') },
   scroll: { a: await bundle(baseline, 'scroll'), b: await bundle(candidate, 'scroll') },
 };
+const prepared = new Set<string>();
+const directory = mkdtempSync(join(tmpdir(), 'gallery-zip-'));
 const browser = await chromium.launch();
 try {
   const observations: Observation[] = [];
@@ -189,5 +232,9 @@ try {
   };
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
 } finally {
-  await browser.close();
+  try {
+    await browser.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
