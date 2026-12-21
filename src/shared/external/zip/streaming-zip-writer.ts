@@ -198,13 +198,13 @@ function updateCRC32(
 ): number {
   let crc = initial;
   let i = start;
-  if (end - start === CRC32_CHUNK_SIZE) {
-    if (typeof __CRC32_WASM__ !== 'undefined' && __CRC32_WASM__) {
-      const result = wasmStripe(initial, bytes, start);
-      if (result !== undefined) {
-        return result;
-      }
+  if (typeof __CRC32_WASM__ !== 'undefined' && __CRC32_WASM__ && end - start === CRC32_CHUNK_SIZE) {
+    const result = wasmStripe(initial, bytes, start);
+    if (result !== undefined) {
+      return result;
     }
+  }
+  if (end - start >= CRC32_CHUNK_SIZE) {
     const slices = getCRC32Slices(table);
     // One synchronous read only. Respect the subview offset, and never
     // retain a view across a yield, BYOB transfer or resize.
