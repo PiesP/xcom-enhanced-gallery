@@ -422,7 +422,10 @@ export function ToolbarView(props: ToolbarViewProps): JSXElement {
                   </Show>
                 </span>
                 <div class={styles.progressBar} aria-hidden="true">
-                  <div class={styles.progressFill} style={{ width: local.progressWidth() }} />
+                  <div
+                    class={styles.progressFill}
+                    style={{ '--xeg-progress-width': local.progressWidth() }}
+                  />
                 </div>
               </div>
             </div>
