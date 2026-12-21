@@ -204,8 +204,28 @@
   pointer-events: auto;
 }
 
+/* Keep the fade aligned with the scrollport when notices take up space below it.
+   A narrow overlay avoids masking the entire scrolling surface. */
+.scrollFrame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.scrollFrame::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 5%;
+  background: linear-gradient(to bottom, transparent, var(--xeg-gallery-bg));
+  pointer-events: none;
+}
+
 /* Items container: scrollable column */
 .itemsContainer {
+  margin: 0;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -227,14 +247,6 @@
 
   container-type: size;
   container-name: items-list;
-
-  /* L2: Soft-edge fade at the bottom to hint at scrollable content.
-     Uses mask-image with a linear gradient — transparent at the bottom edge
-     fading to opaque. The mask is applied only when content overflows:
-     -webkit-mask-composite and mask-composite ensure the fade doesn't clip
-     the top of the list. */
-  -webkit-mask-image: linear-gradient(to bottom, black 95%, transparent 100%);
-  mask-image: linear-gradient(to bottom, black 95%, transparent 100%);
 }
 
 .bulkOutcome {

@@ -171,6 +171,37 @@ describe('VerticalGalleryView preload reactivity', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps the non-interactive fade inside the scrollport when a notice appears', async () => {
+    openGallery(['a', 'b', 'c'].map(media));
+    dispose = render(() => createComponent(VerticalGalleryView, {}), container);
+    await flushEffects();
+    const list = container.querySelector<HTMLElement>('[data-gallery-element="items"]');
+    const frame = list?.parentElement;
+    if (!list || !frame) {
+      throw new Error('Missing gallery scrollport');
+    }
+    frame.style.setProperty('--xeg-gallery-bg', '#111');
+    const check = () => {
+      const rect = list.getBoundingClientRect();
+      const fade = getComputedStyle(frame, '::after');
+      expect(rect.height).toBeGreaterThan(0);
+      expect(frame.getBoundingClientRect().bottom).toBeCloseTo(rect.bottom, 1);
+      expect(getComputedStyle(list).maskImage).toBe('none');
+      expect(fade.backgroundImage).toContain('linear-gradient');
+      expect(fade.pointerEvents).toBe('none');
+      expect(Math.abs(parseFloat(fade.height) - rect.height * 0.05)).toBeLessThan(0.1);
+      expect(list.children).toHaveLength(3);
+      return rect.height;
+    };
+    const height = check();
+    setError('The preferred source is unavailable.');
+    await flushEffects();
+    expect(check()).toBeLessThan(height);
+    list.scrollTop = 64;
+    expect(list.scrollTop).toBeGreaterThan(0);
+    check();
+  });
+
   it('moves eager loading and fetch priority with the active index', async () => {
     const items = ['a', 'b', 'c', 'd', 'e'].map(media);
     openGallery(items, 0);
