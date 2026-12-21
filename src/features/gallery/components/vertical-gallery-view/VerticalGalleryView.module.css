@@ -110,6 +110,7 @@
   z-index: var(--xeg-z-toolbar, 2147483620);
 
   /* State via CSS variables */
+  --xeg-progress-duration: calc(var(--xeg-duration-normal) * var(--toolbar-opacity, 0));
   opacity: var(--toolbar-opacity, 0);
   visibility: var(--toolbar-visibility, hidden);
   display: block;
@@ -362,11 +363,6 @@
 
   /* Performance */
   contain: layout style;
-}
-
-/* Avoid repainting interim hover targets while the scrollport is moving. */
-.isScrolling .galleryItem {
-  transition: none;
 }
 
 /* Keep the active item above neighboring media without a second animated highlight. */

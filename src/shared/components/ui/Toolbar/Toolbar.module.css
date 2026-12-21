@@ -356,6 +356,7 @@
   background: var(--xeg-toolbar-text-color, var(--xeg-color-text-primary));
   border-radius: var(--xeg-radius-sm);
   transition: var(--xeg-transition-width-normal);
+  transition-duration: var(--xeg-progress-duration, var(--xeg-duration-normal));
 }
 
 /* Slide a full-size fill inside the clipped track. Older engines without
