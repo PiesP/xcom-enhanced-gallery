@@ -498,9 +498,9 @@ test.describe('X.com Enhanced Gallery Keyboard Navigation', () => {
 
     await page.setViewportSize({ width: 401, height: 592 });
     await page.waitForFunction(() => {
-      const gallery = document.querySelector<HTMLElement>(
-        '[data-gallery-element="items"]'
-      )?.parentElement;
+      const gallery = document
+        .querySelector<HTMLElement>('[data-gallery-element="items"]')
+        ?.closest<HTMLElement>('.xeg-vertical-gallery');
       return gallery?.style.getPropertyValue('--xeg-viewport-w') === '401px';
     });
     await page.evaluate(
