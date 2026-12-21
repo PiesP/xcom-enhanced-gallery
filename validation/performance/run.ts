@@ -2,9 +2,8 @@
 // Copyright (c) 2026 PiesP
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { cpus, release, totalmem, tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { cpus, release, totalmem } from 'node:os';
 import { crc32 } from 'node:zlib';
 import { chromium, type Page } from 'playwright';
 import { verifyStoredZip } from '../windows/download-memory.ts';
@@ -47,48 +46,16 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
     'size' in spec
       ? members(spec).map((m) => ({ filename: m.filename, bytes: Buffer.from(m.bytes.buffer) }))
       : [];
-  const fileBacked = id === 'zip-large' || id === 'zip-video';
+  const boundedSlices = id === 'zip-large' || id === 'zip-video';
   const input = hash(
     JSON.stringify([
       spec,
-      fileBacked ? 'file-slice' : 'generated',
+      boundedSlices ? 'native-bounded-slices' : 'generated',
       ...expected.map((m) => [m.filename, hash(m.bytes)]),
     ])
   );
   const crc = expected.map((m) => crc32(m.bytes));
-  if (fileBacked) {
-    // Native in-memory Blob streams occasionally stall before their first
-    // BYOB read on CI. File slices keep the same writer and reader path.
-    const paths = expected.map(({ bytes }, index) => {
-      const path = join(directory, id + '-' + index);
-      if (!prepared.has(path)) {
-        writeFileSync(path, bytes, { flag: 'wx' });
-        prepared.add(path);
-      }
-      return path;
-    });
-    await page.evaluate(() => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.multiple = true;
-      document.body.append(input);
-    });
-    await page.locator('input').setInputFiles(paths);
-    await page.evaluate(
-      (names) => {
-        const files = document.querySelector('input')?.files;
-        if (!files || files.length !== names.length) {
-          throw new Error('Missing ZIP inputs');
-        }
-        window.members = Array.from(files, (file, i) => ({
-          filename: names[i]!,
-          blob: file.slice(),
-          bytes: new Uint8Array(0),
-        }));
-      },
-      expected.map((m) => m.filename)
-    );
-  } else if ('size' in spec) {
+  if ('size' in spec) {
     await page.evaluate(
       'window.members=(' +
         members.toString() +
@@ -96,6 +63,15 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
         JSON.stringify(spec) +
         ').map(m=>({...m,blob:new Blob([m.bytes])}));void 0'
     );
+  }
+  if (boundedSlices) {
+    // Select the existing bounded slice path before any reads, on both
+    // arms. Leave Blob.prototype and all native byte operations intact.
+    await page.evaluate(() => {
+      for (const { blob } of window.members) {
+        Object.defineProperty(blob, 'stream', { value: undefined });
+      }
+    });
   }
   return { input, crc, expected, errors };
 }
@@ -171,8 +147,6 @@ const subjects = {
   zip: { a: await bundle(baseline, 'zip'), b: await bundle(candidate, 'zip') },
   scroll: { a: await bundle(baseline, 'scroll'), b: await bundle(candidate, 'scroll') },
 };
-const prepared = new Set<string>();
-const directory = mkdtempSync(join(tmpdir(), 'gallery-zip-'));
 const browser = await chromium.launch();
 try {
   const observations: Observation[] = [];
@@ -232,9 +206,5 @@ try {
   };
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
 } finally {
-  try {
-    await browser.close();
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  await browser.close();
 }

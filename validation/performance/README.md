@@ -75,12 +75,14 @@ between stripes. `zip-video` uses three generated Blobs totaling the same
 headers, ordered directory and final Blob creation. The timer excludes
 verification and saving. Neither case accesses X or a userscript manager.
 
-Both large ZIP cases use native Blob slices of generated files staged before
-timing. The writer still uses its normal byte stream when available. Earlier
-in-memory Blob trials stalled on an initial read in hosted Chromium, including
-on an unchanged control. A 20-second per-archive limit fails the observation
-without retry or rerouting. File-backed results cannot resolve or qualify the
-in-memory stall and are separate from earlier in-memory measurements.
+Both large ZIP cases select bounded native Blob slices by shadowing
+`stream` on the generated input instances before any timing or memory
+measurements. This exercises the writer's existing slice path. The fixture
+digest includes the path. Do not pool with earlier byte stream results.
+Hosted Chromium stalled on the initial BYOB read on unchanged controls,
+and file-backed inputs also timed out. These measurements do not qualify
+BYOB throughput or reliability. A 20-second per-archive limit fails the
+observation without retry or rerouting.
 
 After timing, launch a separate Chromium browser per arm in opposite order
 on the two runners. Force garbage collection outside each of three observed
