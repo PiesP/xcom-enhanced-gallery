@@ -54,13 +54,14 @@ jobs:
       - uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
       - name: Check the pinned browser image
         run: test "$(node -p "require('@playwright/test/package.json').version")" = "1.66.0"
-      - name: Compare native scrolling, focus and memory
+      - name: Verify installed focus and wheel events
         env:
           BASE: ${{ inputs.baseline || 'fb657f0e9f0a90b314b6cb0da3c3c9357257d41b' }}
           CANDIDATE: ${{ inputs.candidate || github.sha }}
           REPLICA: ${{ matrix.replica }}
         run: |
-          node --experimental-strip-types validation/performance/scroll-study.mjs \
+          node_modules/.bin/vp build --config vite.extension.config.ts
+          node validation/performance/wheel.cjs \
             "$REPLICA" "$RUNNER_TEMP/replica-$REPLICA.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
