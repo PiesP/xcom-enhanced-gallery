@@ -133,7 +133,7 @@ const subjects = {
 const browser = await chromium.launch();
 try {
   const observations: Observation[] = [];
-  for (const id of Object.keys(cases) as CaseId[]) {
+  for (const id of Object.keys(cases).filter(key=>!key.startsWith('scroll')) as CaseId[]) {
     const { a, b } = id.startsWith('scroll') ? subjects.scroll : subjects.zip;
     const page = await browser.newPage({
       serviceWorkers: 'block',

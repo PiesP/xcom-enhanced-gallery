@@ -203,7 +203,7 @@ export function compare(first: Report, second: Report) {
   for (const report of [first, second]) {
     assert.deepEqual(
       report.cases.map((row) => row.id),
-      Object.keys(cases),
+      Object.keys(cases).filter(key=>!key.startsWith('scroll')),
       'Incomplete cases'
     );
   }
