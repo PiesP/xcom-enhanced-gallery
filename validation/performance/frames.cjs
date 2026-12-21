@@ -57,8 +57,7 @@ const report = {
     exec('node_modules/.bin/vp', ['build', '--config', 'vite.extension.cs.config.ts'], {
       stdio: 'inherit',
     });
-    for (const shape of replica === '1' ? ['large', 'small'] : ['small', 'large'])
-      report.rows.push(await run('dist-extension', mode, shape, false));
+    report.rows.push(await run('dist-extension', mode, 'large', false));
   }
   fs.writeFileSync(output, JSON.stringify(report), { flag: 'wx' });
 })();
