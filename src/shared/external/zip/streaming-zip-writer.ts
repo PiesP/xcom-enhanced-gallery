@@ -150,6 +150,45 @@ function getCRC32Slices(base: Uint32Array): Uint32Array {
   return slices;
 }
 
+type StripeKernel = { scratch: Uint8Array; update: (crc: number) => number };
+let stripeKernel: StripeKernel | null | undefined;
+
+function wasmStripe(initial: number, bytes: Uint8Array, start: number): number | undefined {
+  if (stripeKernel === null) {
+    return undefined;
+  }
+  try {
+    if (!stripeKernel) {
+      // Only the Chromium content build embeds this import-free module.
+      const binary = Uint8Array.from(atob(__CRC32_WASM__), (c) => c.charCodeAt(0));
+      const instance = new WebAssembly.Instance(new WebAssembly.Module(binary));
+      const api = instance.exports as {
+        memory: WebAssembly.Memory;
+        scratch_ptr: () => number;
+        crc_update: (crc: number) => number;
+      };
+      stripeKernel = {
+        scratch: new Uint8Array(api.memory.buffer, api.scratch_ptr(), CRC32_CHUNK_SIZE),
+        update: api.crc_update,
+      };
+    }
+    // Stage and consume synchronously before another reader can reuse scratch.
+    stripeKernel.scratch.set(
+      new Uint8Array(bytes.buffer, bytes.byteOffset + start, CRC32_CHUNK_SIZE)
+    );
+    try {
+      return stripeKernel.update(initial);
+    } finally {
+      // The instance outlives a download. Do not retain the last media stripe.
+      stripeKernel.scratch.fill(0);
+    }
+  } catch {
+    // A blocked compile or trap leaves the original bytes and CRC untouched.
+    stripeKernel = null;
+    return undefined;
+  }
+}
+
 function updateCRC32(
   initial: number,
   bytes: Uint8Array,
@@ -159,6 +198,12 @@ function updateCRC32(
 ): number {
   let crc = initial;
   let i = start;
+  if (typeof __CRC32_WASM__ !== 'undefined' && __CRC32_WASM__ && end - start === CRC32_CHUNK_SIZE) {
+    const result = wasmStripe(initial, bytes, start);
+    if (result !== undefined) {
+      return result;
+    }
+  }
   if (end - start >= CRC32_CHUNK_SIZE) {
     const slices = getCRC32Slices(table);
     // One synchronous read only. Respect the subview offset, and never

@@ -29,12 +29,19 @@ export async function bundle(sha: string, target: 'zip' | 'scroll') {
       ? [writer, records]
       : [focus, ranker, 'src/constants/media.ts', 'src/constants/performance.ts'];
   const loaded = new Map<string, string>();
+  const wasmPath = 'src/shared/external/zip/crc32.wasm';
+  let wasm = '';
+  if (target === 'zip' && git('ls-tree', '--name-only', sha, '--', wasmPath)) {
+    const bytes = execFileSync('git', ['show', sha + ':' + wasmPath]);
+    loaded.set(wasmPath, hash(bytes));
+    wasm = bytes.toString('base64');
+  }
   const result = await build({
     configFile: false,
     envFile: false,
     publicDir: false,
     logLevel: 'error',
-    define: { __DEV__: 'false' },
+    define: { __DEV__: 'false', __CRC32_WASM__: JSON.stringify(wasm) },
     resolve: {
       alias: { '@features': resolve('src/features'), '@constants': resolve('src/constants') },
     },

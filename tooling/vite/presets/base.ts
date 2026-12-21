@@ -43,6 +43,7 @@ export function basePreset(options: BasePresetOptions): UserConfig {
     },
 
     define: {
+      __CRC32_WASM__: JSON.stringify(''),
       __DEV__: JSON.stringify(isDev),
       __VERSION__: JSON.stringify(version),
     },
