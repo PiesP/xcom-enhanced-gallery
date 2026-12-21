@@ -647,6 +647,36 @@ test.describe('X.com Enhanced Gallery Keyboard Navigation', () => {
     await expect(videoMode).toHaveValue('allow-all');
   });
 
+  test('keeps the gallery tile transform stable across hover without moving the list', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await useStableGalleryImages(page);
+    await setupGalleryPage(page);
+    await openGallery(page);
+
+    const list = page.locator('[data-gallery-element="items"]');
+    const tile = list.locator('[data-index="0"]');
+    await expect(tile).toHaveAttribute('data-media-loaded', 'true');
+    const offset = () =>
+      tile.evaluate((el) => {
+        const value = getComputedStyle(el).transform;
+        return value === 'none' ? null : new DOMMatrixReadOnly(value).m42;
+      });
+    await page.mouse.move(4, 340);
+    await expect.poll(offset).toBe(0);
+    const height = await list.evaluate((el) => el.scrollHeight);
+    await tile.hover();
+    await expect.poll(offset).toBeLessThan(0);
+    await page.mouse.move(4, 340);
+    await expect.poll(offset).toBe(0);
+    expect(await list.evaluate((el) => el.scrollHeight)).toBe(height);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await tile.hover();
+    await expect.poll(offset).toBeNull();
+  });
+
   test('preserves transitions for a wheel step and suppresses them during continuous scrolling', async ({
     page,
   }) => {
