@@ -109,6 +109,27 @@ describe('toolbar collection position and effective fitMode', () => {
     );
 
     const counter = root.querySelector('#xeg-toolbar-counter');
+    const track = counter?.nextElementSibling;
+    const fill = track?.firstElementChild;
+    if (!(track instanceof HTMLElement) || !(fill instanceof HTMLElement)) {
+      throw new Error('Missing counter track');
+    }
+    expect(track.getAttribute('aria-hidden')).toBe('true');
+    fill.style.transition = 'none';
+    const checkFill = (fraction: number) => {
+      const bar = track.getBoundingClientRect();
+      const part = fill.getBoundingClientRect();
+      expect(bar.width).toBeGreaterThan(0);
+      expect(part.width).toBeCloseTo(bar.width, 2);
+      const visible = Math.min(bar.right, part.right) - Math.max(bar.left, part.left);
+      expect(visible / bar.width).toBeCloseTo(fraction, 3);
+      if (root.dir === 'rtl') {
+        expect(part.right).toBeGreaterThanOrEqual(bar.right);
+      } else {
+        expect(part.left).toBeLessThanOrEqual(bar.left);
+      }
+    };
+    checkFill(0);
     const toolbar = root.querySelector('[data-gallery-element="toolbar"]');
     expect(counter?.textContent).toContain('No media');
     expect(counter?.textContent).not.toContain('/0');
@@ -119,14 +140,29 @@ describe('toolbar collection position and effective fitMode', () => {
 
     setTotal(1);
     setIndex(0);
+    checkFill(1);
     expect(counter?.textContent).toContain('Media 1 of 1');
     expect(counter?.getAttribute('data-position')).toBe('1');
     expect(root.querySelector('button[aria-label="tb.prev"]')?.hasAttribute('disabled')).toBe(true);
     expect(root.querySelector('button[aria-label="tb.next"]')?.hasAttribute('disabled')).toBe(true);
 
     setTotal(4);
+    checkFill(0.25);
+    // Changing language must not animate through a full bar at fixed progress.
+    fill.style.setProperty('--xeg-transition-width-normal', 'width 200ms linear');
+    fill.style.removeProperty('transition');
+    expect(getComputedStyle(fill).transitionProperty).toBe('transform');
+    root.dir = 'rtl';
+    expect(fill.getAnimations()).toHaveLength(0);
+    fill.style.transition = 'none';
+    checkFill(0.25);
+    setIndex(1);
+    checkFill(0.5);
+    root.dir = 'ltr';
+    setIndex(0);
     expect(counter?.textContent).toContain('Media 1 of 4');
     setIndex(3);
+    checkFill(1);
     expect(counter?.textContent).toContain('Media 4 of 4');
     expect(root.querySelector('button[aria-label="tb.next"]')?.hasAttribute('disabled')).toBe(true);
     expect(toolbar?.textContent).toContain('Fit: Fit Width');
