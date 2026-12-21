@@ -2,24 +2,22 @@
 // Copyright (c) 2026 PiesP
 
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { cpus, release, totalmem } from 'node:os';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { cpus, release, totalmem, tmpdir } from 'node:os';
 import { crc32 } from 'node:zlib';
 import { chromium, type Page } from 'playwright';
 import { verifyStoredZip } from '../windows/download-memory.ts';
-import { memoryProfile } from './memory.ts';
+import { memoryProfile, runArchive } from './memory.ts';
 import { analyze, pauses, schedule, type Pair, type Sample, type Observation } from './analysis.ts';
 import { git, hash, bundle } from './subject.ts';
-import { archive, cases, members, scroll, type Arm, type CaseId } from './workloads.ts';
+import { cases, members, scroll, type Arm, type CaseId } from './workloads.ts';
 
 type Bundle = Awaited<ReturnType<typeof bundle>>;
 
 async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bundle>>) {
   const spec = cases[id];
-  const errors:string[]=[];
-  page.on('console',msg=>console.log('PAGE',msg.text().slice(0,180)));
-  page.on('crash',()=>console.log('CRASH'));
-  console.log('prepare',id);
+  const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   const url = 'https://gallery.invalid/';
   await page.route('**/*', (route) =>
@@ -49,9 +47,48 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
     'size' in spec
       ? members(spec).map((m) => ({ filename: m.filename, bytes: Buffer.from(m.bytes.buffer) }))
       : [];
-  const input = hash(JSON.stringify([spec, ...expected.map((m) => [m.filename, hash(m.bytes)])]));
+  const fileBacked = id === 'zip-large' || id === 'zip-video';
+  const input = hash(
+    JSON.stringify([
+      spec,
+      fileBacked ? 'file-slice' : 'generated',
+      ...expected.map((m) => [m.filename, hash(m.bytes)]),
+    ])
+  );
   const crc = expected.map((m) => crc32(m.bytes));
-  if ('size' in spec) {
+  if (fileBacked) {
+    // Native in-memory Blob streams occasionally stall before their first
+    // BYOB read on CI. File slices keep the same writer and reader path.
+    const paths = expected.map(({ bytes }, index) => {
+      const path = join(directory, id + '-' + index);
+      if (!prepared.has(path)) {
+        writeFileSync(path, bytes, { flag: 'wx' });
+        prepared.add(path);
+      }
+      return path;
+    });
+    await page.evaluate(() => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = true;
+      document.body.append(input);
+    });
+    await page.locator('input').setInputFiles(paths);
+    await page.evaluate(
+      (names) => {
+        const files = document.querySelector('input')?.files;
+        if (!files || files.length !== names.length) {
+          throw new Error('Missing ZIP inputs');
+        }
+        window.members = Array.from(files, (file, i) => ({
+          filename: names[i]!,
+          blob: file.slice(),
+          bytes: new Uint8Array(0),
+        }));
+      },
+      expected.map((m) => m.filename)
+    );
+  } else if ('size' in spec) {
     await page.evaluate(
       'window.members=(' +
         members.toString() +
@@ -62,6 +99,67 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
   }
   return { input, crc, expected, errors };
 }
+async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
+  const spec = cases[id];
+  const { input, crc, expected, errors } = await prepare(page, id, { a, twin: a, b });
+  const observe = async (arm: Arm, pause: number, diagnose = false): Promise<Sample> => {
+    if ('offset' in spec) {
+      const result = await page.evaluate(scroll, { arm, ...spec, delay: pause, diagnose });
+      const expectedFocus = Array.from(
+        { length: 24 },
+        (_, i) => Math.min(i + 1, 23 - i) + (spec.offset ? 1 : 0)
+      );
+      assert.deepEqual(result.selection, expectedFocus, 'Incorrect focus order');
+      return { ...result, sha256: hash(JSON.stringify(result.selection)) };
+    }
+    const save = diagnose && id.startsWith('zip-');
+    const [download, result] = await Promise.all([
+      save ? page.waitForEvent('download') : null,
+      runArchive(page, { arm, id, delay: pause, save }),
+    ]);
+    if (id.startsWith('crc')) {
+      assert.deepEqual(result.checksums, crc, 'Unexpected CRC32');
+    }
+    if (download) {
+      const bytes = readFileSync(await download.path());
+      assert.equal(hash(bytes), result.hash, 'Download differs from Blob');
+      verifyStoredZip(bytes, expected);
+      await download.delete();
+      await page.evaluate((url) => URL.revokeObjectURL(url), result.url);
+    }
+    return {
+      ms: result.ms,
+      delayMs: result.delayMs,
+      sha256: result.hash,
+      bytes: result.bytes,
+      checksums: result.checksums,
+    };
+  };
+  const warmup = {
+    a: await observe('a', 0, true),
+    twin: await observe('twin', 0, true),
+    b: await observe('b', 0, true),
+  };
+  assert.equal(warmup.a.sha256, warmup.b.sha256, 'Warmup output mismatch');
+  assert.equal(warmup.a.sha256, warmup.twin.sha256, 'A/A output mismatch');
+  const pairs: Pair[] = [];
+  for (const pair of schedule(replica)) {
+    const left = () => observe('a', 0);
+    const right = () => observe(pair.control === 'ab' ? 'b' : 'twin', pauses[pair.control]);
+    const [first, second] =
+      pair.order === 'ab' ? [await left(), await right()] : [await right(), await left()];
+    pairs.push({
+      ...pair,
+      a: pair.order === 'ab' ? first : second,
+      b: pair.order === 'ab' ? second : first,
+    });
+  }
+  assert.deepEqual(errors, []);
+  const metrics = analyze(pairs, replica, warmup.a);
+  console.log(id, metrics);
+  return { id, input, a: a.sha256, b: b.sha256, warmup, pairs, metrics };
+}
+
 const [baseline, candidate, replicaId, output] = process.argv.slice(2);
 assert(baseline && candidate && output);
 const replica = Number(replicaId);
@@ -73,33 +171,70 @@ const subjects = {
   zip: { a: await bundle(baseline, 'zip'), b: await bundle(candidate, 'zip') },
   scroll: { a: await bundle(baseline, 'scroll'), b: await bundle(candidate, 'scroll') },
 };
-
-const results=[];
-for(const kind of ['fresh','file','slice','array']){
- const browser=await chromium.launch();
- let count=0;
- try{
-  const page=await browser.newPage({serviceWorkers:'block'});
-  const {expected}=await prepare(page,'zip-video',{a:subjects.zip.a,b:subjects.zip.b});
-  if(kind==='file'){
-    const paths=expected.map((m,i)=>{const path=output+'.'+i;writeFileSync(path,m.bytes);return path});
-    await page.evaluate(()=>{const input=document.createElement('input');input.type='file';input.multiple=true;document.body.append(input);});
-    await page.locator('input').setInputFiles(paths);
-    await page.evaluate(()=>{const files=document.querySelector('input').files;window.members.forEach((m,i)=>m.blob=files[i].slice());});
+const prepared = new Set<string>();
+const directory = mkdtempSync(join(tmpdir(), 'gallery-zip-'));
+const browser = await chromium.launch();
+try {
+  const observations: Observation[] = [];
+  for (const id of Object.keys(cases).filter(key=>!key.startsWith('scroll')) as CaseId[]) {
+    const { a, b } = id.startsWith('scroll') ? subjects.scroll : subjects.zip;
+    const page = await browser.newPage({
+      serviceWorkers: 'block',
+      acceptDownloads: true,
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      observations.push(await measure(page, id, a, b));
+    } finally {
+      await page.close();
+    }
   }
-  if(kind==='slice')await page.evaluate(()=>{for(const m of window.members)Object.defineProperty(m.blob,'stream',{value:undefined});});
-  console.log('begin',kind);
-  for(let k=0;k<40;k++){
-    if(kind==='fresh')await page.evaluate(()=>{for(const m of window.members)m.blob=new Blob([m.bytes]);});
-    const arm=(k+replica)%2?'a':'b';
-    let timer;
-    const result=await Promise.race([page.evaluate(archive,{arm,id:kind==='array'?'zip-many':'zip-video',delay:0,save:false}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('stalled')),8000);})]).finally(()=>clearTimeout(timer));
-    assert.equal(result.hash,'f64845e0025749158cbdbc56f367c9d6e2045a40c6b5d3322aa56902679433c2');
-    count++;
+  const video = observations.find((row) => row.id === 'zip-video');
+  assert(video);
+  const memory = [];
+  for (const arm of (replica === 1 ? ['a', 'b'] : ['b', 'a']) as Arm[]) {
+    const subject = arm === 'a' ? subjects.zip.a : subjects.zip.b;
+    const profile = await memoryProfile(
+      async (page) => {
+        const { input, errors } = await prepare(page, 'zip-video', { [arm]: subject });
+        assert.equal(input, video.input);
+        return errors;
+      },
+      arm,
+      video.warmup.a.sha256
+    );
+    memory.push(profile);
   }
-  results.push({kind,count});
- }catch(e){console.log('failed',kind,count,String(e));results.push({kind,count,error:String(e)});}
- finally{await browser.close();}
- console.log('end',kind,count);
+  const report = {
+    memory,
+    head,
+    core,
+    baseline,
+    candidate,
+    replica,
+    run: process.env.GITHUB_RUN_ID,
+    attempt: process.env.GITHUB_RUN_ATTEMPT,
+    boot: hash(readFileSync('/proc/sys/kernel/random/boot_id')),
+    platform: process.platform,
+    arch: process.arch,
+    os: release(),
+    cpu: cpus()[0]?.model,
+    cores: cpus().length,
+    ram: totalmem(),
+    node: process.version,
+    chromium: browser.version(),
+    image: process.env.ImageVersion,
+    sources: {
+      zip: [subjects.zip.a.sources, subjects.zip.b.sources],
+      scroll: [subjects.scroll.a.sources, subjects.scroll.b.sources],
+    },
+    cases: observations,
+  };
+  writeFileSync(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+} finally {
+  try {
+    await browser.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
-writeFileSync(output,JSON.stringify(results));

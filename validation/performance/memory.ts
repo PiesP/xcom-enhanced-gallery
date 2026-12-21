@@ -7,6 +7,25 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Page } from 'playwright';
 import { archive, type Arm } from './workloads.ts';
 
+// Playwright does not put an upper bound on page.evaluate. Do not replace a
+// stalled read with a faster route or silently drop the affected observation.
+export async function runArchive(page: Page, options: Parameters<typeof archive>[0]) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      page.evaluate(archive, options),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Archive timed out: ' + options.id + ' ' + options.arm)),
+          20000
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // A fresh browser per arm keeps old downloads and other candidates out of
 // the process set. Sum RSS as a diagnostic only. Shared pages can count twice.
 export async function memoryProfile(
@@ -61,11 +80,9 @@ export async function memoryProfile(
         }
       };
       const [result] = await Promise.all([
-        page
-          .evaluate(archive, { arm, id: 'zip-video' as const, delay: 0, save: false })
-          .finally(() => {
-            ready = true;
-          }),
+        runArchive(page, { arm, id: 'zip-video', delay: 0, save: false }).finally(() => {
+          ready = true;
+        }),
         measure(),
       ]);
       assert.equal(result.hash, expected, 'Memory trial archive mismatch');

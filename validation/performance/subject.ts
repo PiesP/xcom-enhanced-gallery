@@ -51,11 +51,7 @@ export async function bundle(sha: string, target: 'zip' | 'scroll') {
           const code = readGit('show', sha + ':' + source);
           loaded.set(source, hash(code));
           // Expose the actual internal checksum loop only in this test bundle.
-          return source === writer ? code
- .replace('const { done, value } = await reader.read','window.position="read "+consumed+"/"+size;const { done, value } = await reader.read')
- .replace('const end = await reader.read','window.position="eof";const end = await reader.read')
- .replaceAll('await schedulerYield();','window.position="scheduler "+consumed;await schedulerYield();')
- + '\nexport {calculateCRC32};' : code;
+          return source === writer ? code + '\nexport {calculateCRC32};' : code;
         },
       },
     ],

@@ -21,7 +21,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    timeout-minutes: 8
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -48,11 +48,48 @@ jobs:
             mkdir "$RUNNER_TEMP/study/$1"
             node --experimental-strip-types validation/performance/run.ts "$2" "$3" "$REPLICA" "$RUNNER_TEMP/study/$1/replica-$REPLICA.json"
           }
-          run_pair js16 42b31239b28d03ad24d8941b7a346458c8138a65 e6c9ba6e8c21664d294acce5f1ad1b3796626f19
+          if [[ "$REPLICA" == 1 ]]; then
+            run_pair js16 42b31239b28d03ad24d8941b7a346458c8138a65 e6c9ba6e8c21664d294acce5f1ad1b3796626f19
+            run_pair js32 42b31239b28d03ad24d8941b7a346458c8138a65 f9d7076acd848c704f81c3faae445d4d28a9dcdd
+            run_pair rust 42b31239b28d03ad24d8941b7a346458c8138a65 c59559b13488977972bab1ea5531dfb9e569f56a
+            run_pair wider e6c9ba6e8c21664d294acce5f1ad1b3796626f19 f9d7076acd848c704f81c3faae445d4d28a9dcdd
+            run_pair staged e6c9ba6e8c21664d294acce5f1ad1b3796626f19 c59559b13488977972bab1ea5531dfb9e569f56a
+          else
+            run_pair staged e6c9ba6e8c21664d294acce5f1ad1b3796626f19 c59559b13488977972bab1ea5531dfb9e569f56a
+            run_pair wider e6c9ba6e8c21664d294acce5f1ad1b3796626f19 f9d7076acd848c704f81c3faae445d4d28a9dcdd
+            run_pair rust 42b31239b28d03ad24d8941b7a346458c8138a65 c59559b13488977972bab1ea5531dfb9e569f56a
+            run_pair js32 42b31239b28d03ad24d8941b7a346458c8138a65 f9d7076acd848c704f81c3faae445d4d28a9dcdd
+            run_pair js16 42b31239b28d03ad24d8941b7a346458c8138a65 e6c9ba6e8c21664d294acce5f1ad1b3796626f19
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gallery-observations-${{ matrix.replica }}
-          path: ${{ runner.temp }}/study/**/*.json
+          path: ${{ runner.temp }}/study/
           if-no-files-found: error
           retention-days: 14
 
+  compare:
+    needs: measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Prepare Node trust
+        uses: PiesP/browser-core/automation/actions/prepare-node-trust@381b4ca733494cf069212cd0d16458389a83c623
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
+        with:
+          install-dependencies: 'false'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: gallery-observations-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/reports
+      - name: Compare independent runners
+        run: |
+          for pair in js16 js32 rust wider staged; do
+            echo "## $pair" >> "$GITHUB_STEP_SUMMARY"
+            node --experimental-strip-types validation/performance/compare.ts "$RUNNER_TEMP/reports/$pair" >> "$GITHUB_STEP_SUMMARY"
+          done
