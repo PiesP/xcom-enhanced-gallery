@@ -8,6 +8,8 @@
  */
 
 .container {
+  /* Keep the same transform context when the hover lift returns to rest. */
+  transform: translateY(0);
   /* Shared with the image-only off-screen reservation calculation. */
   --xeg-gallery-item-inline-insets: calc(var(--xeg-spacing-sm) * 2 + 0.125rem);
 
@@ -462,6 +464,7 @@
 /* Reduced motion: disable transforms and will-change for all states */
 @media (prefers-reduced-motion: reduce) {
   .container {
+    transform: none;
     transition: none;
   }
 
