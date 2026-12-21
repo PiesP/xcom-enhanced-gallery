@@ -3,7 +3,6 @@
 
 /** @fileoverview Scroll-based focus selection from current item geometry. */
 
-import { FOCUS_VISIBILITY_RATIO_THRESHOLD } from '@constants/media';
 import {
   type FocusItemRect,
   isFullyVisibleFocusItem,
@@ -81,7 +80,7 @@ export class FocusCoordinator {
         }
         const selection = selectBestFocusCandidate(
           containerRect,
-          this.collectItemRects(activeIndex, activeElement, activeRect, containerRect),
+          this.collectItemRects(activeIndex, activeElement, activeRect),
           activeIndex
         );
         if (!selection) {
@@ -113,8 +112,7 @@ export class FocusCoordinator {
   private collectItemRects(
     activeIndex: number,
     activeElement: HTMLElement | undefined,
-    activeRect: DOMRect | undefined,
-    viewport: DOMRect
+    activeRect: DOMRect | undefined
   ): FocusItemRect[] {
     const itemRects: FocusItemRect[] = [];
     for (const [index, item] of this.items) {
@@ -128,18 +126,6 @@ export class FocusCoordinator {
           ? activeRect
           : item.element.getBoundingClientRect();
       itemRects.push({ index, top: rect.top, height: rect.height });
-      // The active tile already failed full visibility. A qualifying zero
-      // distance cannot be beaten, even if another tile ties it later.
-      if (
-        rect.top === viewport.top &&
-        rect.height > 0 &&
-        (Math.min(rect.top + rect.height, viewport.top + Math.max(1, viewport.height)) -
-          viewport.top) /
-          rect.height >
-          FOCUS_VISIBILITY_RATIO_THRESHOLD
-      ) {
-        break;
-      }
     }
     return itemRects;
   }

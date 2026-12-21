@@ -31,76 +31,60 @@ export function isFullyVisibleFocusItem(
   );
 }
 
-/** Rank premeasured visible items without reading or mutating DOM state. */
+type Kernel = {
+  pointer: () => number;
+  memory: WebAssembly.Memory;
+  rank: (...args: number[]) => number;
+  noop: (...args: number[]) => number;
+};
+declare const __FOCUS_BYTES__: string;
+let kernel: Kernel | undefined;
+let input: Float64Array;
+export function pages() {
+  return kernel?.memory.buffer.byteLength ?? 0;
+}
+export function stage(items: readonly FocusItemRect[]) {
+  if (!kernel) {
+    const bytes = Uint8Array.from(atob(__FOCUS_BYTES__), (c) => c.charCodeAt(0));
+    kernel = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports as Kernel;
+    input = new Float64Array(kernel.memory.buffer, kernel.pointer(), 3 * 256);
+  }
+  if (items.length > 256) {
+    throw new RangeError('Study extent exceeded');
+  }
+  let i = 0;
+  for (const item of items) {
+    input[i++] = item.index;
+    input[i++] = item.top;
+    input[i++] = item.height;
+  }
+  return kernel;
+}
 export function selectBestFocusCandidate(
-  viewportRect: FocusViewportRect,
-  itemRects: readonly FocusItemRect[],
-  activeIndex?: number
+  view: FocusViewportRect,
+  items: readonly FocusItemRect[],
+  active?: number
 ): FocusCandidate | null {
-  const viewportHeight = Math.max(viewportRect.height, 1);
-  const viewportTop = viewportRect.top;
-  const viewportBottom = viewportTop + viewportHeight;
-  const viewportCenter = viewportTop + viewportHeight / 2;
-
-  // A short collection can show both the selected item and its neighbor in
-  // full. In that ambiguous geometry, keep explicit navigation instead of
-  // letting a preceding top-aligned item retarget current-item actions.
-  const activeRect = itemRects.find((item) => item.index === activeIndex);
-  if (activeRect && isFullyVisibleFocusItem(activeRect, viewportRect)) {
-    return { index: activeRect.index, distance: 0 };
+  const h = Math.max(view.height, 1);
+  const code = stage(items).rank(
+    items.length,
+    view.top,
+    h,
+    active ?? NaN,
+    FOCUS_VISIBILITY_RATIO_THRESHOLD,
+    FOCUS_TOP_PROXIMITY_PX
+  );
+  if (code < 0) {
+    return null;
   }
-
-  let bestCandidate: FocusCandidate | null = null;
-  let topAlignedCandidate: FocusCandidate | null = null;
-  let highestVisibilityCandidate: {
-    readonly index: number;
-    readonly ratio: number;
-    readonly centerDistance: number;
-  } | null = null;
-
-  for (const itemRect of itemRects) {
-    const itemBottom = itemRect.top + itemRect.height;
-    const itemCenter = itemRect.top + itemRect.height / 2;
-    const visibleTop = Math.max(itemRect.top, viewportTop);
-    const visibleBottom = Math.min(itemBottom, viewportBottom);
-    const visibleHeight = Math.max(0, visibleBottom - visibleTop);
-    const visibilityRatio = itemRect.height > 0 ? visibleHeight / itemRect.height : 0;
-    const centerDistance = Math.abs(itemCenter - viewportCenter);
-
-    const topDistance = Math.abs(itemRect.top - viewportTop);
-    if (
-      topDistance <= FOCUS_TOP_PROXIMITY_PX &&
-      visibilityRatio > FOCUS_VISIBILITY_RATIO_THRESHOLD &&
-      (!topAlignedCandidate || topDistance < topAlignedCandidate.distance)
-    ) {
-      topAlignedCandidate = { index: itemRect.index, distance: topDistance };
-    }
-
-    if (visibilityRatio > FOCUS_VISIBILITY_RATIO_THRESHOLD) {
-      const isBetter =
-        !highestVisibilityCandidate ||
-        visibilityRatio > highestVisibilityCandidate.ratio ||
-        (visibilityRatio === highestVisibilityCandidate.ratio &&
-          centerDistance < highestVisibilityCandidate.centerDistance);
-      if (isBetter) {
-        highestVisibilityCandidate = {
-          index: itemRect.index,
-          ratio: visibilityRatio,
-          centerDistance,
-        };
-      }
-    }
-
-    if (!bestCandidate || centerDistance < bestCandidate.distance) {
-      bestCandidate = { index: itemRect.index, distance: centerDistance };
-    }
-  }
-
-  if (topAlignedCandidate) {
-    return topAlignedCandidate;
-  }
-  if (highestVisibilityCandidate) {
-    return { index: highestVisibilityCandidate.index, distance: 0 };
-  }
-  return bestCandidate;
+  const item = items[Math.floor(code / 3)]!;
+  return {
+    index: item.index,
+    distance:
+      code % 3 === 0
+        ? Math.abs(item.top - view.top)
+        : code % 3 === 1
+          ? 0
+          : Math.abs(item.top + item.height / 2 - (view.top + h / 2)),
+  };
 }
