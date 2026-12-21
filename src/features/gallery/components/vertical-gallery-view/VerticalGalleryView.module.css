@@ -215,8 +215,6 @@
   padding-block-start: var(--xeg-toolbar-clearance, var(--xeg-hover-zone-height));
   scroll-padding-block-start: var(--xeg-toolbar-clearance, var(--xeg-hover-zone-height));
 
-  will-change: scroll-position;
-
   /* Keep scroll surface behind the fixed toolbar within the same stacking context. */
   z-index: 0;
 
@@ -364,6 +362,11 @@
 
   /* Performance */
   contain: layout style;
+}
+
+/* Avoid repainting interim hover targets while the scrollport is moving. */
+.isScrolling .galleryItem {
+  transition: none;
 }
 
 /* Keep the active item above neighboring media without a second animated highlight. */
