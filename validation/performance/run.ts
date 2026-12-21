@@ -138,32 +138,69 @@ const subjects = {
   scroll: { a: await bundle(baseline, 'scroll'), b: await bundle(candidate, 'scroll') },
 };
 const browser=await chromium.launch();
-const report={sources:[subjects.zip.a.sources,subjects.zip.b.sources],head,core,baseline,candidate,replica,run:process.env.GITHUB_RUN_ID,boot:hash(readFileSync('/proc/sys/kernel/random/boot_id')),a:subjects.zip.a.sha256,b:subjects.zip.b.sha256,chromium:browser.version(),cpu:cpus()[0].model,cases:[],memory:[]};
-try{
- for(const id of ['zip-many','zip-large','crc','crc-full','zip-video']){
-  const page=await browser.newPage({serviceWorkers:'block',acceptDownloads:true});
-  const {input,expected,errors,crc}=await prepare(page,id,{a:subjects.zip.a,twin:subjects.zip.a,b:subjects.zip.b});
-  const rows=[];
-  const expectedHash={"zip-many": "56f849326cf181252cd66cfb05fcf0221082a85e5b069aa419390720edeb4f46", "zip-large": "d8f64d74c9ccc193ffdb0318c73891d8a96075e1c9f68c161463cd9ba6e52a11", "crc": "4e7de914e44554123ef24a7ca48f5b435165f1c0f6abc80a4c96466308985a22", "crc-full": "46942e0416dadf499e921935ee9343be4f2814b559653f99f6e442206972c5e0", "zip-video": "f64845e0025749158cbdbc56f367c9d6e2045a40c6b5d3322aa56902679433c2"}[id];
-  const sample=async (arm,control,i)=>{
-    const result=await runArchive(page,{arm,id,delay:0,save:false});
-    if(id.startsWith('crc'))assert.deepEqual(result.checksums,crc);
-    if(!result.timeout)assert.equal(result.hash,expectedHash);
-    if(result.timeout||result.slices)console.log('EVENT',id,arm,i,result);
-    rows.push({arm,control,i,...result});
-  };
-  for(const a of ['a','twin','b'])await sample(a,'warm',0);
-  for(let i=0;i<32;i++){
-    for(const ctrl of i%2===0?['aa','ab']:['ab']){
-     const right=ctrl==='aa'?'twin':'b';
-     for(const arm of (i+replica+(ctrl==='aa'?i/2:0))%2?['a',right]:[right,'a'])await sample(arm,ctrl,i);
-    }
-    if(i%4===0)await page.waitForTimeout(300);
-  }
-  assert.deepEqual(errors,[]);report.cases.push({id,input,rows});await page.close();
- }
+const rows=[];
+try {
+ const page=await browser.newPage();
+ await prepare(page,'zip-video',{a:subjects.zip.a,b:subjects.zip.b});
  for(const arm of replica===1?['a','b']:['b','a']){
-   report.memory.push(await memoryProfile(async page=>(await prepare(page,'zip-video',{[arm]:subjects.zip[arm]})).errors,arm,'f64845e0025749158cbdbc56f367c9d6e2045a40c6b5d3322aa56902679433c2'));
+  for(const mode of ['idle','abort','cleanup']){
+   const row=await page.evaluate(async({arm,mode})=>{
+    globalThis.wasmCalls=0;const {BorrowedZipBlob,StreamingZipWriter}=window.gallerySubjects[arm];
+    const writer=new StreamingZipWriter(68626805);
+    const bodies=window.members.map(m=>BorrowedZipBlob.from(m.blob));
+    const add=(i,signal)=>writer.reserveEntry(window.members[i].filename,window.members[i].bytes.length).commit(bodies[i],{signal});
+    const stats={native:0,opened:0,cancel:0,slices:0};
+    const proto=BorrowedZipBlob.prototype;
+    const open=proto.openByteReader,read=proto.read;
+    const abort=new AbortController();
+    const blocked=Promise.withResolvers();
+    let stream;
+    proto.openByteReader=async function(){
+      stats.opened++;
+      if(stats.opened!==3){
+       const r=await open.call(this);
+       if(r)stats.native++;
+       return r;
+      }
+      stream=new ReadableStream({type:'bytes',pull(){blocked.resolve();},async cancel(){
+        stats.cancel++;
+        if(mode==='cleanup')abort.abort();
+        await new Promise(r=>setTimeout(r,20));
+      }});
+      return stream.getReader({mode:'byob'});
+    };
+    proto.read=async function(a,b){
+      if(stream?.locked||b-a>1048576)throw Error('premature or unbounded read');
+      stats.slices++;return read.call(this,a,b);
+    };
+    try{
+     await add(0);await add(1);
+     const task=add(2,abort.signal);
+     await blocked.promise;
+     const start=performance.now();
+     let forced=false,aborted=false;
+     const deadline=setTimeout(()=>{forced=true;abort.abort()},6000);
+     if(mode==='abort')abort.abort();
+     try{await task;}catch(e){if(e.name!=='AbortError')throw e;aborted=true;}
+     clearTimeout(deadline);
+     const elapsed=performance.now()-start;
+     if(stream.locked)throw Error('leaked lock');
+     if(aborted)await add(2);
+     const zip=new Blob(writer.finalize());
+     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await zip.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
+     return {wasm:globalThis.wasmCalls,arm,mode,forced,aborted,elapsed,stats,hash,bytes:zip.size};
+    }finally{proto.read=read;proto.openByteReader=open;writer.dispose();}
+   },{arm,mode});
+   console.log('RESULT',JSON.stringify(row));
+   assert.equal(row.hash,'f64845e0025749158cbdbc56f367c9d6e2045a40c6b5d3322aa56902679433c2');
+   assert.equal(row.bytes,68626805);
+   assert.equal(row.stats.cancel,1);
+   assert.equal(row.forced,false);assert.equal(row.wasm,arm==='b'?65:0);
+   assert.equal(row.aborted,mode!=='idle');
+   assert.equal(row.stats.native,row.aborted?3:2);
+   assert.equal(row.stats.slices,row.aborted?0:22);
+   rows.push(row);
+  }
  }
- writeFileSync(output,JSON.stringify(report));
+ writeFileSync(output,JSON.stringify({head,baseline,candidate,replica,boot:hash(readFileSync('/proc/sys/kernel/random/boot_id')),a:subjects.zip.a.sha256,b:subjects.zip.b.sha256,rows}));
 }finally{await browser.close();}
