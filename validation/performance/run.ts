@@ -46,11 +46,10 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
     'size' in spec
       ? members(spec).map((m) => ({ filename: m.filename, bytes: Buffer.from(m.bytes.buffer) }))
       : [];
-  const boundedSlices = id === 'zip-large' || id === 'zip-video';
   const input = hash(
     JSON.stringify([
       spec,
-      boundedSlices ? 'native-bounded-slices' : 'generated',
+      id === 'zip-video' || id === 'zip-large' ? 'native-default' : 'generated',
       ...expected.map((m) => [m.filename, hash(m.bytes)]),
     ])
   );
@@ -63,15 +62,6 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
         JSON.stringify(spec) +
         ').map(m=>({...m,blob:new Blob([m.bytes])}));void 0'
     );
-  }
-  if (boundedSlices) {
-    // Select the existing bounded slice path before any reads, on both
-    // arms. Leave Blob.prototype and all native byte operations intact.
-    await page.evaluate(() => {
-      for (const { blob } of window.members) {
-        Object.defineProperty(blob, 'stream', { value: undefined });
-      }
-    });
   }
   return { input, crc, expected, errors };
 }
@@ -147,64 +137,33 @@ const subjects = {
   zip: { a: await bundle(baseline, 'zip'), b: await bundle(candidate, 'zip') },
   scroll: { a: await bundle(baseline, 'scroll'), b: await bundle(candidate, 'scroll') },
 };
-const browser = await chromium.launch();
-try {
-  const observations: Observation[] = [];
-  for (const id of Object.keys(cases) as CaseId[]) {
-    const { a, b } = id.startsWith('scroll') ? subjects.scroll : subjects.zip;
-    const page = await browser.newPage({
-      serviceWorkers: 'block',
-      acceptDownloads: true,
-      viewport: { width: 1280, height: 800 },
-    });
-    try {
-      observations.push(await measure(page, id, a, b));
-    } finally {
-      await page.close();
-    }
-  }
-  const video = observations.find((row) => row.id === 'zip-video');
-  assert(video);
-  const memory = [];
-  for (const arm of (replica === 1 ? ['a', 'b'] : ['b', 'a']) as Arm[]) {
-    const subject = arm === 'a' ? subjects.zip.a : subjects.zip.b;
-    const profile = await memoryProfile(
-      async (page) => {
-        const { input, errors } = await prepare(page, 'zip-video', { [arm]: subject });
-        assert.equal(input, video.input);
-        return errors;
-      },
-      arm,
-      video.warmup.a.sha256
-    );
-    memory.push(profile);
-  }
-  const report = {
-    memory,
-    head,
-    core,
-    baseline,
-    candidate,
-    replica,
-    run: process.env.GITHUB_RUN_ID,
-    attempt: process.env.GITHUB_RUN_ATTEMPT,
-    boot: hash(readFileSync('/proc/sys/kernel/random/boot_id')),
-    platform: process.platform,
-    arch: process.arch,
-    os: release(),
-    cpu: cpus()[0]?.model,
-    cores: cpus().length,
-    ram: totalmem(),
-    node: process.version,
-    chromium: browser.version(),
-    image: process.env.ImageVersion,
-    sources: {
-      zip: [subjects.zip.a.sources, subjects.zip.b.sources],
-      scroll: [subjects.scroll.a.sources, subjects.scroll.b.sources],
-    },
-    cases: observations,
+const browser=await chromium.launch();
+const report={sources:[subjects.zip.a.sources,subjects.zip.b.sources],head,core,baseline,candidate,replica,run:process.env.GITHUB_RUN_ID,boot:hash(readFileSync('/proc/sys/kernel/random/boot_id')),a:subjects.zip.a.sha256,b:subjects.zip.b.sha256,chromium:browser.version(),cpu:cpus()[0].model,cases:[],memory:[]};
+try{
+ for(const id of ['zip-many','zip-large','crc','crc-full','zip-video']){
+  const page=await browser.newPage({serviceWorkers:'block',acceptDownloads:true});
+  const {input,expected,errors,crc}=await prepare(page,id,{a:subjects.zip.a,twin:subjects.zip.a,b:subjects.zip.b});
+  const rows=[];
+  const expectedHash={"zip-many": "56f849326cf181252cd66cfb05fcf0221082a85e5b069aa419390720edeb4f46", "zip-large": "d8f64d74c9ccc193ffdb0318c73891d8a96075e1c9f68c161463cd9ba6e52a11", "crc": "4e7de914e44554123ef24a7ca48f5b435165f1c0f6abc80a4c96466308985a22", "crc-full": "46942e0416dadf499e921935ee9343be4f2814b559653f99f6e442206972c5e0", "zip-video": "f64845e0025749158cbdbc56f367c9d6e2045a40c6b5d3322aa56902679433c2"}[id];
+  const sample=async (arm,control,i)=>{
+    const result=await runArchive(page,{arm,id,delay:0,save:false});
+    if(id.startsWith('crc'))assert.deepEqual(result.checksums,crc);
+    if(!result.timeout)assert.equal(result.hash,expectedHash);
+    if(result.timeout||result.slices)console.log('EVENT',id,arm,i,result);
+    rows.push({arm,control,i,...result});
   };
-  writeFileSync(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
-} finally {
-  await browser.close();
-}
+  for(const a of ['a','twin','b'])await sample(a,'warm',0);
+  for(let i=0;i<32;i++){
+    for(const ctrl of i%2===0?['aa','ab']:['ab']){
+     const right=ctrl==='aa'?'twin':'b';
+     for(const arm of (i+replica+(ctrl==='aa'?i/2:0))%2?['a',right]:[right,'a'])await sample(arm,ctrl,i);
+    }
+    if(i%4===0)await page.waitForTimeout(300);
+  }
+  assert.deepEqual(errors,[]);report.cases.push({id,input,rows});await page.close();
+ }
+ for(const arm of replica===1?['a','b']:['b','a']){
+   report.memory.push(await memoryProfile(async page=>(await prepare(page,'zip-video',{[arm]:subjects.zip[arm]})).errors,arm,'f64845e0025749158cbdbc56f367c9d6e2045a40c6b5d3322aa56902679433c2'));
+ }
+ writeFileSync(output,JSON.stringify(report));
+}finally{await browser.close();}

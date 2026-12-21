@@ -55,8 +55,12 @@ export async function bundle(sha: string, target: 'zip' | 'scroll') {
             assert(!id.startsWith(resolve('src') + '/'), 'Unpinned application dependency: ' + id);
             return null;
           }
-          const code = readGit('show', sha + ':' + source);
+          let code = readGit('show', sha + ':' + source);
           loaded.set(source, hash(code));
+          if (source===writer && wasm) {
+            assert(code.includes('return stripeKernel.update(initial);'));
+            code=code.replace('return stripeKernel.update(initial);','const answer=stripeKernel.update(initial); globalThis.wasmCalls++; return answer;');
+          }
           // Expose the actual internal checksum loop only in this test bundle.
           return source === writer ? code + '\nexport {calculateCRC32};' : code;
         },
