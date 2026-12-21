@@ -367,8 +367,9 @@
   transition-property: transform;
 }
 
-.progressFill:dir(rtl) {
-  transform: translateX(calc(100% - var(--xeg-progress-width)));
+/* Mirror the track, so changing direction never animates the fill itself. */
+.progressBar:dir(rtl) {
+  transform: translateX(-50%) scaleX(-1);
 }
 
 .fitButton,
