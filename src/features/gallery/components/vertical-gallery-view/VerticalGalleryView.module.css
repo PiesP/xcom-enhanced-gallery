@@ -191,14 +191,6 @@
   --toolbar-transform-y: 0;
 }
 
-/* Scrolling state: hide toolbar while scrolling manually */
-/* High specificity to override hover states without forced overrides */
-.container.isScrolling[data-xeg-gallery='true'] .toolbarWrapper {
-  --toolbar-opacity: var(--xeg-toolbar-hidden-opacity, 0);
-  --toolbar-visibility: var(--xeg-toolbar-hidden-visibility, hidden);
-  --toolbar-pointer-events: var(--xeg-toolbar-hidden-pointer-events, none);
-}
-
 /* Ensure nested elements inherit the restored pointer behavior */
 .container * {
   pointer-events: auto;

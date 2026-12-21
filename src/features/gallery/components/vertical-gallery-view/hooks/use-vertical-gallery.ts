@@ -48,8 +48,6 @@ interface UseVerticalGalleryOptions {
  * Scroll state and handlers for gallery scrolling behavior
  */
 interface ScrollState {
-  /** Whether user is currently scrolling */
-  readonly isScrolling: Accessor<boolean>;
   /** Timestamp of the most recent user-controlled scroll */
   readonly lastUserScrollTime: Accessor<number>;
   /** Scroll to specific item by zero-based index */
@@ -244,7 +242,6 @@ export function useVerticalGallery(options: UseVerticalGalleryOptions): UseVerti
 
   return {
     scroll: {
-      isScrolling,
       lastUserScrollTime: lastScrollTime,
       scrollToItem,
       scrollToCurrentItem,

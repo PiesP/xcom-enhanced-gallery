@@ -275,7 +275,6 @@ export function VerticalGalleryView(props: VerticalGalleryViewProps): JSXElement
       class={cx(
         styles.container,
         toolbar.isInitialToolbarVisible() && styles.initialToolbarVisible,
-        scroll.isScrolling() && styles.isScrolling,
         local.className
       )}
       onClick={handleBackgroundClick}
