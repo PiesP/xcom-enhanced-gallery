@@ -190,7 +190,68 @@ async function run(dir, mode, shape, quick, diagnose) {
       assert.equal(row.check.selected, row.check.expected);
       assert.equal(row.check.selected + 1, row.check.counter);
     }
-    const memoryRun = await move('continuous', true);
+    const monitor = await ctx.browser().newBrowserCDPSession();
+    const ids = async () =>
+      (await monitor.send('SystemInfo.getProcessInfo')).processInfo
+        .map((i) => i.id)
+        .sort((a, b) => a - b);
+    const sample = async () => {
+      const pids = await ids();
+      assert(pids.length > 0);
+      let rss = 0;
+      for (const id of pids) {
+        assert(id > 0 && Number.isSafeInteger(id));
+        rss +=
+          Number(
+            fs.readFileSync('/proc/' + id + '/status', 'utf8').match(/^VmRSS:\s+(\d+) kB/m)[1]
+          ) * 1024;
+      }
+      assert.deepEqual(pids, await ids());
+      return { pids, rss };
+    };
+    const heap = async () => {
+      await cd.send('HeapProfiler.collectGarbage');
+      return cd.send('Runtime.getHeapUsage');
+    };
+    const before = await heap(),
+      samples = [await sample()];
+    let busy = true;
+    const poll = async () => {
+      while (busy) {
+        await sleep(45);
+        if (busy) samples.push(await sample());
+      }
+    };
+    const [memoryRun] = await Promise.all([
+      move('continuous', true).finally(() => (busy = false)),
+      poll(),
+    ]);
+    const after = await heap();
+    for (const x of samples) assert.deepEqual(x.pids, samples[0].pids);
+    assert(samples.length > 12);
+    const stats = async () =>
+      Object.fromEntries(
+        (await cd.send('Performance.getMetrics')).metrics.map((x) => [x.name, x.value])
+      );
+    const steps = [],
+      plain = [];
+    for (let i = 0; i < (quick ? 1 : 4); i++) {
+      const start = await stats();
+      const item = await move('step');
+      const end = await stats();
+      item.cost = Object.fromEntries(
+        [
+          'LayoutDuration',
+          'RecalcStyleDuration',
+          'LayoutCount',
+          'TaskDuration',
+          'ScriptDuration',
+        ].map((k) => [k, end[k] - start[k]])
+      );
+      steps.push(item);
+      plain.push(await move('continuous'));
+    }
+
     const tr = await ctx.browser().newBrowserCDPSession();
     const collect = async (kind) => {
       const trace = [];
@@ -198,7 +259,8 @@ async function run(dir, mode, shape, quick, diagnose) {
       tr.on('Tracing.dataCollected', onData);
       const done = new Promise((r) => tr.once('Tracing.tracingComplete', r));
       await tr.send('Tracing.start', {
-        categories: 'benchmark,viz,input',
+        categories:
+          'cc,benchmark,viz,input,devtools.timeline,disabled-by-default-devtools.timeline.frame,blink.user_timing',
         transferMode: 'ReportEvents',
       });
       const input = await move(kind);
@@ -276,7 +338,7 @@ async function run(dir, mode, shape, quick, diagnose) {
     };
 
     const traces = [];
-    for (let i = 0; i < (quick ? 1 : 12); i++) {
+    for (let i = 0; i < (quick ? 1 : 6); i++) {
       const rec = await collect('continuous');
       assert(rec.latency.length > 30);
       assert(rec.input.events.filter((x) => x[0] === 'scroll').length > 20);
@@ -292,6 +354,9 @@ async function run(dir, mode, shape, quick, diagnose) {
     console.log(
       mode,
       shape,
+      setup,
+      summary,
+      steps.map((x) => x.rows.length),
       traces.map((x) => x.latency.length)
     );
     return {
@@ -300,11 +365,16 @@ async function run(dir, mode, shape, quick, diagnose) {
       setup,
       summary,
       warm,
+      steps,
+      plain,
+      traces,
       verify,
+      before,
+      after,
+      samples,
       memoryRun,
       version: ctx.browser().version(),
       digest: digest(fs.readFileSync(ext + '/content.js')),
-      traces: traces.map(({ latency, frames }) => ({ latency, frames })),
     };
   } finally {
     await ctx.close();
