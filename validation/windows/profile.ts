@@ -1018,7 +1018,7 @@ export async function run({
       await page.waitForFunction(() => {
         const items = document.querySelector('[data-gallery-element="items"]');
         const selected = items?.querySelector('[data-gallery-element="item"][data-index="1"]');
-        const gallery = items?.parentElement;
+        const gallery = items?.closest<HTMLElement>('.xeg-vertical-gallery');
         if (!(items instanceof HTMLElement) || !(selected instanceof HTMLElement) || !gallery) {
           return false;
         }
@@ -1056,7 +1056,9 @@ export async function run({
           return {
             viewport: { width: innerWidth, height: innerHeight },
             galleryViewportWidth:
-              items?.parentElement?.style.getPropertyValue('--xeg-viewport-w') ?? null,
+              items
+                ?.closest<HTMLElement>('.xeg-vertical-gallery')
+                ?.style.getPropertyValue('--xeg-viewport-w') ?? null,
             scrollRect: rect(items),
             selectedRect: rect(selected),
             scrollPaddingBlockStart: scrollPadding,
