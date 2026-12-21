@@ -354,6 +354,10 @@ rule is imposed.
 
 ## Browser validation
 
+The [hosted gallery comparison](validation/performance/README.md) measures ZIP,
+CRC32 and scroll focus in isolated Chromium fixtures. Run it manually for
+performance comparisons. Its advisory report has no release authority.
+
 The [gallery interaction contract](docs/gallery-interaction.md) distinguishes
 explicit navigation, observed scroll focus, displayed-item commands and native
 keyboard ownership. Use its linked source and tests when changing those paths.
