@@ -140,7 +140,7 @@ function getCRC32Slices(base: Uint32Array): Uint32Array {
   if (crc32Slices) {
     return crc32Slices;
   }
-  const slices = new Uint32Array(4096);
+  const slices = new Uint32Array(8192);
   slices.set(base);
   for (let index = 256; index < slices.length; index++) {
     const previous = slices[index - 256] as number;
@@ -164,28 +164,48 @@ function updateCRC32(
     // One synchronous read only. Respect the subview offset, and never
     // retain a view across a yield, BYOB transfer or resize.
     const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    for (; i + 16 <= end; i += 16) {
+    for (; i + 32 <= end; i += 32) {
       const first = crc ^ words.getUint32(i, true);
       const second = words.getUint32(i + 4, true);
       const third = words.getUint32(i + 8, true);
       const fourth = words.getUint32(i + 12, true);
+      const fifth = words.getUint32(i + 16, true);
+      const sixth = words.getUint32(i + 20, true);
+      const seventh = words.getUint32(i + 24, true);
+      const eighth = words.getUint32(i + 28, true);
       crc =
-        (slices[3840 + (first & 255)] as number) ^
-        (slices[3584 + ((first >>> 8) & 255)] as number) ^
-        (slices[3328 + ((first >>> 16) & 255)] as number) ^
-        (slices[3072 + (first >>> 24)] as number) ^
-        (slices[2816 + (second & 255)] as number) ^
-        (slices[2560 + ((second >>> 8) & 255)] as number) ^
-        (slices[2304 + ((second >>> 16) & 255)] as number) ^
-        (slices[2048 + (second >>> 24)] as number) ^
-        (slices[1792 + (third & 255)] as number) ^
-        (slices[1536 + ((third >>> 8) & 255)] as number) ^
-        (slices[1280 + ((third >>> 16) & 255)] as number) ^
-        (slices[1024 + (third >>> 24)] as number) ^
-        (slices[768 + (fourth & 255)] as number) ^
-        (slices[512 + ((fourth >>> 8) & 255)] as number) ^
-        (slices[256 + ((fourth >>> 16) & 255)] as number) ^
-        (slices[fourth >>> 24] as number);
+        (slices[7936 + (first & 255)] as number) ^
+        (slices[7680 + ((first >>> 8) & 255)] as number) ^
+        (slices[7424 + ((first >>> 16) & 255)] as number) ^
+        (slices[7168 + (first >>> 24)] as number) ^
+        (slices[6912 + (second & 255)] as number) ^
+        (slices[6656 + ((second >>> 8) & 255)] as number) ^
+        (slices[6400 + ((second >>> 16) & 255)] as number) ^
+        (slices[6144 + (second >>> 24)] as number) ^
+        (slices[5888 + (third & 255)] as number) ^
+        (slices[5632 + ((third >>> 8) & 255)] as number) ^
+        (slices[5376 + ((third >>> 16) & 255)] as number) ^
+        (slices[5120 + (third >>> 24)] as number) ^
+        (slices[4864 + (fourth & 255)] as number) ^
+        (slices[4608 + ((fourth >>> 8) & 255)] as number) ^
+        (slices[4352 + ((fourth >>> 16) & 255)] as number) ^
+        (slices[4096 + (fourth >>> 24)] as number) ^
+        (slices[3840 + (fifth & 255)] as number) ^
+        (slices[3584 + ((fifth >>> 8) & 255)] as number) ^
+        (slices[3328 + ((fifth >>> 16) & 255)] as number) ^
+        (slices[3072 + (fifth >>> 24)] as number) ^
+        (slices[2816 + (sixth & 255)] as number) ^
+        (slices[2560 + ((sixth >>> 8) & 255)] as number) ^
+        (slices[2304 + ((sixth >>> 16) & 255)] as number) ^
+        (slices[2048 + (sixth >>> 24)] as number) ^
+        (slices[1792 + (seventh & 255)] as number) ^
+        (slices[1536 + ((seventh >>> 8) & 255)] as number) ^
+        (slices[1280 + ((seventh >>> 16) & 255)] as number) ^
+        (slices[1024 + (seventh >>> 24)] as number) ^
+        (slices[768 + (eighth & 255)] as number) ^
+        (slices[512 + ((eighth >>> 8) & 255)] as number) ^
+        (slices[256 + ((eighth >>> 16) & 255)] as number) ^
+        (slices[eighth >>> 24] as number);
     }
   }
   for (; i < end; i++) {
