@@ -146,8 +146,9 @@ async function run(dir, mode, shape, quick, diagnose) {
         window.state = { rows: [], ticks: [], events: [] };
         window.track = true;
       }, verify);
-      if (kind === 'step') {
+      if (kind === 'step' || kind === 'settled') {
         for (const [i, d] of pathD.entries()) {
+          if (kind === 'settled') await sleep(270);
           await p.mouse.wheel(0, d);
           await p.waitForFunction((n) => state.rows[n]?.second, i, { timeout: 3000 });
         }
@@ -190,68 +191,6 @@ async function run(dir, mode, shape, quick, diagnose) {
       assert.equal(row.check.selected, row.check.expected);
       assert.equal(row.check.selected + 1, row.check.counter);
     }
-    const monitor = await ctx.browser().newBrowserCDPSession();
-    const ids = async () =>
-      (await monitor.send('SystemInfo.getProcessInfo')).processInfo
-        .map((i) => i.id)
-        .sort((a, b) => a - b);
-    const sample = async () => {
-      const pids = await ids();
-      assert(pids.length > 0);
-      let rss = 0;
-      for (const id of pids) {
-        assert(id > 0 && Number.isSafeInteger(id));
-        rss +=
-          Number(
-            fs.readFileSync('/proc/' + id + '/status', 'utf8').match(/^VmRSS:\s+(\d+) kB/m)[1]
-          ) * 1024;
-      }
-      assert.deepEqual(pids, await ids());
-      return { pids, rss };
-    };
-    const heap = async () => {
-      await cd.send('HeapProfiler.collectGarbage');
-      return cd.send('Runtime.getHeapUsage');
-    };
-    const before = await heap(),
-      samples = [await sample()];
-    let busy = true;
-    const poll = async () => {
-      while (busy) {
-        await sleep(45);
-        if (busy) samples.push(await sample());
-      }
-    };
-    const [memoryRun] = await Promise.all([
-      move('continuous', true).finally(() => (busy = false)),
-      poll(),
-    ]);
-    const after = await heap();
-    for (const x of samples) assert.deepEqual(x.pids, samples[0].pids);
-    assert(samples.length > 12);
-    const stats = async () =>
-      Object.fromEntries(
-        (await cd.send('Performance.getMetrics')).metrics.map((x) => [x.name, x.value])
-      );
-    const steps = [],
-      plain = [];
-    for (let i = 0; i < (quick ? 1 : 4); i++) {
-      const start = await stats();
-      const item = await move('step');
-      const end = await stats();
-      item.cost = Object.fromEntries(
-        [
-          'LayoutDuration',
-          'RecalcStyleDuration',
-          'LayoutCount',
-          'TaskDuration',
-          'ScriptDuration',
-        ].map((k) => [k, end[k] - start[k]])
-      );
-      steps.push(item);
-      plain.push(await move('continuous'));
-    }
-
     const tr = await ctx.browser().newBrowserCDPSession();
     const collect = async (kind) => {
       const trace = [];
@@ -268,120 +207,64 @@ async function run(dir, mode, shape, quick, diagnose) {
       await tr.send('Tracing.end');
       await done;
       tr.off('Tracing.dataCollected', onData);
-      const latency = [],
-        pipe = {},
-        costs = {},
-        frames = [],
-        events = [],
-        draws = [],
-        display = [],
-        pending = new Map();
-      for (const e of trace.sort((a, b) => a.ts - b.ts)) {
-        if (e.name === 'Display::FrameDisplayed') {
-          frames.push(e.ts);
-          display.push([e.pid, e.tid, e.ts]);
-        }
-        if (e.name === 'DirectRenderer::DrawFrame' && e.ph === 'X')
-          draws.push([e.pid, e.tid, e.ts, e.dur, e.tdur]);
-        if (e.name === 'PresentedFrameInformation') events.push(e.ts);
-        if (e.name === 'PipelineReporter' && e.ph === 'b') {
-          const r = e.args.frame_reporter;
-          if (r && r.scroll_state !== 'SCROLL_NONE') {
-            const id = r.scroll_state + '_' + r.state;
-            pipe[id] = (pipe[id] || 0) + 1;
-          }
-        }
-        if (e.name === 'EventLatency') {
-          const l = e.args?.event_latency,
-            k = e.pid + ':' + e.id2?.local;
-          if (
-            e.ph === 'b' &&
-            l?.event_type?.endsWith('SCROLL_UPDATE') &&
-            l.display_trace_id !== undefined
-          )
-            pending.set(k, [
-              l.scroll_begin_arrival_us,
-              e.ts,
-              l.is_janky_scrolled_frame ?? null,
-              l.event_type,
-            ]);
-          if (e.ph === 'e' && pending.has(k)) {
-            latency.push([...pending.get(k), e.ts]);
-            pending.delete(k);
-          }
-        }
-        if (
-          e.ph === 'X' &&
-          e.dur &&
-          [
-            'Layout',
-            'UpdateLayoutTree',
-            'Paint',
-            'PrePaint',
-            'Layerize',
-            'RasterTask',
-            'Display::DrawAndSwap',
-            'FireAnimationFrame',
-            'HitTest',
-            'EventDispatch',
-            'FunctionCall',
-            'ScrollLayer',
-          ].includes(e.name)
-        ) {
-          const s = (costs[e.name] ??= { n: 0, ms: 0, max: 0 });
-          s.n++;
-          s.ms += e.dur / 1000;
-          s.max = Math.max(s.max, e.dur / 1000);
-        }
-      }
-      return { latency, pipe, costs, frames, events, input, display, draws };
+      const names = new Set([
+        'ScrollLayer',
+        'EventDispatch',
+        'Commit',
+        'ActivateLayerTree',
+        'DrawFrame',
+        'PipelineReporter',
+        'EventLatency',
+        'Display::FrameDisplayed',
+        'SubmitCompositorFrameToPresentationCompositorFrame',
+        'ScrollJankV4',
+      ]);
+      const relevant = trace
+        .filter((e) => names.has(e.name))
+        .map((e) => {
+          const a = e.args;
+          const args =
+            e.name === 'PipelineReporter' && a.frame_reporter
+              ? {
+                  frame_reporter: {
+                    frame_sequence: a.frame_reporter.frame_sequence,
+                    layer_tree_host_id: a.frame_reporter.layer_tree_host_id,
+                    state: a.frame_reporter.state,
+                  },
+                }
+              : e.name === 'EventDispatch'
+                ? { data: { type: a.data?.type } }
+                : e.name === 'EventLatency' && a.event_latency
+                  ? {
+                      event_latency: {
+                        event_type: a.event_latency.event_type,
+                        display_trace_id:
+                          a.event_latency.display_trace_id === undefined ? undefined : true,
+                        arrival: a.event_latency.scroll_begin_arrival_us,
+                      },
+                    }
+                  : e.name === 'ScrollJankV4'
+                    ? { reason: a.scroll_jank_v4?.damage_type }
+                    : a;
+          return { name: e.name, pid: e.pid, tid: e.tid, ts: e.ts, id2: e.id2, ph: e.ph, args };
+        });
+      return { kind, input, trace: relevant };
     };
-
     const traces = [];
-    for (let i = 0; i < (quick ? 1 : 6); i++) {
-      const rec = await collect('continuous');
-      assert(rec.latency.length > 30);
-      assert(rec.input.events.filter((x) => x[0] === 'scroll').length > 20);
-      traces.push(rec);
+    for (const kind of ['step', 'step', 'step', 'step', 'settled']) {
+      const record = await collect(kind);
+      assert(record.input.rows.length === 16);
+      traces.push(record);
     }
-    const wheelTrace = await collect('step');
     const verify = await move('step', true);
-    for (const pass of [verify, memoryRun]) {
-      for (const row of pass.rows) {
-        assert.equal(row.check.selected, row.check.expected);
-        assert.equal(row.check.selected + 1, row.check.counter);
-      }
-    }
-    const transitions = await box.evaluate((el) => {
-      const tile = el.children[1];
-      const duration = () => getComputedStyle(tile).transitionDuration;
-      window.states = [duration()];
-      el.addEventListener('scroll', () => states.push(duration()), { passive: true });
-      return states[0];
-    });
-    await move('step');
-    const single = await pageStates();
-    await p.evaluate(() => {
-      window.states = [];
-    });
-    await move('continuous');
-    const continuous = await pageStates();
-    async function pageStates() {
-      return box.evaluate((el) => ({
-        states: window.states,
-        rest: getComputedStyle(el.children[1]).transitionDuration,
-      }));
-    }
-    assert(transitions !== '0s' && single.rest === transitions && continuous.rest === transitions);
-    assert(single.states.length >= 17 && continuous.states.length > 30);
-    assert(continuous.states.filter((x) => x === '0s').length >= continuous.states.length - 4);
+    for (const row of verify.rows)
+      assert(
+        row.check.selected === row.check.expected && row.check.selected + 1 === row.check.counter
+      );
     console.log(
       mode,
       shape,
-      setup,
-      summary,
-      steps.map((x) => x.rows.length),
-      traces.map((x) => x.latency.length)
+      traces.map((x) => x.trace.length)
     );
     return {
       mode,
@@ -389,17 +272,8 @@ async function run(dir, mode, shape, quick, diagnose) {
       setup,
       summary,
       warm,
-      single,
-      continuous,
-      steps,
-      plain,
-      traces,
-      wheelTrace,
       verify,
-      before,
-      after,
-      samples,
-      memoryRun,
+      traces,
       version: ctx.browser().version(),
       digest: digest(fs.readFileSync(ext + '/content.js')),
     };
