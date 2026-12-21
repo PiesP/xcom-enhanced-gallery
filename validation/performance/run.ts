@@ -149,14 +149,14 @@ const subjects = {
   scroll: { a: await bundle(baseline, 'scroll'), b: await bundle(candidate, 'scroll') },
 };
 const results=[];
-const kinds=['stock','first','partial','64k'];
+const kinds=['stock','partial','first','old'];
 for(const kind of (replica===1?kinds:kinds.reverse())){
  const browser=await chromium.launch();
  let count=0;
  const times=[];
  try{
   const page=await browser.newPage();
-  await prepare(page,'zip-video',{a:subjects.zip.a});
+  await prepare(page,'zip-video',{a:kind==='old'?subjects.zip.b:subjects.zip.a});
   await page.evaluate(kind=>{
    const original=ReadableStreamBYOBReader.prototype.read;
    let last,offset=0,member=0;
@@ -173,9 +173,10 @@ for(const kind of (replica===1?kinds:kinds.reverse())){
     return result;
    };
   },kind);
-  for(;count<80;count++){
+  for(;count<100;count++){
+   await page.evaluate(()=>{for(const m of window.members)m.blob=new Blob([m.bytes]);});
    let t;
-   const result=await Promise.race([page.evaluate(archive,{id:'zip-video',arm:'a',delay:0,save:false}),new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('no progress')),5000)})]).finally(()=>clearTimeout(t));
+   const result=await Promise.race([page.evaluate(archive,{id:'zip-video',arm:'a',delay:0,save:false}),new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('no progress')),4500)})]).finally(()=>clearTimeout(t));
    assert.equal(result.hash,'f64845e0025749158cbdbc56f367c9d6e2045a40c6b5d3322aa56902679433c2');
    times.push(result.ms);
   }
