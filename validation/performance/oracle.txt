@@ -1,0 +1,24 @@
+function oracle(view, items, active) {
+  const h = Math.max(1, view.height),
+    bottom = view.top + h,
+    center = view.top + h / 2;
+  const choices = items.map(({ index, top, height }, order) => {
+    const end = top + height,
+      delta = Math.abs(top - view.top),
+      middle = Math.abs(top + height / 2 - center);
+    const fraction = height > 0 ? (Math.min(end, bottom) - Math.max(view.top, top)) / height : 0;
+    const key =
+      index === active && height > 0 && top >= view.top && end <= bottom
+        ? [0, 0, 0]
+        : fraction > 0.1 && delta <= 50
+          ? [1, delta, 0]
+          : fraction > 0.1
+            ? [2, -fraction, middle]
+            : [3, middle, 0];
+    return { key, index, order, distance: key[0] === 1 ? delta : key[0] === 3 ? middle : 0 };
+  });
+  choices.sort(
+    (a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2] || a.order - b.order
+  );
+  return choices.length ? { index: choices[0].index, distance: choices[0].distance } : null;
+}
