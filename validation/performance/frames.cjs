@@ -57,7 +57,7 @@ const report = {
     exec('node_modules/.bin/vp', ['build', '--config', 'vite.extension.cs.config.ts'], {
       stdio: 'inherit',
     });
-    report.rows.push(await run('dist-extension', mode, 'large', false));
+    report.rows.push(await run('dist-extension', mode, 'small', false));
   }
   fs.writeFileSync(output, JSON.stringify(report), { flag: 'wx' });
 })();
