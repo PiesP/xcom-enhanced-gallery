@@ -18,7 +18,7 @@
   margin-inline: auto;
   border-radius: var(--xeg-radius-lg);
   overflow: visible;
-  transition: var(--xeg-transition-elevation-fast);
+  transition: transform calc(var(--xeg-duration-fast) / 2) var(--xeg-ease-standard);
   cursor: pointer;
   border: 0.0625rem solid var(--xeg-color-border-primary);
   background: var(--xeg-color-bg-secondary);
@@ -63,7 +63,7 @@
 /* Active state — always render in full */
 .container.active {
   border-color: var(--xeg-border-emphasis, var(--xeg-color-border-strong));
-  transition: var(--xeg-transition-elevation-fast);
+  transition: transform calc(var(--xeg-duration-fast) / 2) var(--xeg-ease-standard);
   content-visibility: visible;
   will-change: transform;
 }
@@ -76,7 +76,7 @@
 /* Focused state (Scroll target) — render in full for keyboard nav */
 .container.focused {
   border-color: var(--xeg-focus-indicator-color, var(--xeg-color-border-primary));
-  transition: var(--xeg-transition-elevation-fast);
+  transition: transform calc(var(--xeg-duration-fast) / 2) var(--xeg-ease-standard);
   content-visibility: visible;
 }
 
