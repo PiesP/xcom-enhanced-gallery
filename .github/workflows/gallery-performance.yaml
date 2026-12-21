@@ -2,6 +2,22 @@ name: Gallery performance
 
 on:
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: Baseline commit SHA (40 hex characters, reachable from the selected ref)
+        required: true
+        default: 'fb657f0e9f0a90b314b6cb0da3c3c9357257d41b'
+        type: string
+      candidate:
+        description: Candidate commit SHA (blank uses the selected ref)
+        required: false
+        type: string
+  pull_request:
+    branches: [master]
+    paths:
+      - '.github/workflows/gallery-performance.yaml'
+      - 'validation/performance/**'
+      - 'test/unit/config/gallery-performance.test.ts'
 
 permissions:
   contents: read
@@ -21,7 +37,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -38,33 +54,18 @@ jobs:
       - uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e
       - name: Check the pinned browser image
         run: test "$(node -p "require('@playwright/test/package.json').version")" = "1.66.0"
-      - name: Compare full-stripe candidates in both orders
+      - name: Measure ZIP, CRC and scrolling with null and delay controls
         env:
+          BASE: ${{ inputs.baseline || 'fb657f0e9f0a90b314b6cb0da3c3c9357257d41b' }}
+          CANDIDATE: ${{ inputs.candidate || github.sha }}
           REPLICA: ${{ matrix.replica }}
         run: |
-          set -euo pipefail
-          mkdir "$RUNNER_TEMP/study"
-          run_pair() {
-            mkdir "$RUNNER_TEMP/study/$1"
-            node --experimental-strip-types validation/performance/run.ts "$2" "$3" "$REPLICA" "$RUNNER_TEMP/study/$1/replica-$REPLICA.json"
-          }
-          if [[ "$REPLICA" == 1 ]]; then
-            run_pair js16 42b31239b28d03ad24d8941b7a346458c8138a65 e6c9ba6e8c21664d294acce5f1ad1b3796626f19
-            run_pair js32 42b31239b28d03ad24d8941b7a346458c8138a65 f9d7076acd848c704f81c3faae445d4d28a9dcdd
-            run_pair rust 42b31239b28d03ad24d8941b7a346458c8138a65 c59559b13488977972bab1ea5531dfb9e569f56a
-            run_pair wider e6c9ba6e8c21664d294acce5f1ad1b3796626f19 f9d7076acd848c704f81c3faae445d4d28a9dcdd
-            run_pair staged e6c9ba6e8c21664d294acce5f1ad1b3796626f19 c59559b13488977972bab1ea5531dfb9e569f56a
-          else
-            run_pair staged e6c9ba6e8c21664d294acce5f1ad1b3796626f19 c59559b13488977972bab1ea5531dfb9e569f56a
-            run_pair wider e6c9ba6e8c21664d294acce5f1ad1b3796626f19 f9d7076acd848c704f81c3faae445d4d28a9dcdd
-            run_pair rust 42b31239b28d03ad24d8941b7a346458c8138a65 c59559b13488977972bab1ea5531dfb9e569f56a
-            run_pair js32 42b31239b28d03ad24d8941b7a346458c8138a65 f9d7076acd848c704f81c3faae445d4d28a9dcdd
-            run_pair js16 42b31239b28d03ad24d8941b7a346458c8138a65 e6c9ba6e8c21664d294acce5f1ad1b3796626f19
-          fi
+          node --experimental-strip-types validation/performance/run.ts \
+            "$BASE" "$CANDIDATE" "$REPLICA" "$RUNNER_TEMP/replica-$REPLICA.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gallery-observations-${{ matrix.replica }}
-          path: ${{ runner.temp }}/study/
+          path: ${{ runner.temp }}/replica-${{ matrix.replica }}.json
           if-no-files-found: error
           retention-days: 14
 
@@ -88,8 +89,4 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/reports
       - name: Compare independent runners
-        run: |
-          for pair in js16 js32 rust wider staged; do
-            echo "## $pair" >> "$GITHUB_STEP_SUMMARY"
-            node --experimental-strip-types validation/performance/compare.ts "$RUNNER_TEMP/reports/$pair" >> "$GITHUB_STEP_SUMMARY"
-          done
+        run: node --experimental-strip-types validation/performance/compare.ts "$RUNNER_TEMP/reports" >> "$GITHUB_STEP_SUMMARY"

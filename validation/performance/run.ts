@@ -46,7 +46,7 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
     'size' in spec
       ? members(spec).map((m) => ({ filename: m.filename, bytes: Buffer.from(m.bytes.buffer) }))
       : [];
-  const boundedSlices = id === 'zip-large' || id === 'zip-video';
+  const boundedSlices = id === 'zip-large';
   const input = hash(
     JSON.stringify([
       spec,

@@ -9,7 +9,7 @@ export const cases = {
   'scroll-visible': { count: 40, offset: 0 },
   'scroll-partial': { count: 40, offset: 280 },
   'crc-full': { count: 66, size: 1024 * 1024, total: 68_626_483 },
-  'zip-video': { count: 3, size: 22 * 1024 * 1024, total: 68_626_483 },
+  'zip-video': { count: 1, size: 68_626_483, total: 68_626_483 },
 } as const;
 export type CaseId = keyof typeof cases;
 export type Arm = 'a' | 'twin' | 'b';
