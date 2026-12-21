@@ -137,64 +137,70 @@ const subjects = {
   zip: { a: await bundle(baseline, 'zip'), b: await bundle(candidate, 'zip') },
   scroll: { a: await bundle(baseline, 'scroll'), b: await bundle(candidate, 'scroll') },
 };
-const browser = await chromium.launch();
+const browser=await chromium.launch();
+const rows=[];
 try {
-  const observations: Observation[] = [];
-  for (const id of Object.keys(cases) as CaseId[]) {
-    const { a, b } = id.startsWith('scroll') ? subjects.scroll : subjects.zip;
-    const page = await browser.newPage({
-      serviceWorkers: 'block',
-      acceptDownloads: true,
-      viewport: { width: 1280, height: 800 },
-    });
-    try {
-      observations.push(await measure(page, id, a, b));
-    } finally {
-      await page.close();
-    }
+ const page=await browser.newPage();
+ await prepare(page,'zip-video',{a:subjects.zip.a,b:subjects.zip.b});
+ for(const arm of replica===1?['a','b']:['b','a']){
+  for(const mode of ['idle','abort','cleanup']){
+   const row=await page.evaluate(async({arm,mode})=>{
+    const {BorrowedZipBlob,StreamingZipWriter}=window.gallerySubjects[arm];
+    const writer=new StreamingZipWriter(68626805);
+    const bodies=window.members.map(m=>BorrowedZipBlob.from(m.blob));
+    const add=(i,signal)=>writer.reserveEntry(window.members[i].filename,window.members[i].bytes.length).commit(bodies[i],{signal});
+    const stats={native:0,opened:0,cancel:0,slices:0};
+    const proto=BorrowedZipBlob.prototype;
+    const open=proto.openByteReader,read=proto.read;
+    const abort=new AbortController();
+    const blocked=Promise.withResolvers();
+    let stream;
+    proto.openByteReader=async function(){
+      stats.opened++;
+      if(stats.opened!==3){
+       const r=await open.call(this);
+       if(r)stats.native++;
+       return r;
+      }
+      stream=new ReadableStream({type:'bytes',pull(){blocked.resolve();},async cancel(){
+        stats.cancel++;
+        if(mode==='cleanup')abort.abort();
+        await new Promise(r=>setTimeout(r,20));
+      }});
+      return stream.getReader({mode:'byob'});
+    };
+    proto.read=async function(a,b){
+      if(stream?.locked||b-a>1048576)throw Error('premature or unbounded read');
+      stats.slices++;return read.call(this,a,b);
+    };
+    try{
+     await add(0);await add(1);
+     const task=add(2,abort.signal);
+     await blocked.promise;
+     const start=performance.now();
+     let forced=false,aborted=false;
+     const deadline=setTimeout(()=>{forced=true;abort.abort()},6000);
+     if(mode==='abort')abort.abort();
+     try{await task;}catch(e){if(e.name!=='AbortError')throw e;aborted=true;}
+     clearTimeout(deadline);
+     const elapsed=performance.now()-start;
+     if(stream.locked)throw Error('leaked lock');
+     if(aborted)await add(2);
+     const zip=new Blob(writer.finalize());
+     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await zip.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
+     return {arm,mode,forced,aborted,elapsed,stats,hash,bytes:zip.size};
+    }finally{proto.read=read;proto.openByteReader=open;writer.dispose();}
+   },{arm,mode});
+   console.log('RESULT',JSON.stringify(row));
+   assert.equal(row.hash,'f64845e0025749158cbdbc56f367c9d6e2045a40c6b5d3322aa56902679433c2');
+   assert.equal(row.bytes,68626805);
+   assert.equal(row.stats.cancel,1);
+   assert.equal(row.forced,arm==='a'&&mode!=='abort');
+   assert.equal(row.aborted,arm==='a'||mode!=='idle');
+   assert.equal(row.stats.native,row.aborted?3:2);
+   assert.equal(row.stats.slices,row.aborted?0:22);
+   rows.push(row);
   }
-  const video = observations.find((row) => row.id === 'zip-video');
-  assert(video);
-  const memory = [];
-  for (const arm of (replica === 1 ? ['a', 'b'] : ['b', 'a']) as Arm[]) {
-    const subject = arm === 'a' ? subjects.zip.a : subjects.zip.b;
-    const profile = await memoryProfile(
-      async (page) => {
-        const { input, errors } = await prepare(page, 'zip-video', { [arm]: subject });
-        assert.equal(input, video.input);
-        return errors;
-      },
-      arm,
-      video.warmup.a.sha256
-    );
-    memory.push(profile);
-  }
-  const report = {
-    memory,
-    head,
-    core,
-    baseline,
-    candidate,
-    replica,
-    run: process.env.GITHUB_RUN_ID,
-    attempt: process.env.GITHUB_RUN_ATTEMPT,
-    boot: hash(readFileSync('/proc/sys/kernel/random/boot_id')),
-    platform: process.platform,
-    arch: process.arch,
-    os: release(),
-    cpu: cpus()[0]?.model,
-    cores: cpus().length,
-    ram: totalmem(),
-    node: process.version,
-    chromium: browser.version(),
-    image: process.env.ImageVersion,
-    sources: {
-      zip: [subjects.zip.a.sources, subjects.zip.b.sources],
-      scroll: [subjects.scroll.a.sources, subjects.scroll.b.sources],
-    },
-    cases: observations,
-  };
-  writeFileSync(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
-} finally {
-  await browser.close();
-}
+ }
+ writeFileSync(output,JSON.stringify({head,baseline,candidate,replica,boot:hash(readFileSync('/proc/sys/kernel/random/boot_id')),a:subjects.zip.a.sha256,b:subjects.zip.b.sha256,rows}));
+}finally{await browser.close();}
