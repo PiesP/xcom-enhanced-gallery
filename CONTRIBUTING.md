@@ -60,12 +60,21 @@ before job steps and tools with separate TLS stores have separate trust boundari
 
 ### Compare public post media with FxEmbed
 
-Use the [FxTwitter v2 post endpoint](https://docs.fxembed.com/api/twitter/operations/2statusid/)
-as a developer diagnostic. The shipped gallery never calls it. First reproduce
-the click in X and check which post owns the media. In the Network panel, save
-only the JSON response body of the gallery's `TweetResultByRestId` request for
-that post in a private directory outside Git. Avoid HAR files, request headers,
-cookies and copied cURL commands. Keep any saved responses private.
+The [comparison tool](scripts/check/fxembed.ts) checks whether X and
+[FxTwitter v2](https://docs.fxembed.com/api/twitter/operations/2statusid/)
+describe the same attachments. The shipped gallery never calls FxEmbed.
+
+1. Reproduce the click and identify the requested post. For a quote, the
+   requested post and the owner of the clicked media can differ.
+2. Find the gallery's `TweetResultByRestId` request in the network capture.
+   Check `variables.tweetId` and the `data.tweetResult.result` response
+   against the [gallery API contract](docs/twitter-api-contract.md). X's
+   own operation can have the same name and a different response shape.
+   A cache hit may produce no new request.
+3. Save only the JSON response body as `x.json` outside Git. For offline
+   comparison, use a saved FxTwitter v2 response for the **same root ID**
+   as `fx.json`. Keep both files private. Never attach HAR files, headers,
+   cookies, copied cURL commands or raw responses to a bug report.
 
 Run one of these commands from the repository root with the pinned Node runtime.
 
@@ -74,24 +83,34 @@ node scripts/check/fxembed.ts --offline /private/fx.json /private/x.json
 node scripts/check/fxembed.ts --public-id 123456789 /private/x.json
 ```
 
-Offline mode reads a saved v2 response and the X response without networking.
-Only use the second command after confirming the ID is public and suitable to
-share. It checks the root ID before sending one GET to `api.fxtwitter.com`.
-The service sees the post ID and your IP. No X credentials or response body
-are sent. Missing protection flags cannot prove public visibility. Never use
+Replace the example paths with local files. Prefer offline mode when both
+responses are available. It makes no network requests. For a live lookup,
+replace `123456789` with the root ID only after confirming the post is public
+and you have permission to share its ID. The tool checks the supplied ID
+against the X response before sending one GET to `api.fxtwitter.com`.
+The service sees the post ID and your IP. The tool keeps the X response and
+credentials local. Missing protection flags cannot prove public visibility. Never use
 this to retry a protected, deleted or access-denied post. The request rejects
-redirects and stops after 10 seconds or 4 MiB. No media files are fetched.
+redirects and has a 10-second timeout and a 4 MiB response limit. The tool
+does not fetch media files or save the live response.
 
 The JSON report counts X photos, videos, MP4 variants and HLS playlists. It
 compares the post and direct quote separately, using raw attachment order,
 media IDs, types, dimensions, preview paths, variant paths and MP4 bitrates.
 It checks the Fx video URL against the highest-bitrate X MP4. CDN queries
 are ignored. A path match does not establish download bytes, playback,
-rendered order or click routing. Differences such as `post[1].formats` use
-zero-based positions. Exit codes are 0 for a match, 1 for differences and
-2 for unavailable or unsupported evidence, including GIFs, nested quotes,
-HLS-only media and empty pairs. Run the offline regression suite with
-`vp test run test/unit/tooling/fxembed.test.ts`.
+rendered order or click routing.
+
+| Exit | Interpretation | Next check |
+| --- | --- | --- |
+| 0 | Compared fields match | For an unresolved click, check the [video surface](docs/video-click-policy.md) and the selected attachment in the browser. |
+| 1 | The JSON `differences` list identifies mismatches | Check `post.owner` and `quote.owner` first. `post[1].formats` refers to the second attachment of the root post, regardless of gallery order. |
+| 2 | The tool could not compare the inputs | Read the error on stderr. Check the response shape and availability before attributing a failure to either provider. |
+
+The diagnostic accepts a narrower set of responses than the gallery. For
+example, an X `errors` field, nested quotes, GIFs, HLS-only video or missing
+dimensions can stop comparison. Keep those outcomes separate from mismatches.
+Run the offline regression suite with `vp test run test/unit/tooling/fxembed.test.ts`.
 
 ### Package commands
 

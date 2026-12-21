@@ -6,7 +6,10 @@ body:
     attributes:
       value: |
         Thank you for taking the time to report a bug.
-        Please provide as much detail as possible so we can reproduce and fix it.
+        For media issues, describe what you clicked, the attachment position and
+        whether the video was playing or paused. Share a post link only if it is public and safe to share.
+        Redact screenshots and logs. Keep cookies, request headers, HAR files,
+        copied cURL commands and raw API responses out of public reports.
 
   - type: input
     id: summary

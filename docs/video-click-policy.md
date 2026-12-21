@@ -10,10 +10,24 @@ the mode; saved enum values and migration behavior stay the same.
 | `block-all`                     | **Keep video clicks in X.** Video interactions stay in X, including videos without a marked player wrapper.                                                                                      |
 | `allow-all`                     | **Also open from supported play buttons.** Eligible surfaces and validated unmarked play buttons may open the gallery. Ordinary player controls, sliders, links and unrelated actions stay in X. |
 
+X Web can place a transparent button over the video even when the player
+has no `videoPlayer` marker. Its label can say “Pause” while playing. The
+default mode treats the [recognized surface](../src/constants/selectors.ts)
+as the video area after validating nearby media. A visible playback or
+full-screen control remains a separate target. Test both playing and paused
+states when diagnosing a missed click.
+
 A button's padding, text and SVG icon use the same control boundaries. An image
 or link does not become a video interaction because another video shares its post.
 Classification does not establish media ownership: extraction still requires the
 exact selected media and a supported source under the [media source policy](media-sources.md).
+
+When comparing a rendered poster with the API thumbnail, check the entire
+asset path. For `amplify_video_thumb` and `ext_tw_video_thumb` paths of the
+form `/<family>/<numeric ID>/img/<asset>?format=webp`, an extensionless
+poster can match the same path ending in `.jpg` or `.webp`. If two eligible
+attachments match, the poster cannot identify one uniquely. This comparison
+does not change the URL used for playback or saving.
 
 Opening the gallery creates a **separate paused player at the beginning**. It
 uses the gallery's saved volume and mute settings. Closing the gallery does not
