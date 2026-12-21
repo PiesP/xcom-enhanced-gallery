@@ -29,9 +29,9 @@ export async function bundle(sha: string, target: 'zip' | 'scroll') {
       ? [writer, records]
       : [focus, ranker, 'src/constants/media.ts', 'src/constants/performance.ts'];
   const loaded = new Map<string, string>();
-  const wasmPath = 'src/shared/external/zip/crc32.wasm';
+  const wasmPath = 'validation/performance/rank.wasm';
   let wasm = '';
-  if (target === 'zip' && git('ls-tree', '--name-only', sha, '--', wasmPath)) {
+  if (target === 'scroll' && git('ls-tree', '--name-only', sha, '--', wasmPath)) {
     const bytes = execFileSync('git', ['show', sha + ':' + wasmPath]);
     loaded.set(wasmPath, hash(bytes));
     wasm = bytes.toString('base64');
@@ -41,7 +41,7 @@ export async function bundle(sha: string, target: 'zip' | 'scroll') {
     envFile: false,
     publicDir: false,
     logLevel: 'error',
-    define: { __DEV__: 'false', __CRC32_WASM__: JSON.stringify(wasm) },
+    define: { __DEV__: 'false', __FOCUS_BYTES__: JSON.stringify(wasm) },
     resolve: {
       alias: { '@features': resolve('src/features'), '@constants': resolve('src/constants') },
     },
@@ -58,7 +58,7 @@ export async function bundle(sha: string, target: 'zip' | 'scroll') {
           const code = readGit('show', sha + ':' + source);
           loaded.set(source, hash(code));
           // Expose the actual internal checksum loop only in this test bundle.
-          return source === writer ? code + '\nexport {calculateCRC32};' : code;
+          return source === focus ? code + "\nexport * from './focus-candidate-selection';" : code;
         },
       },
     ],
