@@ -6,8 +6,11 @@
 const TWEET_PHOTO_SELECTOR = '[data-testid="tweetPhoto"]' as const;
 export const TWEET_TEXT_SELECTOR = '[data-testid="tweetText"]' as const;
 const VIDEO_PLAYER_SELECTOR = '[data-testid="videoPlayer"]' as const;
+// X Web uses a transparent hit surface separate from its visible player controls.
+export const X_WEB_VIDEO_SURFACE =
+  'article [role="group"][data-press-control] [data-slot="xds-context-menu-trigger"][data-press-control] button[aria-hidden="true"][tabindex="-1"]:empty' as const;
 export const VIDEO_PLAYER_CONTEXT_SELECTOR =
-  `${VIDEO_PLAYER_SELECTOR},[data-testid="videoComponent"],[data-testid="videoPlayerControls"],[data-testid="videoPlayerOverlay"],[role="application"],[aria-label*="Video"]` as const;
+  `${VIDEO_PLAYER_SELECTOR},${X_WEB_VIDEO_SURFACE},[data-testid="videoComponent"],[data-testid="videoPlayerControls"],[data-testid="videoPlayerOverlay"],[role="application"],[aria-label*="Video"]` as const;
 export const STATUS_LINK_SELECTOR = 'a[href*="/status/"]' as const;
 export const MEDIA_CONTAINER_SELECTORS = [TWEET_PHOTO_SELECTOR, VIDEO_PLAYER_SELECTOR] as const;
 export const VIDEO_CONTAINER_SELECTORS = [VIDEO_PLAYER_SELECTOR, 'video'] as const;

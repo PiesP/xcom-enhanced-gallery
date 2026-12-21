@@ -1440,6 +1440,37 @@ describe('production quoted-video pipeline', () => {
     ]);
   });
 
+  it.each([
+    ['700', 'format=webp&name=small', true],
+    ['777', 'format=webp&name=small', false],
+    ['700', 'format=webp&format=png', false],
+  ] as const)('checks X Web poster %s with %s against the quote', async (id, query, expected) => {
+    const clicked = target();
+    clicked.setAttribute('poster', poster(id).replace('.jpg', '?' + query));
+    const result = await new MediaExtractionService().extractFromClickedElement(clicked);
+    expect(result.success).toBe(expected);
+    if (expected) {
+      expect(result.mediaItems[result.clickedIndex!]?.tweetId).toBe('111');
+    }
+  });
+
+  it('rejects a rendered WebP shared by distinct JPEG and WebP originals', async () => {
+    respond(
+      tweet(
+        '222',
+        [],
+        tweet('111', [
+          video('700'),
+          { ...video('701'), media_url_https: poster('700').replace('.jpg', '.webp') },
+        ])
+      )
+    );
+    const clicked = target();
+    clicked.setAttribute('poster', poster('700').replace('.jpg', '?format=webp'));
+    const result = await new MediaExtractionService().extractFromClickedElement(clicked);
+    expect(result.success).toBe(false);
+  });
+
   it('accepts a resolved protocol-relative B poster and an explicit format spelling', async () => {
     const base = document.createElement('base');
     base.href = 'https://x.com';
