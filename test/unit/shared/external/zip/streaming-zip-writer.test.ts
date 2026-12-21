@@ -384,6 +384,74 @@ describe('StreamingZipWriter cooperative CRC32', () => {
     }
   });
 
+  it.each(['start', 'middle', 'eof', 'abort'] as const)(
+    'settles a stalled BYOB read before bounded recovery (%s)',
+    async (phase) => {
+      const chunk = 1024 * 1024;
+      const bytes = Buffer.alloc(chunk + 17, 0x3b);
+      const body = BorrowedZipBlob.from(new Blob([bytes]));
+      if (!body) {
+        throw new Error('Expected native Blob');
+      }
+      const blocked = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<void>();
+      const cancel = vi.fn(() => settled.promise);
+      const stream = new ReadableStream<Uint8Array>({
+        type: 'bytes',
+        start(controller) {
+          if (phase === 'middle' || phase === 'eof') {
+            controller.enqueue(
+              new Uint8Array(phase === 'middle' ? chunk : bytes.length).fill(0x3b)
+            );
+          }
+        },
+        pull() {
+          blocked.resolve();
+        },
+        cancel,
+      });
+      const reader = stream.getReader({ mode: 'byob' });
+      vi.spyOn(BorrowedZipBlob.prototype, 'openByteReader').mockResolvedValueOnce(reader);
+      const slices = vi.spyOn(BorrowedZipBlob.prototype, 'read');
+      const writer = new StreamingZipWriter(bytes.length + 100);
+      const abort = new AbortController();
+      vi.stubGlobal('scheduler', { yield: async () => {} });
+      vi.useFakeTimers();
+      try {
+        const commit = () =>
+          writer.reserveEntry('x', bytes.length).commit(body, { signal: abort.signal });
+        const pending = commit();
+        await blocked.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(stream.locked).toBe(true);
+        expect(slices).not.toHaveBeenCalled();
+        expect(() => writer.reserveEntry('x', bytes.length)).toThrow(ZipResourceLimitError);
+        if (phase === 'abort') {
+          abort.abort();
+        }
+        settled.resolve();
+        if (phase === 'abort') {
+          await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+          expect(slices).not.toHaveBeenCalled();
+          await writer.reserveEntry('x', bytes.length).commit(body);
+        } else {
+          await pending;
+          expect(slices.mock.calls).toEqual([
+            [0, chunk],
+            [chunk, bytes.length],
+          ]);
+        }
+        expect(stream.locked).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+        verifyStoredZip(Buffer.from(await archiveBytes(writer)), [{ filename: 'x', bytes }]);
+      } finally {
+        settled.resolve();
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it('settles stream cancellation before releasing the active reservation', async () => {
     const size = 1024 * 1024 + 3;
     const source = new Blob([new Uint8Array(size)]);

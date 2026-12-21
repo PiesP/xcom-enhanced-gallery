@@ -215,16 +215,33 @@ function updateCRC32(
   return crc;
 }
 
+// A single native Blob read can stop making progress even before its first byte.
+// Bound each read (including EOF), not total archive time or scheduler yields.
+const ZIP_READ_IDLE_MS = 4000;
+
 /** Read one native byte stream into a transferred and reused checksum scratch buffer. */
 async function calculateStreamCRC32(
   reader: ReadableStreamBYOBReader,
   size: number,
   table: Uint32Array,
   signal?: AbortSignal
-): Promise<number> {
+): Promise<number | undefined> {
   let cancellation: Promise<void> | undefined;
   const cancel = (): void => {
     cancellation ??= reader.cancel(signal?.reason).catch(() => undefined);
+  };
+  let stalled = false;
+  const onStall = (): void => {
+    stalled = true;
+    cancel();
+  };
+  const read = async (view: Uint8Array<ArrayBuffer>, min?: number) => {
+    const timer = setTimeout(onStall, ZIP_READ_IDLE_MS);
+    try {
+      return await reader.read(view, min === undefined ? undefined : { min });
+    } finally {
+      clearTimeout(timer);
+    }
   };
   signal?.addEventListener('abort', cancel, { once: true });
 
@@ -237,10 +254,11 @@ async function calculateStreamCRC32(
     while (consumed < size) {
       signal?.throwIfAborted();
       const requested = Math.min(size, nextYield) - consumed;
-      const { done, value } = await reader.read(new Uint8Array(scratch, 0, requested), {
-        min: requested,
-      });
+      const { done, value } = await read(new Uint8Array(scratch, 0, requested), requested);
       signal?.throwIfAborted();
+      if (stalled) {
+        return undefined;
+      }
       if (done || !value.byteLength || value.byteLength > requested) {
         throw new RangeError('ZIP member stream returned an unexpected byte count');
       }
@@ -253,8 +271,11 @@ async function calculateStreamCRC32(
       }
     }
     signal?.throwIfAborted();
-    const end = await reader.read(new Uint8Array(scratch, 0, 1));
+    const end = await read(new Uint8Array(scratch, 0, 1));
     signal?.throwIfAborted();
+    if (stalled) {
+      return undefined;
+    }
     if (!end.done || end.value?.byteLength) {
       throw new RangeError('ZIP member stream exceeded its source size');
     }
@@ -284,7 +305,12 @@ async function calculateCRC32(
     signal?.throwIfAborted();
     const reader = await data.openByteReader();
     if (reader) {
-      return { crc32: await calculateStreamCRC32(reader, size, table, signal), size };
+      const crc32 = await calculateStreamCRC32(reader, size, table, signal);
+      if (crc32 !== undefined) {
+        return { crc32, size };
+      }
+      // Cancellation has settled and the lock is released. Discard partial
+      // state and checksum the same immutable Blob once using bounded slices.
     }
   }
   let crc = 0xffffffff;
