@@ -84,6 +84,19 @@ export async function archive({
   const payload = window.members;
   const checksums: number[] = [];
   let blob: Blob | undefined;
+  const abort = new AbortController();
+  let entry=0, reads=0, slices=0;
+  const proto=subject.BorrowedZipBlob.prototype;
+  const open=proto.openByteReader,read=proto.read;
+  proto.openByteReader=async function(){
+    const reader=await open.call(this);
+    if(!reader)throw Error('BYOB required');
+    const original=reader.read;
+    reader.read=function(...args){reads++;return original.apply(this,args)};
+    return reader;
+  };
+  proto.read=function(...args){slices++;return read.apply(this,args)};
+  const deadline=setTimeout(()=>abort.abort(),8000);
   const start = performance.now();
   let delayMs = 0;
   if (delay) {
@@ -99,12 +112,13 @@ export async function archive({
     const writer = new subject.StreamingZipWriter();
     try {
       for (const member of payload) {
+        entry++;
         if ((id === 'zip-large' || id === 'zip-video') && subject.BorrowedZipBlob) {
           const borrowed = subject.BorrowedZipBlob.from(member.blob);
           if (!borrowed) {
             throw new Error('Expected a native Blob');
           }
-          await writer.reserveEntry(member.filename, member.blob.size).commit(borrowed);
+          await writer.reserveEntry(member.filename, member.blob.size).commit(borrowed,{signal:abort.signal});
         } else {
           const bytes =
             id === 'zip-large' || id === 'zip-video'
@@ -114,7 +128,12 @@ export async function archive({
         }
       }
       blob = new Blob(writer.finalize(), { type: 'application/zip' });
+    } catch(e) {
+      if(abort.signal.aborted && e.name==='AbortError')return {timeout:true,ms:performance.now()-start,reads,slices,entry};
+      throw e;
     } finally {
+      clearTimeout(deadline);
+      proto.openByteReader=open;proto.read=read;
       writer.dispose();
     }
   }
@@ -136,7 +155,7 @@ export async function archive({
     link.href = url;
     link.click();
   }
-  return { ms, delayMs, hash, url, bytes: result.byteLength, checksums };
+  return {ms,hash,bytes:result.byteLength,reads,slices,entry,timeout:false};
 }
 
 export async function scroll({
