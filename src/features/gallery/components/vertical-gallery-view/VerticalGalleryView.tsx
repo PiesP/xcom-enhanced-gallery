@@ -302,32 +302,34 @@ export function VerticalGalleryView(props: VerticalGalleryViewProps): JSXElement
         />
       </div>
 
-      <ul
-        class={styles.itemsContainer}
-        data-gallery-element="items"
-        ref={(el) => setItemsContainerEl(el ?? null)}
-      >
-        <For each={mediaItems()}>
-          {(item, index) => (
-            <VerticalImageItem
-              scrollRoot={itemsContainerEl}
-              scrollRootHeight={itemsContainerHeight}
-              media={item}
-              index={index()}
-              isActive={index() === currentIndex()}
-              isFocused={index() === focus.focusedIndex()}
-              forceVisible={preloadIndices().includes(index())}
-              fitMode={imageFitMode}
-              onClick={() => handleMediaItemClick(index())}
-              onMediaLoad={handleMediaLoad}
-              onMediaError={handleMediaLoad}
-              className={cx(styles.galleryItem, index() === currentIndex() && styles.itemActive)}
-              registerContainer={createRegisterContainer(index)}
-              onFocus={createHandleFocus(index)}
-            />
-          )}
-        </For>
-      </ul>
+      <div class={styles.scrollFrame}>
+        <ul
+          class={styles.itemsContainer}
+          data-gallery-element="items"
+          ref={(el) => setItemsContainerEl(el ?? null)}
+        >
+          <For each={mediaItems()}>
+            {(item, index) => (
+              <VerticalImageItem
+                scrollRoot={itemsContainerEl}
+                scrollRootHeight={itemsContainerHeight}
+                media={item}
+                index={index()}
+                isActive={index() === currentIndex()}
+                isFocused={index() === focus.focusedIndex()}
+                forceVisible={preloadIndices().includes(index())}
+                fitMode={imageFitMode}
+                onClick={() => handleMediaItemClick(index())}
+                onMediaLoad={handleMediaLoad}
+                onMediaError={handleMediaLoad}
+                className={cx(styles.galleryItem, index() === currentIndex() && styles.itemActive)}
+                registerContainer={createRegisterContainer(index)}
+                onFocus={createHandleFocus(index)}
+              />
+            )}
+          </For>
+        </ul>
+      </div>
       <GallerySourceDetails />
       <GalleryFailureNotice />
       <DownloadFilenameNotice />

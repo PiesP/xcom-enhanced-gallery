@@ -6,7 +6,7 @@ export const LINTER_VERSION = '10.18.0';
 // Reviewed against the 47 browser-parsed stock templates. This binds every
 // descriptor, its import/clone mode and its multiplicity in the final IIFE.
 export const NATIVE_TEMPLATE_CORPUS =
-  '4885fd4792d95a882bf06378a7589b37a81023bb900f97cab35e61bfaff5dc3f';
+  'ad581fcb4c40a91bc3272e3e094cefe17f3b92492e79bbc7572ef4c01a9c477b';
 export const FINAL_FIREFOX_ZIP = 'release-bundle/release/xcom-enhanced-gallery-firefox.zip';
 
 const STATIC_HTML_FLOW =

@@ -498,9 +498,9 @@ test.describe('X.com Enhanced Gallery Keyboard Navigation', () => {
 
     await page.setViewportSize({ width: 401, height: 592 });
     await page.waitForFunction(() => {
-      const gallery = document.querySelector<HTMLElement>(
-        '[data-gallery-element="items"]'
-      )?.parentElement;
+      const gallery = document
+        .querySelector<HTMLElement>('[data-gallery-element="items"]')
+        ?.closest<HTMLElement>('.xeg-vertical-gallery');
       return gallery?.style.getPropertyValue('--xeg-viewport-w') === '401px';
     });
     await page.evaluate(
@@ -645,6 +645,36 @@ test.describe('X.com Enhanced Gallery Keyboard Navigation', () => {
     await expect(videoMode).toBeEnabled();
     await page.keyboard.press('End');
     await expect(videoMode).toHaveValue('allow-all');
+  });
+
+  test('suspends tile transitions only while the wheel moves the gallery', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await useStableGalleryImages(page);
+    await setupGalleryPage(page);
+    await openGallery(page);
+
+    const list = page.locator('[data-gallery-element="items"]');
+    const tile = list.locator('[data-index="1"]');
+    await list.hover();
+    const duration = () => tile.evaluate((el) => getComputedStyle(el).transitionDuration);
+    const before = await duration();
+    expect(before).not.toBe('0s');
+    await list.evaluate((el) => {
+      const item = el.querySelector('[data-index="1"]');
+      if (!item) {
+        throw new Error('Missing gallery tile');
+      }
+      el.addEventListener(
+        'scroll',
+        () => {
+          el.setAttribute('data-wheel-duration', getComputedStyle(item).transitionDuration);
+        },
+        { once: true }
+      );
+    });
+    await page.mouse.wheel(0, 150);
+    await expect(list).toHaveAttribute('data-wheel-duration', '0s');
+    await expect.poll(duration).toBe(before);
   });
 
   test('toolbar boundaries follow the item currently focused by scrolling', async ({ page }) => {
