@@ -148,7 +148,13 @@ describe('toolbar collection position and effective fitMode', () => {
 
     setTotal(4);
     checkFill(0.25);
+    // Changing language must not animate through a full bar at fixed progress.
+    fill.style.setProperty('--xeg-transition-width-normal', 'width 200ms linear');
+    fill.style.removeProperty('transition');
+    expect(getComputedStyle(fill).transitionProperty).toBe('transform');
     root.dir = 'rtl';
+    expect(fill.getAnimations()).toHaveLength(0);
+    fill.style.transition = 'none';
     checkFill(0.25);
     setIndex(1);
     checkFill(0.5);
