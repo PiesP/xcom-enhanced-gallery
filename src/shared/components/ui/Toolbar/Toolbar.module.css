@@ -351,12 +351,24 @@
 }
 
 .progressFill {
-  width: 100%;
+  width: var(--xeg-progress-width);
   height: 100%;
   background: var(--xeg-toolbar-text-color, var(--xeg-color-text-primary));
   border-radius: var(--xeg-radius-sm);
   transition: var(--xeg-transition-width-normal);
-  transform-origin: left;
+}
+
+/* Slide a full-size fill inside the clipped track. Older engines without
+   :dir() keep the direction-aware block width above. */
+.progressFill:dir(ltr),
+.progressFill:dir(rtl) {
+  width: 100%;
+  transform: translateX(calc(var(--xeg-progress-width) - 100%));
+  transition-property: transform;
+}
+
+.progressFill:dir(rtl) {
+  transform: translateX(calc(100% - var(--xeg-progress-width)));
 }
 
 .fitButton,
