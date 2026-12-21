@@ -8,6 +8,8 @@
  */
 
 .container {
+  /* Keep the same transform context when the hover lift returns to rest. */
+  transform: translateY(0);
   /* Shared with the image-only off-screen reservation calculation. */
   --xeg-gallery-item-inline-insets: calc(var(--xeg-spacing-sm) * 2 + 0.125rem);
 
@@ -16,7 +18,7 @@
   margin-inline: auto;
   border-radius: var(--xeg-radius-lg);
   overflow: visible;
-  transition: var(--xeg-transition-interaction-fast);
+  transition: var(--xeg-transition-elevation-fast);
   cursor: pointer;
   border: 0.0625rem solid var(--xeg-color-border-primary);
   background: var(--xeg-color-bg-secondary);
@@ -61,7 +63,7 @@
 /* Active state — always render in full */
 .container.active {
   border-color: var(--xeg-border-emphasis, var(--xeg-color-border-strong));
-  transition: var(--xeg-transition-interaction-fast);
+  transition: var(--xeg-transition-elevation-fast);
   content-visibility: visible;
   will-change: transform;
 }
@@ -74,7 +76,7 @@
 /* Focused state (Scroll target) — render in full for keyboard nav */
 .container.focused {
   border-color: var(--xeg-focus-indicator-color, var(--xeg-color-border-primary));
-  transition: var(--xeg-transition-interaction-fast);
+  transition: var(--xeg-transition-elevation-fast);
   content-visibility: visible;
 }
 
@@ -462,6 +464,7 @@
 /* Reduced motion: disable transforms and will-change for all states */
 @media (prefers-reduced-motion: reduce) {
   .container {
+    transform: none;
     transition: none;
   }
 
