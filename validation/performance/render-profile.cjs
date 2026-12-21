@@ -73,7 +73,7 @@ async function run(dir, mode, shape, quick, diagnose) {
     await box.waitFor();
     await p.waitForTimeout(750);
     await p.addScriptTag({
-      content: 'window.oracle=' + fs.readFileSync(__dirname + '/oracle.js', 'utf8'),
+      content: 'window.oracle=' + fs.readFileSync(__dirname + '/oracle.txt', 'utf8'),
     });
     const setup = await box.evaluate((el) => {
       const items = [...el.children],
