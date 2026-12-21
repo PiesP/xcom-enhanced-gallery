@@ -35,6 +35,7 @@ interface UseGalleryScrollOptions {
 /** Return type for useGalleryScroll. */
 interface UseGalleryScrollReturn {
   readonly isScrolling: Accessor<boolean>;
+  readonly suppressItemTransitions: Accessor<boolean>;
   readonly lastScrollTime: Accessor<number>;
   /** Explicit navigation supersedes earlier user scroll activity. */
   readonly beginProgrammaticScroll: () => void;
@@ -72,7 +73,7 @@ export function useGalleryScroll({
   const enabledAccessor = toAccessor(enabled);
   const programmaticTimestampAccessor = toAccessor(programmaticScrollTimestamp ?? 0);
 
-  const [scrolling, setIsScrolling] = createSignal(false);
+  const [phase, setPhase] = createSignal<'idle' | 'active' | 'sustained'>('idle');
   const [userAt, setLastScrollTime] = createSignal(0);
   let ownerSession: number | null = null;
   const isCurrentOwner = () =>
@@ -85,8 +86,13 @@ export function useGalleryScroll({
   let imagePanning = false;
   let cancelImagePan: (() => void) | undefined;
 
-  const markScrolling = (): void => {
-    setIsScrolling(true);
+  // Claim input immediately for navigation and focus. A lone wheel step can
+  // move and settle in one frame, so avoid restyling every tile until a
+  // second displacement before scrollend. Image panning owns a whole drag.
+  const markScrolling = (continued = false): void => {
+    setPhase((current) =>
+      continued || imagePanning || current === 'sustained' ? 'sustained' : 'active'
+    );
     setLastScrollTime(performance.now());
   };
 
@@ -94,7 +100,7 @@ export function useGalleryScroll({
     inputIdleTimer.clear();
     inputAwaitingMovement = false;
     userScrollObserved = false;
-    setIsScrolling(false);
+    setPhase('idle');
     if (__DEV__) {
       logger.debug('useGalleryScroll: Scroll ended');
     }
@@ -188,7 +194,7 @@ export function useGalleryScroll({
     inputAwaitingMovement = false;
     userScrollObserved = false;
     programmaticScrollActive = false;
-    setIsScrolling(false);
+    setPhase('idle');
   };
 
   const handleScroll = (): void => {
@@ -207,8 +213,9 @@ export function useGalleryScroll({
     }
     inputAwaitingMovement = false;
     inputIdleTimer.clear();
+    const continued = userScrollObserved;
     userScrollObserved = true;
-    markScrolling();
+    markScrolling(continued);
   };
 
   const handleScrollEnd = (): void => {
@@ -289,8 +296,12 @@ export function useGalleryScroll({
 
   return {
     isScrolling: () => {
-      const value = scrolling();
-      return isCurrentOwner() && value;
+      const value = phase();
+      return isCurrentOwner() && value !== 'idle';
+    },
+    suppressItemTransitions: () => {
+      const value = phase();
+      return isCurrentOwner() && value === 'sustained';
     },
     lastScrollTime: () => {
       const value = userAt();

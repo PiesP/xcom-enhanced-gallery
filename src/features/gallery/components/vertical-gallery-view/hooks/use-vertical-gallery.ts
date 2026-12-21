@@ -48,8 +48,8 @@ interface UseVerticalGalleryOptions {
  * Scroll state and handlers for gallery scrolling behavior
  */
 interface ScrollState {
-  /** Whether user is currently scrolling */
-  readonly isScrolling: Accessor<boolean>;
+  /** Suppress transient tile effects during sustained user movement. */
+  readonly suppressItemTransitions: Accessor<boolean>;
   /** Timestamp of the most recent user-controlled scroll */
   readonly lastUserScrollTime: Accessor<number>;
   /** Scroll to specific item by zero-based index */
@@ -150,14 +150,19 @@ export function useVerticalGallery(options: UseVerticalGalleryOptions): UseVerti
   });
 
   // 3. Scroll tracking - Detects user scrolling and programmatic scroll timing
-  const { isScrolling, lastScrollTime, beginProgrammaticScroll, claimRedirectedWheel } =
-    useGalleryScroll({
-      container: containerEl,
-      scrollTarget: itemsContainerEl,
-      enabled: isVisible,
-      programmaticScrollTimestamp: () => navigationState.programmaticScrollTimestamp(),
-      onScrollEnd: (): void => focusSyncCallback?.(),
-    });
+  const {
+    isScrolling,
+    suppressItemTransitions,
+    lastScrollTime,
+    beginProgrammaticScroll,
+    claimRedirectedWheel,
+  } = useGalleryScroll({
+    container: containerEl,
+    scrollTarget: itemsContainerEl,
+    enabled: isVisible,
+    programmaticScrollTimestamp: () => navigationState.programmaticScrollTimestamp(),
+    onScrollEnd: (): void => focusSyncCallback?.(),
+  });
 
   // 4. Item scroll handling - Provides scroll-to-item functionality
   const { scrollToItem, scrollToCurrentItem, realignToItem } = useGalleryItemScroll(
@@ -244,7 +249,7 @@ export function useVerticalGallery(options: UseVerticalGalleryOptions): UseVerti
 
   return {
     scroll: {
-      isScrolling,
+      suppressItemTransitions,
       lastUserScrollTime: lastScrollTime,
       scrollToItem,
       scrollToCurrentItem,

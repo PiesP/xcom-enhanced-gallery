@@ -647,7 +647,9 @@ test.describe('X.com Enhanced Gallery Keyboard Navigation', () => {
     await expect(videoMode).toHaveValue('allow-all');
   });
 
-  test('suspends tile transitions only while the wheel moves the gallery', async ({ page }) => {
+  test('preserves transitions for a wheel step and suppresses them during continuous scrolling', async ({
+    page,
+  }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await useStableGalleryImages(page);
     await setupGalleryPage(page);
@@ -664,16 +666,41 @@ test.describe('X.com Enhanced Gallery Keyboard Navigation', () => {
       if (!item) {
         throw new Error('Missing gallery tile');
       }
-      el.addEventListener(
-        'scroll',
-        () => {
-          el.setAttribute('data-wheel-duration', getComputedStyle(item).transitionDuration);
-        },
-        { once: true }
-      );
+      el.addEventListener('scroll', () => {
+        const current = getComputedStyle(item).transitionDuration;
+        if (!el.hasAttribute('data-first-duration')) {
+          el.setAttribute('data-first-duration', current);
+        }
+        if (current === '0s') {
+          el.setAttribute('data-suppressed', 'true');
+        }
+      });
+      el.addEventListener('scrollend', () => el.setAttribute('data-ended', 'true'));
     });
     await page.mouse.wheel(0, 150);
-    await expect(list).toHaveAttribute('data-wheel-duration', '0s');
+    await expect(list).toHaveAttribute('data-ended', 'true');
+    await expect(list).toHaveAttribute('data-first-duration', before);
+    await expect(list).not.toHaveAttribute('data-suppressed', 'true');
+    await list.evaluate((el) => el.removeAttribute('data-ended'));
+    const box = await list.boundingBox();
+    if (!box) {
+      throw new Error('Missing scroll surface');
+    }
+    const session = await page.context().newCDPSession(page);
+    try {
+      await session.send('Input.synthesizeScrollGesture', {
+        x: Math.round(box.x + box.width / 2),
+        y: Math.round(box.y + box.height / 2),
+        yDistance: -320,
+        speed: 640,
+        gestureSourceType: 'mouse',
+        preventFling: true,
+      });
+    } finally {
+      await session.detach();
+    }
+    await expect(list).toHaveAttribute('data-suppressed', 'true');
+    await expect(list).toHaveAttribute('data-ended', 'true');
     await expect.poll(duration).toBe(before);
   });
 

@@ -49,7 +49,7 @@ vi.mock(
 vi.mock('@features/gallery/components/vertical-gallery-view/hooks/use-vertical-gallery', () => ({
   useVerticalGallery: () => ({
     scroll: {
-      isScrolling: () => false,
+      suppressItemTransitions: () => false,
       lastUserScrollTime: () => 0,
       scrollToItem: vi.fn(),
       scrollToCurrentItem: vi.fn(),
