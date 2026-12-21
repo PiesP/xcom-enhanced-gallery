@@ -7,13 +7,14 @@ import { cpus, release, totalmem } from 'node:os';
 import { crc32 } from 'node:zlib';
 import { chromium, type Page } from 'playwright';
 import { verifyStoredZip } from '../windows/download-memory.ts';
+import { memoryProfile, runArchive } from './memory.ts';
 import { analyze, pauses, schedule, type Pair, type Sample, type Observation } from './analysis.ts';
 import { git, hash, bundle } from './subject.ts';
-import { archive, cases, members, scroll, type Arm, type CaseId } from './workloads.ts';
+import { cases, members, scroll, type Arm, type CaseId } from './workloads.ts';
 
 type Bundle = Awaited<ReturnType<typeof bundle>>;
 
-async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
+async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bundle>>) {
   const spec = cases[id];
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -32,7 +33,7 @@ async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
   );
   await page.goto(url);
   assert(await page.evaluate(() => crossOriginIsolated));
-  for (const [arm, subject] of Object.entries({ a, twin: a, b })) {
+  for (const [arm, subject] of Object.entries(bundles)) {
     await page.addScriptTag({
       content:
         subject.code +
@@ -45,7 +46,14 @@ async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
     'size' in spec
       ? members(spec).map((m) => ({ filename: m.filename, bytes: Buffer.from(m.bytes.buffer) }))
       : [];
-  const input = hash(JSON.stringify([spec, ...expected.map((m) => [m.filename, hash(m.bytes)])]));
+  const boundedSlices = id === 'zip-large' || id === 'zip-video';
+  const input = hash(
+    JSON.stringify([
+      spec,
+      boundedSlices ? 'native-bounded-slices' : 'generated',
+      ...expected.map((m) => [m.filename, hash(m.bytes)]),
+    ])
+  );
   const crc = expected.map((m) => crc32(m.bytes));
   if ('size' in spec) {
     await page.evaluate(
@@ -56,6 +64,20 @@ async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
         ').map(m=>({...m,blob:new Blob([m.bytes])}));void 0'
     );
   }
+  if (boundedSlices) {
+    // Select the existing bounded slice path before any reads, on both
+    // arms. Leave Blob.prototype and all native byte operations intact.
+    await page.evaluate(() => {
+      for (const { blob } of window.members) {
+        Object.defineProperty(blob, 'stream', { value: undefined });
+      }
+    });
+  }
+  return { input, crc, expected, errors };
+}
+async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
+  const spec = cases[id];
+  const { input, crc, expected, errors } = await prepare(page, id, { a, twin: a, b });
   const observe = async (arm: Arm, pause: number, diagnose = false): Promise<Sample> => {
     if ('offset' in spec) {
       const result = await page.evaluate(scroll, { arm, ...spec, delay: pause, diagnose });
@@ -66,14 +88,15 @@ async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
       assert.deepEqual(result.selection, expectedFocus, 'Incorrect focus order');
       return { ...result, sha256: hash(JSON.stringify(result.selection)) };
     }
-    const save = diagnose && id !== 'crc';
-    const pending = save ? page.waitForEvent('download') : null;
-    const result = await page.evaluate(archive, { arm, id, delay: pause, save });
-    if (id === 'crc') {
+    const save = diagnose && id.startsWith('zip-');
+    const [download, result] = await Promise.all([
+      save ? page.waitForEvent('download') : null,
+      runArchive(page, { arm, id, delay: pause, save }),
+    ]);
+    if (id.startsWith('crc')) {
       assert.deepEqual(result.checksums, crc, 'Unexpected CRC32');
     }
-    if (pending) {
-      const download = await pending;
+    if (download) {
       const bytes = readFileSync(await download.path());
       assert.equal(hash(bytes), result.hash, 'Download differs from Blob');
       verifyStoredZip(bytes, expected);
@@ -140,7 +163,24 @@ try {
       await page.close();
     }
   }
+  const video = observations.find((row) => row.id === 'zip-video');
+  assert(video);
+  const memory = [];
+  for (const arm of (replica === 1 ? ['a', 'b'] : ['b', 'a']) as Arm[]) {
+    const subject = arm === 'a' ? subjects.zip.a : subjects.zip.b;
+    const profile = await memoryProfile(
+      async (page) => {
+        const { input, errors } = await prepare(page, 'zip-video', { [arm]: subject });
+        assert.equal(input, video.input);
+        return errors;
+      },
+      arm,
+      video.warmup.a.sha256
+    );
+    memory.push(profile);
+  }
   const report = {
+    memory,
     head,
     core,
     baseline,

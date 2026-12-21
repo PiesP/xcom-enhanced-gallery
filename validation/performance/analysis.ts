@@ -115,7 +115,9 @@ export type Observation = {
   warmup: { a: Sample; twin: Sample; b: Sample };
   pairs: Pair[];
 };
+import type { memoryProfile } from './memory.ts';
 export type Report = {
+  memory: Awaited<ReturnType<typeof memoryProfile>>[];
   head: string;
   core: string;
   baseline: string;

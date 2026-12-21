@@ -64,3 +64,30 @@ screening rules, not a confidence interval. Calibration failures take
 precedence over identical bundles. All observations, including controls,
 are available as two JSON artifacts for 14 days. Read the summary before
 claiming improvement. A green job only confirms a complete comparison.
+
+## Large CRC and ZIP controls
+
+The original CRC workload stays below the cooperative yield boundary.
+`crc-full` consumes 65 complete 1 MiB arrays and a final partial array,
+each with its own checksum, so it exercises full stripes without scheduling
+between stripes. `zip-video` uses three generated Blobs totaling the same
+68,626,483 bytes. It measures input handling, CRC, cooperative yields,
+headers, ordered directory and final Blob creation. The timer excludes
+verification and saving. Neither case accesses X or a userscript manager.
+
+Both large ZIP cases select bounded native Blob slices by shadowing
+`stream` on the generated input instances before any timing or memory
+measurements. This exercises the writer's existing slice path. The fixture
+digest includes the path. Do not pool with earlier byte stream results.
+Hosted Chromium stalled on the initial BYOB read on unchanged controls,
+and file-backed inputs also timed out. These measurements do not qualify
+BYOB throughput or reliability. A 20-second per-archive limit fails the
+observation without retry or rerouting.
+
+After timing, launch a separate Chromium browser per arm in opposite order
+on the two runners. Force garbage collection outside each of three observed
+conversions and record the Runtime heap and backing storage before and
+after. Sample the sum of Linux process RSS at roughly 10 ms intervals up
+to Blob creation. The process IDs must remain stable. The samples can miss
+short peaks and count shared pages more than once. Do not equate these
+measurements with peak physical memory or the ZIP admission budget.

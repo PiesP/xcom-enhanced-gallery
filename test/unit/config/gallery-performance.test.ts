@@ -25,6 +25,7 @@ function fixture(replica: number): Report {
   }));
   return {
     head: 'head',
+    memory: [],
     core: 'core',
     baseline: 'a',
     candidate: 'b',
@@ -106,6 +107,8 @@ describe('hosted gallery measurements', () => {
       'not reproduced',
       'inconclusive',
       'identical bundles',
+      'faster',
+      'faster',
     ]);
     b.cases[3]!.pairs.find((p) => p.control === 'ab')!.a.intervals = [];
     expect(() => compare(a, b)).toThrow(/Invalid frame/);

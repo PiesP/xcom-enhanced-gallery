@@ -19,7 +19,8 @@ const read = (replica: number): Report => {
   return report;
 };
 const first = read(1);
-const results = compare(first, read(2));
+const second = read(2);
+const results = compare(first, second);
 console.log('## Paired gallery measurements');
 for (const sha of [first.baseline, first.candidate]) {
   assert(/^[0-9a-f]{40}$/.test(sha));
@@ -76,4 +77,37 @@ for (const { id, measurements } of results) {
 }
 console.log(
   '\nTile reads are counted only during warmup. Fewer reads alone do not establish smoother scrolling. ZIP ends at Blob creation. CRC excludes scheduler yields. Reports are advisory.'
+);
+
+console.log('\n### Large ZIP memory diagnostics (MiB)\n');
+console.log('| Runner | Arm | Sampled RSS maximum | Largest post-GC backing store |');
+console.log('|---|---|---:|---:|');
+for (const report of [first, second]) {
+  const video = report.cases.find((row) => row.id === 'zip-video');
+  assert(video);
+  assert.deepEqual(report.memory.map((m) => m.arm).sort(), ['a', 'b']);
+  for (const { arm, rows } of report.memory) {
+    assert.deepEqual(
+      rows.map((row) => row.phase),
+      ['first', 'repeat', 'last']
+    );
+    for (const row of rows) {
+      assert.equal(row.hash, video.warmup.a.sha256);
+      assert(row.samples.length > 1 && row.peak === Math.max(...row.samples.map((p) => p.rss)));
+    }
+    const mb = (values: number[]) => (Math.max(...values) / 1048576).toFixed(2);
+    console.log(
+      [
+        '',
+        report.replica,
+        arm,
+        mb(rows.map((row) => row.peak)),
+        mb(rows.map((row) => row.heapAfter.backingStorageSize)),
+        '',
+      ].join('|')
+    );
+  }
+}
+console.log(
+  '\nRSS sums can double-count shared pages and miss brief peaks. Diagnostics run separately from timing.'
 );
