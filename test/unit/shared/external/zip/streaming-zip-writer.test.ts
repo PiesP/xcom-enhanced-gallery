@@ -106,6 +106,46 @@ describe('StreamingZipWriter cooperative CRC32', () => {
     expect(header.getUint32(bytes.length - 6, true)).toBe(31 + size);
   });
 
+  it.each([0, 1, 3, 7])('checksums offset %i across full stripes and tails', async (offset) => {
+    const stripe = 1024 * 1024;
+    const storage = new Uint8Array(2 * stripe + 64);
+    let seed = 1729;
+    for (let i = 0; i < storage.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      storage[i] = seed >>> 24;
+    }
+    const writer = new StreamingZipWriter();
+    const entries = [];
+    for (const length of [stripe - 1, stripe, stripe + 1, 2 * stripe + 31]) {
+      const data = storage.subarray(offset, offset + length);
+      const filename = 'stripe-' + length + '.bin';
+      await writer.addFile(filename, data);
+      entries.push({ filename, bytes: Buffer.from(data.buffer, data.byteOffset, data.byteLength) });
+    }
+    // The verifier recomputes the CRC with node:zlib and checks both ZIP records.
+    verifyStoredZip(Buffer.from(await archiveBytes(writer)), entries);
+  });
+
+  it('cancels a borrowed Blob after a complete stripe and retries the same member', async () => {
+    const bytes = Buffer.alloc(2 * 1024 * 1024 + 19, 0xa7);
+    const borrowed = BorrowedZipBlob.from(new Blob([bytes]));
+    if (!borrowed) {
+      throw new Error('Expected native Blob');
+    }
+    const filename = 'retry.bin';
+    const budget = bytes.length + 98 + 2 * filename.length;
+    const writer = new StreamingZipWriter(budget);
+    const abort = new AbortController();
+    const yieldOnce = vi.fn(async () => abort.abort());
+    vi.stubGlobal('scheduler', { yield: yieldOnce });
+    await expect(
+      writer.reserveEntry(filename, bytes.length).commit(borrowed, { signal: abort.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(yieldOnce).toHaveBeenCalledOnce();
+    await writer.reserveEntry(filename, bytes.length).commit(borrowed);
+    verifyStoredZip(Buffer.from(await archiveBytes(writer)), [{ filename, bytes }]);
+  });
+
   it('uses only the declared bytes of a fixed subview with a larger backing', async () => {
     const data = new Uint8Array(1024 * 1024 + 79);
     data.fill(247);
