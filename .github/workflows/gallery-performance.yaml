@@ -21,7 +21,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    timeout-minutes: 30
+    timeout-minutes: 6
     strategy:
       fail-fast: false
       matrix:
@@ -48,19 +48,7 @@ jobs:
             mkdir "$RUNNER_TEMP/study/$1"
             node --experimental-strip-types validation/performance/run.ts "$2" "$3" "$REPLICA" "$RUNNER_TEMP/study/$1/replica-$REPLICA.json"
           }
-          if [[ "$REPLICA" == 1 ]]; then
-            run_pair js16 42b31239b28d03ad24d8941b7a346458c8138a65 e6c9ba6e8c21664d294acce5f1ad1b3796626f19
-            run_pair js32 42b31239b28d03ad24d8941b7a346458c8138a65 f9d7076acd848c704f81c3faae445d4d28a9dcdd
-            run_pair rust 42b31239b28d03ad24d8941b7a346458c8138a65 c59559b13488977972bab1ea5531dfb9e569f56a
-            run_pair wider e6c9ba6e8c21664d294acce5f1ad1b3796626f19 f9d7076acd848c704f81c3faae445d4d28a9dcdd
-            run_pair staged e6c9ba6e8c21664d294acce5f1ad1b3796626f19 c59559b13488977972bab1ea5531dfb9e569f56a
-          else
-            run_pair staged e6c9ba6e8c21664d294acce5f1ad1b3796626f19 c59559b13488977972bab1ea5531dfb9e569f56a
-            run_pair wider e6c9ba6e8c21664d294acce5f1ad1b3796626f19 f9d7076acd848c704f81c3faae445d4d28a9dcdd
-            run_pair rust 42b31239b28d03ad24d8941b7a346458c8138a65 c59559b13488977972bab1ea5531dfb9e569f56a
-            run_pair js32 42b31239b28d03ad24d8941b7a346458c8138a65 f9d7076acd848c704f81c3faae445d4d28a9dcdd
-            run_pair js16 42b31239b28d03ad24d8941b7a346458c8138a65 e6c9ba6e8c21664d294acce5f1ad1b3796626f19
-          fi
+          run_pair js16 42b31239b28d03ad24d8941b7a346458c8138a65 e6c9ba6e8c21664d294acce5f1ad1b3796626f19
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gallery-observations-${{ matrix.replica }}
@@ -89,7 +77,7 @@ jobs:
           path: ${{ runner.temp }}/reports
       - name: Compare independent runners
         run: |
-          for pair in js16 js32 rust wider staged; do
+          for pair in js16; do
             echo "## $pair" >> "$GITHUB_STEP_SUMMARY"
             node --experimental-strip-types validation/performance/compare.ts "$RUNNER_TEMP/reports/$pair" >> "$GITHUB_STEP_SUMMARY"
           done

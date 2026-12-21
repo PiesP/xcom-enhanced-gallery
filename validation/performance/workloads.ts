@@ -84,6 +84,8 @@ export async function archive({
   const payload = window.members;
   const checksums: number[] = [];
   let blob: Blob | undefined;
+  window.position='start';
+  const watch=setTimeout(()=>{console.error('STALLED',window.position);},4000);
   const start = performance.now();
   let delayMs = 0;
   if (delay) {
@@ -113,7 +115,7 @@ export async function archive({
           await writer.addFile(member.filename, bytes);
         }
       }
-      blob = new Blob(writer.finalize(), { type: 'application/zip' });
+      window.position="finalize";blob = new Blob(writer.finalize(), { type: 'application/zip' });
     } finally {
       writer.dispose();
     }
@@ -122,13 +124,13 @@ export async function archive({
   if (blob && window.onZipReady) {
     await window.onZipReady();
   }
-  const result = blob
+  window.position="read output"; const result = blob
     ? await blob.arrayBuffer()
     : new TextEncoder().encode(JSON.stringify(checksums));
-  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', result)), (b) =>
+  window.position="hash"; const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', result)), (b) =>
     b.toString(16).padStart(2, '0')
   ).join('');
-  let url = '';
+  clearTimeout(watch);let url = '';
   if (save && blob) {
     const link = document.createElement('a');
     link.download = 'observed.zip';

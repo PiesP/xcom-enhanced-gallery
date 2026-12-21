@@ -16,7 +16,10 @@ type Bundle = Awaited<ReturnType<typeof bundle>>;
 
 async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bundle>>) {
   const spec = cases[id];
-  const errors: string[] = [];
+  const errors:string[]=[];
+  page.on('console',msg=>console.log('PAGE',msg.text().slice(0,180)));
+  page.on('crash',()=>console.log('CRASH'));
+  console.log('prepare',id);
   page.on('pageerror', (error) => errors.push(error.message));
   const url = 'https://gallery.invalid/';
   await page.route('**/*', (route) =>
@@ -74,7 +77,10 @@ async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
     }
     const save = diagnose && id.startsWith('zip-');
     const pending = save ? page.waitForEvent('download') : null;
+    console.log('start',id,arm,pause,save);
+    const timer=setTimeout(()=>{console.error('timeout',id,arm);process.exit(2)},16000);
     const result = await page.evaluate(archive, { arm, id, delay: pause, save });
+    console.log('computed',id,arm,result.ms);
     if (id.startsWith('crc')) {
       assert.deepEqual(result.checksums, crc, 'Unexpected CRC32');
     }
@@ -86,6 +92,7 @@ async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
       await download.delete();
       await page.evaluate((url) => URL.revokeObjectURL(url), result.url);
     }
+    clearTimeout(timer);
     return {
       ms: result.ms,
       delayMs: result.delayMs,
