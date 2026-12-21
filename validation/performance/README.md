@@ -13,6 +13,11 @@ The checkout supplies the toolchain, harness and pinned browser-core.
 Vite builds the selected writer, ZIP record helpers when imported, focus
 coordinator, ranker and thresholds in memory from Git objects. The test
 bundle exposes the writer's private calculateCRC32 only for measurement.
+If a revision contains `src/shared/external/zip/crc32.wasm`, its exact
+bytes are hashed and embedded like the Chromium content build. The writer
+uses JS32 if compilation fails. A binary hash alone cannot prove execution.
+Firefox, userscripts and background scripts omit this module. Rebuild it
+with the pinned rustc command in `crc32.rs` and compare bytes after changes.
 Use compatible revisions with those entry points. Reports bind the actual
 sources, bundles, fixture identities and results. No X requests, user files,
 live extension installation or userscript manager are involved.

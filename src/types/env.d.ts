@@ -25,3 +25,6 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+/** Packaged CRC module for Chromium content only. */
+declare const __CRC32_WASM__: string;

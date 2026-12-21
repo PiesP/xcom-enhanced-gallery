@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { galleryTemplateCompiler } from '../plugins/gallery-static-template.ts';
 import { resolve } from 'node:path';
 import type { Plugin, UserConfig } from 'vite';
@@ -45,7 +46,8 @@ function extensionPlugins(): Plugin[] {
 }
 
 function sharedConfig(
-  browser: ExtensionBrowser
+  browser: ExtensionBrowser,
+  content = false
 ): Pick<UserConfig, 'define' | 'logLevel' | 'resolve' | 'root'> {
   const version = getVersionFromPackageJson();
   if (!version) {
@@ -58,6 +60,11 @@ function sharedConfig(
       tsconfigPaths: true,
     },
     define: {
+      __CRC32_WASM__: JSON.stringify(
+        browser === 'chrome' && content
+          ? readFileSync(resolve(root, 'src/shared/external/zip/crc32.wasm'), 'base64')
+          : ''
+      ),
       __DEV__: JSON.stringify(false),
       __FIREFOX_EXTENSION__: JSON.stringify(browser === 'firefox'),
       __VERSION__: JSON.stringify(version),
@@ -111,7 +118,7 @@ export function extensionContentConfig(browser: ExtensionBrowser): UserConfig {
   const target = targets[browser];
 
   return {
-    ...sharedConfig(browser),
+    ...sharedConfig(browser, true),
     plugins: [
       ...extensionPlugins(),
       cssInlinePlugin(),
