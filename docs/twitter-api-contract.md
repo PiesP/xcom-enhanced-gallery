@@ -53,6 +53,14 @@ request builder, parser expectations, and installed-browser acceptance together.
 An operation name copied from another project or a failed test branch alone
 does not verify a replacement endpoint.
 
+For a public post, the [FxEmbed diagnostic](../CONTRIBUTING.md#compare-public-post-media-with-fxembed)
+can compare a captured response with an independent representation of the
+root and its direct quote. It compares each owner's raw attachment order
+before gallery sorting and deduplication. It cannot verify X request headers,
+cache behavior or the clicked index. For example, the diagnostic rejects an
+X response containing an `errors` field even when the gallery can use the
+tweet result. Keep the original X response classification in that case.
+
 Successful normalized media is reused within one page service for at most five
 seconds, four entries, 32 media items, and 64,000 serialized characters per
 entry. At most eight simultaneous requests enter the coalescing map; a further
