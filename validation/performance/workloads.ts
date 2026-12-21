@@ -8,6 +8,8 @@ export const cases = {
   crc: { count: 24, size: 1024 * 1024 - 32 },
   'scroll-visible': { count: 40, offset: 0 },
   'scroll-partial': { count: 40, offset: 280 },
+  'crc-full': { count: 66, size: 1024 * 1024, total: 68_626_483 },
+  'zip-video': { count: 3, size: 22 * 1024 * 1024, total: 68_626_483 },
 } as const;
 export type CaseId = keyof typeof cases;
 export type Arm = 'a' | 'twin' | 'b';
@@ -35,15 +37,30 @@ interface Subject {
 }
 declare global {
   interface Window {
+    onZipReady?: () => Promise<void>;
     gallerySubjects: Record<Arm, Subject>;
     members: (Member & { blob: Blob })[];
   }
 }
 
-export function members({ count, size }: { count: number; size: number }): Member[] {
+export function members({
+  count,
+  size,
+  total,
+}: {
+  count: number;
+  size: number;
+  total?: number;
+}): Member[] {
   let state = 0x641;
   return Array.from({ length: count }, (_, index) => {
-    const bytes = new Uint8Array(size + (index % 31));
+    const length =
+      total === undefined
+        ? size + (index % 31)
+        : index === count - 1
+          ? total - size * (count - 1)
+          : size;
+    const bytes = new Uint8Array(length);
     for (let i = 0; i < bytes.length; i++) {
       state = (Math.imul(1664525, state) + 1013904223) >>> 0;
       bytes[i] = state >>> 24;
@@ -73,7 +90,7 @@ export async function archive({
     await new Promise((resolve) => setTimeout(resolve, delay));
     delayMs = performance.now() - start;
   }
-  if (id === 'crc') {
+  if (id === 'crc' || id === 'crc-full') {
     for (const { bytes } of payload) {
       const result = await subject.calculateCRC32(bytes);
       checksums.push(typeof result === 'number' ? result : result.crc32);
@@ -82,7 +99,7 @@ export async function archive({
     const writer = new subject.StreamingZipWriter();
     try {
       for (const member of payload) {
-        if (id === 'zip-large' && subject.BorrowedZipBlob) {
+        if ((id === 'zip-large' || id === 'zip-video') && subject.BorrowedZipBlob) {
           const borrowed = subject.BorrowedZipBlob.from(member.blob);
           if (!borrowed) {
             throw new Error('Expected a native Blob');
@@ -90,7 +107,9 @@ export async function archive({
           await writer.reserveEntry(member.filename, member.blob.size).commit(borrowed);
         } else {
           const bytes =
-            id === 'zip-large' ? new Uint8Array(await member.blob.arrayBuffer()) : member.bytes;
+            id === 'zip-large' || id === 'zip-video'
+              ? new Uint8Array(await member.blob.arrayBuffer())
+              : member.bytes;
           await writer.addFile(member.filename, bytes);
         }
       }
@@ -100,6 +119,9 @@ export async function archive({
     }
   }
   const ms = performance.now() - start;
+  if (blob && window.onZipReady) {
+    await window.onZipReady();
+  }
   const result = blob
     ? await blob.arrayBuffer()
     : new TextEncoder().encode(JSON.stringify(checksums));
