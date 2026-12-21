@@ -75,7 +75,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@types/babel__core": "7.20.5",
     "@types/node": "^26.6.12",
     "@types/selenium-webdriver": "4.35.7",
@@ -85,7 +85,7 @@
     "acorn-walk": "8.3.5",
     "addons-linter": "10.18.0",
     "parse5": "7.3.0",
-    "playwright": "1.66.0",
+    "playwright": "1.66.1",
     "selenium-webdriver": "4.55.0",
     "vite": "catalog:",
     "vite-plugin-solid": "^2.11.17",
