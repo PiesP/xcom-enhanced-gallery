@@ -132,6 +132,24 @@ function hasResizableBacking(data: Uint8Array): boolean {
   return 'resizable' in backing ? backing.resizable === true : backing.growable === true;
 }
 
+// Slice k advances one byte by k additional zero bytes using the
+// reflected IEEE polynomial. Allocate only on the first complete stripe.
+let crc32Slices: Uint32Array | null = null;
+
+function getCRC32Slices(base: Uint32Array): Uint32Array {
+  if (crc32Slices) {
+    return crc32Slices;
+  }
+  const slices = new Uint32Array(4096);
+  slices.set(base);
+  for (let index = 256; index < slices.length; index++) {
+    const previous = slices[index - 256] as number;
+    slices[index] = (previous >>> 8) ^ (base[previous & 0xff] as number);
+  }
+  crc32Slices = slices;
+  return slices;
+}
+
 function updateCRC32(
   initial: number,
   bytes: Uint8Array,
@@ -140,7 +158,37 @@ function updateCRC32(
   table: Uint32Array
 ): number {
   let crc = initial;
-  for (let i = start; i < end; i++) {
+  let i = start;
+  if (end - start >= CRC32_CHUNK_SIZE) {
+    const slices = getCRC32Slices(table);
+    // One synchronous read only. Respect the subview offset, and never
+    // retain a view across a yield, BYOB transfer or resize.
+    const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (; i + 16 <= end; i += 16) {
+      const first = crc ^ words.getUint32(i, true);
+      const second = words.getUint32(i + 4, true);
+      const third = words.getUint32(i + 8, true);
+      const fourth = words.getUint32(i + 12, true);
+      crc =
+        (slices[3840 + (first & 255)] as number) ^
+        (slices[3584 + ((first >>> 8) & 255)] as number) ^
+        (slices[3328 + ((first >>> 16) & 255)] as number) ^
+        (slices[3072 + (first >>> 24)] as number) ^
+        (slices[2816 + (second & 255)] as number) ^
+        (slices[2560 + ((second >>> 8) & 255)] as number) ^
+        (slices[2304 + ((second >>> 16) & 255)] as number) ^
+        (slices[2048 + (second >>> 24)] as number) ^
+        (slices[1792 + (third & 255)] as number) ^
+        (slices[1536 + ((third >>> 8) & 255)] as number) ^
+        (slices[1280 + ((third >>> 16) & 255)] as number) ^
+        (slices[1024 + (third >>> 24)] as number) ^
+        (slices[768 + (fourth & 255)] as number) ^
+        (slices[512 + ((fourth >>> 8) & 255)] as number) ^
+        (slices[256 + ((fourth >>> 16) & 255)] as number) ^
+        (slices[fourth >>> 24] as number);
+    }
+  }
+  for (; i < end; i++) {
     // oxlint-disable-next-line typescript/no-non-null-assertion -- The loop bounds keep this byte index in range.
     crc = (crc >>> 8) ^ (table[(crc ^ bytes[i]!) & 0xff] as number);
   }
