@@ -46,11 +46,10 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
     'size' in spec
       ? members(spec).map((m) => ({ filename: m.filename, bytes: Buffer.from(m.bytes.buffer) }))
       : [];
-  const boundedSlices = id === 'zip-large' || id === 'zip-video';
   const input = hash(
     JSON.stringify([
       spec,
-      boundedSlices ? 'native-bounded-slices' : 'generated',
+      id === 'zip-video' || id === 'zip-large' ? 'native-default' : 'generated',
       ...expected.map((m) => [m.filename, hash(m.bytes)]),
     ])
   );
@@ -63,15 +62,6 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
         JSON.stringify(spec) +
         ').map(m=>({...m,blob:new Blob([m.bytes])}));void 0'
     );
-  }
-  if (boundedSlices) {
-    // Select the existing bounded slice path before any reads, on both
-    // arms. Leave Blob.prototype and all native byte operations intact.
-    await page.evaluate(() => {
-      for (const { blob } of window.members) {
-        Object.defineProperty(blob, 'stream', { value: undefined });
-      }
-    });
   }
   return { input, crc, expected, errors };
 }
