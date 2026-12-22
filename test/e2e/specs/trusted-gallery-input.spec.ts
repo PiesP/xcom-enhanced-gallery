@@ -53,6 +53,42 @@ test.beforeAll(async () => {
   }
 });
 
+for (const phase of ['extension startup', 'userscript'] as const) {
+  for (const input of ['click', 'Enter'] as const) {
+    test(`preserves quote navigation beside a video on ${input} during ${phase}`, async ({
+      page,
+    }) => {
+      await page.route('https://x.com/**', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: `<article data-testid="tweet">
+          <div data-testid="videoPlayer"><video src="blob:https://x.com/playing"></video></div>
+          <a href="/author/status/333/quotes"><span>View quotes</span></a>
+        </article>`,
+        })
+      );
+      await page.goto('https://x.com/author/status/333');
+      if (phase === 'extension startup') {
+        await page.addScriptTag({ content: earlyInputBundle });
+        await page.evaluate(() => {
+          window.__xegEarlyInputObserver = window.__xegEarlyInputFixture.observeEarlyClicks();
+        });
+      } else {
+        await installGMMock(page);
+        await injectDevUserscript(page);
+        await waitForGalleryApp(page);
+      }
+      if (input === 'click') {
+        await page.locator('a span').click();
+      } else {
+        await page.locator('a').press('Enter');
+      }
+
+      await expect(page).toHaveURL('https://x.com/author/status/333/quotes');
+    });
+  }
+}
+
 test('retains the latest genuine early media click and rejects stale targets', async ({ page }) => {
   await page.route('https://x.com/**', (route) =>
     route.fulfill({

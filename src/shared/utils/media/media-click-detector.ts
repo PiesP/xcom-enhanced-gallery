@@ -22,6 +22,7 @@ import { getMediaClickTarget } from '@shared/utils/media/media-click-target';
 import {
   extractMediaUrlFromElement,
   findMediaElementInDOM,
+  findOwnedVideoInNearestPlayer,
 } from '@shared/utils/media/media-element-utils';
 import { findNativeVideoControlMedia } from '@shared/utils/media/native-video-control';
 import { isHostMatching, TWITTER_HOSTS, tryParseUrl } from '@shared/utils/url/host';
@@ -232,6 +233,15 @@ export function isProcessableMedia(target: Element | null, event?: MouseEvent): 
   }
 
   const mediaElement = findMediaElementInDOM(htmlTarget);
+  // Generic ancestor search can reach a sibling video from a quote link or post text.
+  // Require a direct hit or the same player's overlay before the container fallback.
+  if (
+    mediaElement instanceof HTMLVideoElement &&
+    htmlTarget !== mediaElement &&
+    findOwnedVideoInNearestPlayer(htmlTarget)?.video !== mediaElement
+  ) {
+    return false;
+  }
   if (mediaElement) {
     const url = extractMediaUrlFromElement(mediaElement);
     if (url && (url.startsWith('blob:') || isValidMediaUrl(url))) {
