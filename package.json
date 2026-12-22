@@ -84,7 +84,7 @@
     "acorn": "8.19.2",
     "acorn-walk": "8.3.5",
     "addons-linter": "10.18.0",
-    "parse5": "8.1.1",
+    "parse5": "catalog:",
     "playwright": "1.66.1",
     "selenium-webdriver": "4.55.0",
     "vite": "catalog:",

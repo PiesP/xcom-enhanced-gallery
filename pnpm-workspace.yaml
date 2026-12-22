@@ -1,6 +1,11 @@
 overrides:
   vite@*: "catalog:"
   vitest@*: "catalog:"
+  # GHSA-wp8c-jm64-5g84. Retire each override when its importer accepts patched parse5.
+  babel-plugin-jsx-dom-expressions@0.40.14>parse5: "catalog:"
+  cheerio@1.2.0>parse5: "catalog:"
+  parse5-htmlparser2-tree-adapter@7.1.0>parse5: "catalog:"
+  parse5-parser-stream@7.1.2>parse5: "catalog:"
   cheerio-select@2.1.0>css-what: 8.1.0
   css-select@5.2.2>css-what: 8.1.0
 
@@ -25,6 +30,7 @@ trustPolicy: no-downgrade
 # Old transitive releases predate widespread provenance; scrutinize recent ones.
 trustPolicyIgnoreAfter: 525600
 catalog:
+  parse5: 8.1.1
   vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
   vitest: 5.1.2
   vite-plus: 1.11.1
