@@ -148,6 +148,58 @@ describe('unmarked video and icon click routing', () => {
     expect(getMediaClickTarget(event)).toBeNull();
   });
 
+  it.each(['block-all', 'block-controls-only', 'allow-all'] as const)(
+    'leaves quote navigation and post text beside a video native in %s',
+    (mode) => {
+      setMode(mode);
+      document.body.innerHTML = `<article>
+        <div data-testid="videoPlayer"><video src="blob:https://x.com/playing"></video></div>
+        <a id="quotes" href="/author/status/333/quotes"><span>View quotes</span><svg><path/></svg></a>
+        <a href="/author/status/333/analytics">Analytics</a>
+        <a href="/author/status/333"><time>Post</time></a>
+        <div role="link">View quotes</div>
+        <p>Post text</p>
+      </article>`;
+      for (const selector of [
+        '#quotes',
+        '#quotes span',
+        'path',
+        'a[href$="/analytics"]',
+        'time',
+        '[role="link"]',
+        'p',
+      ]) {
+        const routed = click(requireElement(selector));
+        expect(routed.productDefaultPrevented, selector).toBe(false);
+        expect(routed.nativeClick, selector).toHaveBeenCalledOnce();
+        expect(routed.onMediaClick, selector).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each(['block-all', 'block-controls-only', 'allow-all'] as const)(
+    'routes a dedicated link wrapping one video by mode in %s',
+    (mode) => {
+      setMode(mode);
+      document.body.innerHTML = `<article>
+        <a href="/author/status/333/video/1">
+          <div data-testid="videoPlayer"><video src="blob:https://x.com/playing"></video></div>
+        </a>
+      </article>`;
+      const link = requireElement('a');
+      const routed = click(link);
+      expect(routed.productDefaultPrevented).toBe(mode !== 'block-all');
+      expect(routed.onMediaClick).toHaveBeenCalledTimes(mode === 'block-all' ? 0 : 1);
+      expect(routed.nativeClick).toHaveBeenCalledTimes(mode === 'block-all' ? 1 : 0);
+
+      link.setAttribute('href', '/author/status/333/quotes');
+      expect(click(link).nativeClick).toHaveBeenCalledOnce();
+      link.setAttribute('href', '/author/status/333/video/1');
+      link.append(document.createElement('video'));
+      expect(click(link).nativeClick).toHaveBeenCalledOnce();
+    }
+  );
+
   it('keeps a direct unmarked video native in block-all without classifying sibling media or links', () => {
     setMode('block-all');
     document.body.innerHTML = `<article><a href="/author/status/333"><time>Post</time></a>

@@ -22,6 +22,7 @@ import { getMediaClickTarget } from '@shared/utils/media/media-click-target';
 import {
   extractMediaUrlFromElement,
   findMediaElementInDOM,
+  findOwnedVideoInNearestPlayer,
 } from '@shared/utils/media/media-element-utils';
 import { findNativeVideoControlMedia } from '@shared/utils/media/native-video-control';
 import { isHostMatching, TWITTER_HOSTS, tryParseUrl } from '@shared/utils/url/host';
@@ -46,6 +47,7 @@ const INTERACTIVE_SELECTOR = [
 
 const STATUS_MEDIA_RE = /\/status\/\d+|\/photo\/\d+|\/video\/\d+/iu;
 const STATUS_PHOTO_RE = /^\/[^/]+\/status\/\d+\/photo\/\d+\/?$/iu;
+const STATUS_VIDEO_RE = /^\/[^/]+\/status\/\d+\/video\/\d+\/?$/iu;
 const isNativeVideoTrigger = (target: HTMLElement, mode: string): boolean =>
   (mode === 'allow-all' ||
     (mode === 'block-controls-only' && target.matches(X_WEB_VIDEO_SURFACE))) &&
@@ -80,6 +82,24 @@ function closestSafe(element: HTMLElement | null, selector: string): Element | n
   } catch {
     return null;
   }
+}
+
+function isVideoHit(target: HTMLElement, video: HTMLVideoElement): boolean {
+  if (target === video) {
+    return true;
+  }
+  // Keyboard activation targets the enclosing media link, outside the player.
+  if (target instanceof HTMLAnchorElement) {
+    const href = tryParseUrl(target.getAttribute('href'));
+    return (
+      !!href &&
+      isHostMatching(href, TWITTER_HOSTS) &&
+      STATUS_VIDEO_RE.test(href.pathname) &&
+      target.contains(video) &&
+      target.querySelectorAll('video').length === 1
+    );
+  }
+  return findOwnedVideoInNearestPlayer(target)?.video === video;
 }
 
 function isPhotoHit(target: HTMLElement, image: HTMLImageElement, event?: MouseEvent): boolean {
@@ -232,6 +252,13 @@ export function isProcessableMedia(target: Element | null, event?: MouseEvent): 
   }
 
   const mediaElement = findMediaElementInDOM(htmlTarget);
+  // Generic ancestor search can reach a sibling video from a quote link or post text.
+  if (
+    mediaElement instanceof HTMLVideoElement &&
+    (videoMode === 'block-all' || !isVideoHit(htmlTarget, mediaElement))
+  ) {
+    return false;
+  }
   if (mediaElement) {
     const url = extractMediaUrlFromElement(mediaElement);
     if (url && (url.startsWith('blob:') || isValidMediaUrl(url))) {
