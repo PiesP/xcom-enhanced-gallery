@@ -177,6 +177,29 @@ describe('unmarked video and icon click routing', () => {
     }
   );
 
+  it.each(['block-all', 'block-controls-only', 'allow-all'] as const)(
+    'routes a dedicated link wrapping one video by mode in %s',
+    (mode) => {
+      setMode(mode);
+      document.body.innerHTML = `<article>
+        <a href="/author/status/333/video/1">
+          <div data-testid="videoPlayer"><video src="blob:https://x.com/playing"></video></div>
+        </a>
+      </article>`;
+      const link = requireElement('a');
+      const routed = click(link);
+      expect(routed.productDefaultPrevented).toBe(mode !== 'block-all');
+      expect(routed.onMediaClick).toHaveBeenCalledTimes(mode === 'block-all' ? 0 : 1);
+      expect(routed.nativeClick).toHaveBeenCalledTimes(mode === 'block-all' ? 1 : 0);
+
+      link.setAttribute('href', '/author/status/333/quotes');
+      expect(click(link).nativeClick).toHaveBeenCalledOnce();
+      link.setAttribute('href', '/author/status/333/video/1');
+      link.append(document.createElement('video'));
+      expect(click(link).nativeClick).toHaveBeenCalledOnce();
+    }
+  );
+
   it('keeps a direct unmarked video native in block-all without classifying sibling media or links', () => {
     setMode('block-all');
     document.body.innerHTML = `<article><a href="/author/status/333"><time>Post</time></a>
