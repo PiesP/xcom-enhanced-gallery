@@ -1,5 +1,15 @@
 # Contributing
 
+## Contribution policy
+
+External bug reports and feature requests are welcome through GitHub Issues.
+External pull requests are not accepted. Implementation, documentation,
+maintenance, and release decisions belong to the maintainer and authorized
+automation. Describe the problem and desired behavior, not a patch.
+Report vulnerabilities privately under the repository's security policy.
+Reports do not guarantee implementation, individual support, or a timeline.
+This policy does not restrict rights granted by the applicable license.
+
 Thanks for improving **X.com Enhanced Gallery**. Source, comments, commit
 messages, and issue content should be written in English. Supported root README
 translations may be written in Korean or Japanese when they remain aligned with
@@ -535,7 +545,7 @@ Review its source/artifact links alongside the generated notes from
 `scripts/release/prepare.ts`. Coverage claims require fresh author input for
 each version; the preparation script does not infer or inherit them.
 
-## Pull requests
+## Internal pull requests
 
 Keep changes focused and describe what changed, why it changed, and how it was
 validated. Update README or CHANGELOG content when user-visible behavior or
@@ -543,5 +553,5 @@ release notes change. The required `pr-gate/build` check validates a packaged
 Firefox ZIP from the routed production build and the checked-out source.
 See the [Firefox artifact validation reference](./docs/firefox-artifact-validation.md).
 
-By contributing, you agree that your changes are licensed under the
+Maintainer-controlled changes remain subject to the
 [project license](./LICENSE).
