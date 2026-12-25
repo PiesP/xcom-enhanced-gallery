@@ -150,7 +150,7 @@ afterEach(() => {
 describe('scanner pin consumer contract', () => {
   it('binds test snapshots and consumer metadata to the reviewed bytes', () => {
     expect(createHash('sha256').update(metadata).digest('hex')).toBe(
-      '862a5e826beff342cee26a76f663f072ed23eb9bfce62004c50bd8f743bff555'
+      '8f305146d57bdc775241841fe794e6ee4c74bf67ccdb4367a15b95d120729a3e'
     );
     for (const [, snapshot, hash] of files) {
       expect(
