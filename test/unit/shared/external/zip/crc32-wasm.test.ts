@@ -43,12 +43,12 @@ it.each(['native', 'blocked', 'trap'] as const)(
           );
           this.exports = {
             ...api,
-            crc_update: (crc: number) => {
+            crc_update: (crc: number, len: number) => {
               calls();
               if (mode === 'trap' && calls.mock.calls.length === 2) {
                 throw new Error('trap');
               }
-              return (api.crc_update as (crc: number) => number)(crc);
+              return (api.crc_update as (crc: number, len: number) => number)(crc, len);
             },
           };
         }
@@ -63,15 +63,22 @@ it.each(['native', 'blocked', 'trap'] as const)(
     const small = bytes.subarray(1, 73);
     await writer.addFile('small', small);
     expect(compile).not.toHaveBeenCalled();
+    const medium = bytes.subarray(3, 3 + 64 * 1024 + 13);
+    await writer.addFile('medium', medium);
+    expect(compile).toHaveBeenCalledOnce();
+    if (mode !== 'blocked') {
+      expect(scratch?.every((byte) => byte === 0)).toBe(true);
+    }
     const body = bytes.subarray(7);
     await writer.addFile('large', body);
     expect(compile).toHaveBeenCalledOnce();
-    expect(calls).toHaveBeenCalledTimes(mode === 'blocked' ? 0 : mode === 'trap' ? 2 : 3);
+    expect(calls).toHaveBeenCalledTimes(mode === 'blocked' ? 0 : mode === 'trap' ? 2 : 4);
     if (mode !== 'blocked') {
       expect(scratch?.every((byte) => byte === 0)).toBe(true);
     }
     verifyStoredZip(Buffer.from(await new Blob(writer.finalize()).arrayBuffer()), [
       { filename: 'small', bytes: Buffer.from(small) },
+      { filename: 'medium', bytes: Buffer.from(medium) },
       { filename: 'large', bytes: Buffer.from(body) },
     ]);
   }

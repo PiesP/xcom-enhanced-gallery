@@ -14,6 +14,8 @@ import {
 
 const textEncoder = new TextEncoder();
 export const CRC32_CHUNK_SIZE = 1024 * 1024;
+const CRC32_WASM_MIN_BYTES = 64 * 1024;
+const CRC32_JS32_MIN_BYTES = 16 * 1024;
 
 let crc32Table: Uint32Array | null = null;
 
@@ -150,10 +152,24 @@ function getCRC32Slices(base: Uint32Array): Uint32Array {
   return slices;
 }
 
-type StripeKernel = { scratch: Uint8Array; update: (crc: number) => number };
+type StripeKernel = { scratch: Uint8Array; update: (crc: number, len: number) => number };
 let stripeKernel: StripeKernel | null | undefined;
+let stripeDirtyEnd = 0;
+let lastUpdateUsedWasm = false;
 
-function wasmStripe(initial: number, bytes: Uint8Array, start: number): number | undefined {
+function clearWasmScratch(): void {
+  if (stripeKernel && stripeDirtyEnd > 0) {
+    stripeKernel.scratch.fill(0, 0, stripeDirtyEnd);
+    stripeDirtyEnd = 0;
+  }
+}
+
+function wasmStripe(
+  initial: number,
+  bytes: Uint8Array,
+  start: number,
+  length: number
+): number | undefined {
   if (stripeKernel === null) {
     return undefined;
   }
@@ -165,7 +181,7 @@ function wasmStripe(initial: number, bytes: Uint8Array, start: number): number |
       const api = instance.exports as {
         memory: WebAssembly.Memory;
         scratch_ptr: () => number;
-        crc_update: (crc: number) => number;
+        crc_update: (crc: number, len: number) => number;
       };
       stripeKernel = {
         scratch: new Uint8Array(api.memory.buffer, api.scratch_ptr(), CRC32_CHUNK_SIZE),
@@ -173,17 +189,14 @@ function wasmStripe(initial: number, bytes: Uint8Array, start: number): number |
       };
     }
     // Stage and consume synchronously before another reader can reuse scratch.
-    stripeKernel.scratch.set(
-      new Uint8Array(bytes.buffer, bytes.byteOffset + start, CRC32_CHUNK_SIZE)
-    );
-    try {
-      return stripeKernel.update(initial);
-    } finally {
-      // The instance outlives a download. Do not retain the last media stripe.
-      stripeKernel.scratch.fill(0);
+    stripeKernel.scratch.set(new Uint8Array(bytes.buffer, bytes.byteOffset + start, length));
+    if (length > stripeDirtyEnd) {
+      stripeDirtyEnd = length;
     }
+    return stripeKernel.update(initial, length);
   } catch {
-    // A blocked compile or trap leaves the original bytes and CRC untouched.
+    // Clear any staged bytes immediately on trap/error before disabling WASM.
+    clearWasmScratch();
     stripeKernel = null;
     return undefined;
   }
@@ -196,15 +209,25 @@ function updateCRC32(
   end: number,
   table: Uint32Array
 ): number {
+  if (typeof __CRC32_WASM__ !== 'undefined' && __CRC32_WASM__) {
+    lastUpdateUsedWasm = false;
+  }
   let crc = initial;
   let i = start;
-  if (typeof __CRC32_WASM__ !== 'undefined' && __CRC32_WASM__ && end - start === CRC32_CHUNK_SIZE) {
-    const result = wasmStripe(initial, bytes, start);
+  const length = end - start;
+  if (
+    typeof __CRC32_WASM__ !== 'undefined' &&
+    __CRC32_WASM__ &&
+    length >= CRC32_WASM_MIN_BYTES &&
+    length <= CRC32_CHUNK_SIZE
+  ) {
+    const result = wasmStripe(initial, bytes, start, length);
     if (result !== undefined) {
+      lastUpdateUsedWasm = true;
       return result;
     }
   }
-  if (end - start >= CRC32_CHUNK_SIZE) {
+  if (length >= CRC32_JS32_MIN_BYTES) {
     const slices = getCRC32Slices(table);
     // One synchronous read only. Respect the subview offset, and never
     // retain a view across a yield, BYOB transfer or resize.
@@ -292,6 +315,7 @@ async function calculateStreamCRC32(
 
   let crc = 0xffffffff;
   let complete = false;
+  let usedWasm = false;
   try {
     let scratch = new ArrayBuffer(CRC32_CHUNK_SIZE);
     let consumed = 0;
@@ -308,6 +332,9 @@ async function calculateStreamCRC32(
         throw new RangeError('ZIP member stream returned an unexpected byte count');
       }
       crc = updateCRC32(crc, value, 0, value.byteLength, table);
+      if (typeof __CRC32_WASM__ !== 'undefined' && __CRC32_WASM__ && lastUpdateUsedWasm) {
+        usedWasm = true;
+      }
       consumed += value.byteLength;
       scratch = value.buffer;
       if (consumed === nextYield && consumed < size) {
@@ -327,6 +354,9 @@ async function calculateStreamCRC32(
     complete = true;
     return (crc ^ 0xffffffff) >>> 0;
   } finally {
+    if (typeof __CRC32_WASM__ !== 'undefined' && __CRC32_WASM__ && usedWasm) {
+      clearWasmScratch();
+    }
     signal?.removeEventListener('abort', cancel);
     if (!complete) {
       cancel();
@@ -360,34 +390,44 @@ async function calculateCRC32(
   }
   let crc = 0xffffffff;
   let consumed = 0;
-  while (consumed < data.byteLength) {
-    const start = consumed;
-    signal?.throwIfAborted();
-    const end = Math.min(start + CRC32_CHUNK_SIZE, data.byteLength);
-    if (ArrayBuffer.isView(data)) {
-      crc = updateCRC32(crc, data, start, end, table);
-    } else {
-      const bytes = await data.read(start, end);
+  let usedWasm = false;
+  try {
+    while (consumed < data.byteLength) {
+      const start = consumed;
       signal?.throwIfAborted();
-      crc = updateCRC32(crc, bytes, 0, bytes.length, table);
-    }
-    consumed = end;
-    const beforeYield = data.byteLength;
-    if (end < beforeYield) {
-      await schedulerYield();
-      signal?.throwIfAborted();
-      if (data.byteLength !== beforeYield) {
-        ensureCapacity(data.byteLength);
-        if (data.byteLength < consumed) {
-          // A truncated prefix no longer has the accumulated checksum. Re-read the live
-          // bytes in cooperative stripes without retaining checkpoints for fixed inputs.
-          consumed = 0;
-          crc = 0xffffffff;
+      const end = Math.min(start + CRC32_CHUNK_SIZE, data.byteLength);
+      if (ArrayBuffer.isView(data)) {
+        crc = updateCRC32(crc, data, start, end, table);
+      } else {
+        const bytes = await data.read(start, end);
+        signal?.throwIfAborted();
+        crc = updateCRC32(crc, bytes, 0, bytes.length, table);
+      }
+      if (typeof __CRC32_WASM__ !== 'undefined' && __CRC32_WASM__ && lastUpdateUsedWasm) {
+        usedWasm = true;
+      }
+      consumed = end;
+      const beforeYield = data.byteLength;
+      if (end < beforeYield) {
+        await schedulerYield();
+        signal?.throwIfAborted();
+        if (data.byteLength !== beforeYield) {
+          ensureCapacity(data.byteLength);
+          if (data.byteLength < consumed) {
+            // A truncated prefix no longer has the accumulated checksum. Re-read the live
+            // bytes in cooperative stripes without retaining checkpoints for fixed inputs.
+            consumed = 0;
+            crc = 0xffffffff;
+          }
         }
       }
     }
+    return { crc32: (crc ^ 0xffffffff) >>> 0, size: consumed };
+  } finally {
+    if (typeof __CRC32_WASM__ !== 'undefined' && __CRC32_WASM__ && usedWasm) {
+      clearWasmScratch();
+    }
   }
-  return { crc32: (crc ^ 0xffffffff) >>> 0, size: consumed };
 }
 
 const ZIP_CONST = {
