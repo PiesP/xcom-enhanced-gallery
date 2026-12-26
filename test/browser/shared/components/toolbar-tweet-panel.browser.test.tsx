@@ -2,6 +2,7 @@
 // Copyright (c) 2026 PiesP
 
 import { ToolbarView } from '@shared/components/ui/Toolbar/ToolbarView';
+import { TweetTextPanel } from '@shared/components/ui/Toolbar/TweetTextPanel';
 import type { MediaInfo } from '@shared/types/media.types';
 import {
   handleKeyboardEvent,
@@ -87,6 +88,34 @@ afterEach(() => {
 });
 
 describe('expanded post-text panel attribution', () => {
+  it.each([
+    ['ar', 'rtl', 'See #north (https://example.com/a)!', 'ltr'],
+    ['en', 'ltr', 'https://example.com/a مرحبًا (#شمال)!', 'rtl'],
+  ] as const)('isolates post text and URLs in the %s gallery', (language, dir, text, postDir) => {
+    const root = document.createElement('div');
+    root.lang = language;
+    root.dir = dir;
+    document.body.append(root);
+
+    const tweetUrl = 'https://x.com/author/status/123';
+    dispose = render(
+      () => <TweetTextPanel tweetText={undefined} tweetTextContent={text} tweetUrl={tweetUrl} />,
+      root
+    );
+
+    const postLink = root.querySelector<HTMLAnchorElement>('a[href="https://example.com/a"]')!;
+    const post = postLink.parentElement!;
+    const sourceLink = root.querySelector<HTMLAnchorElement>(`a[href="${tweetUrl}"]`)!;
+    const sourceValue = sourceLink.querySelector('bdi')!;
+
+    expect(getComputedStyle(post).direction).toBe(postDir);
+    expect(post.textContent).toBe(text);
+    expect(getComputedStyle(postLink.querySelector('bdi')!).direction).toBe('ltr');
+    expect(getComputedStyle(sourceValue).direction).toBe('ltr');
+    expect(sourceValue.textContent).toBe('x.com/author/status/123');
+    expect(sourceLink.getAttribute('aria-label')).toBe('x.com/author/status/123');
+  });
+
   it('follows button, keyboard, and scroll focus changes across owners without remounting', () => {
     openGallery(items, 0);
     const root = document.createElement('div');

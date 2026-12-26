@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 export const LINTER_VERSION = '10.18.0';
-// Reviewed against the 47 browser-parsed stock templates. This binds every
+// Reviewed against the 48 browser-parsed stock templates. This binds every
 // descriptor, its import/clone mode and its multiplicity in the final IIFE.
 export const NATIVE_TEMPLATE_CORPUS =
-  'ad581fcb4c40a91bc3272e3e094cefe17f3b92492e79bbc7572ef4c01a9c477b';
+  '560b2ad10e08903a652c1169ec3fcbfdd8a073b5d467a12289ba27a7e0eb5ecb';
 export const FINAL_FIREFOX_ZIP = 'release-bundle/release/xcom-enhanced-gallery-firefox.zip';
 
 const STATIC_HTML_FLOW =

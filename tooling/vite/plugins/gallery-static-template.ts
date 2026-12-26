@@ -16,7 +16,7 @@ const htmlNames = new Set(
 );
 const svgNames = new Set('circle foreignObject g path svg'.split(' '));
 const attributeNames = new Set(
-  'autocomplete class controls decoding fill id popover rel required role stroke stroke-linecap stroke-linejoin stroke-width tabindex target type viewBox xmlns xml:lang'.split(
+  'autocomplete class controls decoding dir fill id popover rel required role stroke stroke-linecap stroke-linejoin stroke-width tabindex target type viewBox xmlns xml:lang'.split(
     ' '
   )
 );

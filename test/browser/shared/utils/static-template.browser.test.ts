@@ -22,6 +22,7 @@ describe('compiled static templates', () => {
     '<table><tr><td>first<td>next',
     '<select><option>A<option>B',
     '<template><p>first &amp; second<!--boundary--></p></template>',
+    '<div dir="auto"><bdi dir="ltr">https://example.com/</bdi> مرحبًا</div>',
     '<svg><foreignObject><div xml:lang="en">nested</div></foreignObject></svg>',
     '<svg><g xml:lang="ja"><path></path></g></svg>',
   ])('matches the native fragment parser on first and repeated clones of %s', (markup) => {
