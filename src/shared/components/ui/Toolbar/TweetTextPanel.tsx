@@ -158,7 +158,7 @@ const renderTweetTokens = (
           : token.value;
       return (
         <a href={token.href} target="_blank" rel="noopener noreferrer" aria-label={label}>
-          {token.value}
+          {token.type === 'url' ? <bdi dir="ltr">{token.value}</bdi> : token.value}
         </a>
       );
     }
@@ -186,7 +186,9 @@ function TweetUrlLink(props: {
       >
         <LucideIcon name="external-link" size={14} class={styles.tweetUrlIcon} />
         <span class={styles.tweetUrlLabel}>{t('tb.twUrl')}</span>
-        <span class={styles.tweetUrlValue}>{props.label}</span>
+        <bdi class={styles.tweetUrlValue} dir="ltr">
+          {props.label}
+        </bdi>
       </a>
     </div>
   );
@@ -216,7 +218,7 @@ export function TweetTextPanel(props: TweetTextPanelProps): JSXElement {
           )}
         </Show>
         {safeTweetUrl() && tokens().length > 0 && <div class={styles.tweetUrlDivider} />}
-        <span>{renderTweetTokens(tokens(), translate)}</span>
+        <div dir="auto">{renderTweetTokens(tokens(), translate)}</div>
       </div>
     </div>
   );
