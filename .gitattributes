@@ -18,6 +18,7 @@
 *.css text eol=lf
 *.html text eol=lf
 *.md text eol=lf
+patches/*.patch text eol=lf
 
 # Binary
 *.png binary
