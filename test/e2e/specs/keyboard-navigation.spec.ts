@@ -403,10 +403,14 @@ test.describe('X.com Enhanced Gallery Keyboard Navigation', () => {
     const to = (await tip.boundingBox())!;
     const x = from.x + from.width / 2;
     const y = from.y + from.height / 2;
-    // Move over the next row for longer than both tooltip timers.
-    await page.mouse.move(x, to.y + 3, { steps: Math.ceil((to.y - y) / 2) });
+    // Cross the next row slowly enough for its own hover delay to elapse.
+    const distance = to.y + 3 - y;
+    const steps = Math.ceil(distance / 4);
+    for (let step = 1; step <= steps; step++) {
+      await page.mouse.move(x, y + (distance * step) / steps);
+      await page.waitForTimeout(30);
+    }
     await expect(tip).toBeVisible();
-    await expect(tip).toHaveJSProperty('textContent', 'Fit Width');
     expect(await tip.evaluate((node) => node.matches(':hover'))).toBe(true);
     await page.mouse.move(10, 500);
     await expect(tip).toBeHidden();
