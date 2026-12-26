@@ -16627,10 +16627,14 @@ async function experienceControlGeometry(toolbar: Locator) {
           rect.left + rect.width / 2,
           rect.top + rect.height / 2
         );
+        const tooltip = hit?.closest('[role="tooltip"]');
         return {
           label: button.getAttribute('aria-label'),
           rect: rect.toJSON(),
           hit: Boolean(hit && button.contains(hit)),
+          hitTag: hit?.localName ?? null,
+          hitRole: hit?.getAttribute('role') ?? null,
+          hitLabel: hit?.getAttribute('aria-label') ?? tooltip?.textContent ?? null,
           withinViewport:
             rect.left >= 0 &&
             rect.top >= 0 &&
@@ -19081,11 +19085,11 @@ async function runGalleryExperienceProbe({
             await page.screenshot({
               path: join(output, screenshot),
             });
+            cases.push({ shape: EXPERIENCE_IMAGES[index]?.label, fit, controls, screenshot });
             assert(
               controls.controls.every(isOperable44CssPxControl),
               `${EXPERIENCE_IMAGES[index]?.label}: narrow toolbar control is clipped or blocked`
             );
-            cases.push({ shape: EXPERIENCE_IMAGES[index]?.label, fit, controls, screenshot });
           }
         }
       }
@@ -19122,18 +19126,19 @@ async function runGalleryExperienceProbe({
         return { before, after: element.scrollTop, overflow: getComputedStyle(element).overflowY };
       });
       const boundedVariants: unknown[] = [];
+      partial.boundedVariants = boundedVariants;
       for (const theme of ['dark', 'light'] as const) {
         await settingsPanel.locator('#settings-theme-select').selectOption(theme);
         assert.equal(await gallery.getAttribute('data-theme'), theme);
         const controls = await experienceControlGeometry(toolbar);
-        assert(controls.controls.every(({ hit, withinViewport }) => hit && withinViewport));
         boundedVariants.push({ theme, controls });
+        assert(controls.controls.every(({ hit, withinViewport }) => hit && withinViewport));
       }
       for (const language of ['ko', 'ar'] as const) {
         await settingsPanel.locator('#settings-language-select').selectOption(language);
         const controls = await experienceControlGeometry(toolbar);
-        assert(controls.controls.every(({ hit, withinViewport }) => hit && withinViewport));
         boundedVariants.push({ language, controls });
+        assert(controls.controls.every(({ hit, withinViewport }) => hit && withinViewport));
       }
       await settingsPanel.locator('#settings-language-select').selectOption('en');
       await settingsPanel.locator('#settings-theme-select').selectOption('auto');
@@ -19141,19 +19146,18 @@ async function runGalleryExperienceProbe({
       await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
       try {
         const controls = await experienceControlGeometry(toolbar);
-        assert(controls.controls.every(({ hit, withinViewport }) => hit && withinViewport));
         boundedVariants.push({ forcedColors: true, reducedMotion: true, controls });
+        assert(controls.controls.every(({ hit, withinViewport }) => hit && withinViewport));
       } finally {
         await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
       }
-      partial.boundedVariants = boundedVariants;
       await page.setViewportSize({ width: 401, height: 360 });
       const shortViewport = await experienceControlGeometry(toolbar);
+      partial.shortViewport = shortViewport;
       assert(
         shortViewport.controls.every(isOperable44CssPxControl),
         'Short 401x360 viewport clipped a toolbar action'
       );
-      partial.shortViewport = shortViewport;
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.waitForFunction(() => {
         const toolbar = document.querySelector<HTMLElement>('[data-gallery-element="toolbar"]');
@@ -19273,6 +19277,8 @@ async function runGalleryExperienceProbe({
       };
     });
     await phase('x07-panel-ownership', async (partial) => {
+      // The preceding phase can fail before restoring the desktop viewport.
+      await page.setViewportSize({ width: 1280, height: 800 });
       await page.goto(PANEL_OWNERSHIP_FIXTURE_URL);
       await page.locator('html[data-xeg-gallery-ready="true"]').waitFor({ state: 'attached' });
       await page.locator('[data-testid="tweetPhoto"] img').first().click();
