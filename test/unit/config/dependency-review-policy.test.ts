@@ -20,6 +20,17 @@ describe('dependency review policy', () => {
     expect(resolvedDependency('@axe-core/playwright', 'playwright-core')).toBe(directCore);
   });
 
+  it('finds scripts through the Firefox linter’s HTML selector adapter', () => {
+    const fromLinter = createRequire(
+      realpathSync(join(root, 'node_modules/addons-linter/package.json'))
+    );
+    const { load } = fromLinter('cheerio') as {
+      load(html: string): (selector: string) => { attr(name: string): string | undefined };
+    };
+    const select = load('<main><script src="entry.js"></script></main>');
+    expect(select('main script[src]').attr('src')).toBe('entry.js');
+  });
+
   it('keeps npm and GitHub Actions updates assigned to the maintainer', () => {
     const updates = dependabot.split(/^ {2}- package-ecosystem: /m).slice(1);
     expect(updates).toHaveLength(2);
