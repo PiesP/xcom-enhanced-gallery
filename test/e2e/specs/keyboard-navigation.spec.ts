@@ -389,6 +389,29 @@ test.describe('X.com Enhanced Gallery Keyboard Navigation', () => {
     }
   });
 
+  test('the pointer can cross a wrapped toolbar row to reach the fit tooltip', async ({ page }) => {
+    await page.setViewportSize({ width: 401, height: 592 });
+    await useStableGalleryImages(page);
+    await setupGalleryPage(page);
+    await openGallery(page, 3, { width: 300, height: 900 });
+    const toolbar = page.locator('[data-gallery-element="toolbar"]');
+    const fit = toolbar.getByRole('button', { name: 'Fit Width', exact: true });
+    const tip = toolbar.getByRole('tooltip', { name: 'Fit Width', exact: true });
+    await fit.hover();
+    await expect(tip).toBeVisible();
+    const from = (await fit.boundingBox())!;
+    const to = (await tip.boundingBox())!;
+    const x = from.x + from.width / 2;
+    const y = from.y + from.height / 2;
+    // Move over the next row for longer than both tooltip timers.
+    await page.mouse.move(x, to.y + 3, { steps: Math.ceil((to.y - y) / 2) });
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveJSProperty('textContent', 'Fit Width');
+    expect(await tip.evaluate((node) => node.matches(':hover'))).toBe(true);
+    await page.mouse.move(10, 500);
+    await expect(tip).toBeHidden();
+  });
+
   test('navigation commands return to the displayed item after manual scrolling', async ({
     page,
   }) => {
