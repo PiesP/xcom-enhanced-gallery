@@ -141,5 +141,18 @@ describe('media-url-utils (pure functions)', () => {
         'image:example.invalid/media/relative.jpg'
       );
     });
+
+    it('preserves a hostless source identity and its attachment owner', () => {
+      expect(
+        getMediaDedupKey(
+          makeMedia({
+            url: 'blob:opaque-reference',
+            type: 'video',
+            tweetId: '12',
+            attachmentOrdinal: 1,
+          })
+        )
+      ).toBe('video:tweet:12:attachment:1:blob:opaque-reference');
+    });
   });
 });

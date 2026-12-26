@@ -69,27 +69,18 @@ export function getMediaDedupKey(media: MediaInfo): string | null {
       : ordinalPrefix;
   const prefix = `${typePrefix}${ownerPrefix}${entityPrefix}`;
 
-  const photo = media.type === 'image' ? getCanonicalPhotoIdentity(urlCandidate) : null;
-  if (photo) {
-    const key = `${prefix}${photo}`;
-    dedupKeyCache.set(media, key);
-    return key;
-  }
-
-  const parsed = tryParseUrl(urlCandidate, 'https://example.invalid');
-  if (parsed) {
-    const host = parsed.hostname;
-    const path = parsed.pathname;
-    const format = parsed.searchParams.get('format');
-    if (host && path) {
-      const key = `${prefix}${host}${path}${format ? `?format=${format}` : ''}`;
-      dedupKeyCache.set(media, key);
-      return key;
+  let identity = media.type === 'image' ? getCanonicalPhotoIdentity(urlCandidate) : null;
+  if (!identity) {
+    const parsed = tryParseUrl(urlCandidate, 'https://example.invalid');
+    if (parsed?.hostname && parsed.pathname) {
+      const format = parsed.searchParams.get('format');
+      identity = `${parsed.hostname}${parsed.pathname}${format ? `?format=${format}` : ''}`;
+    } else {
+      identity = extractFilenameFromUrl(urlCandidate) ?? urlCandidate;
     }
   }
 
-  const filename = extractFilenameFromUrl(urlCandidate);
-  const key = filename ? `${prefix}${filename}` : `${prefix}${urlCandidate}`;
+  const key = `${prefix}${identity}`;
   dedupKeyCache.set(media, key);
   return key;
 }
