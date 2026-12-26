@@ -20,8 +20,6 @@ import {
   removeDuplicateMediaItems,
 } from '@shared/utils/media/media-dimensions';
 
-const generateExtractionId = (): string => createPrefixedId('simp');
-
 function acceptsServerRetryGuidance(status: number | undefined): boolean {
   return (
     status === 408 ||
@@ -152,7 +150,7 @@ export class MediaExtractionService implements OwnedMediaExtractionSession {
     element: HTMLElement,
     options: MediaExtractionOptions = {}
   ): Promise<MediaExtractionResult> {
-    const extractionId = generateExtractionId();
+    const extractionId = createPrefixedId('simp');
     __DEV__ && logger.info(`[MediaExtractor] ${extractionId}: Extraction started`);
 
     // Check for cancellation before starting extraction
