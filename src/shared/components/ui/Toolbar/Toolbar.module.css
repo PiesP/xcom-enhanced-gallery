@@ -124,6 +124,7 @@
 
   /* Layout: provide a relative context for absolutely-positioned panels */
   position: fixed;
+  anchor-name: --xeg-toolbar-frame;
   top: max(1.25em, env(safe-area-inset-top)); /* 20px → 1.25em */
   left: 0;
   right: 0;
@@ -197,6 +198,12 @@
   inline-size: max-content;
   max-inline-size: 100%;
   min-inline-size: 0;
+}
+
+.toolbarControls [role='tooltip'] {
+  /* Keep anchored tips below every row while retaining the trigger's inline position. */
+  top: anchor(--xeg-toolbar-frame bottom);
+  position-try-fallbacks: flip-inline;
 }
 
 .toolbarGroup {

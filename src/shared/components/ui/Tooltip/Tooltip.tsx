@@ -7,6 +7,9 @@ import { createUniqueId, onCleanup, splitProps } from 'solid-js';
 import styles from './Tooltip.module.css';
 import type { TooltipProps } from './Tooltip.types';
 
+// A mouse can cross another trigger on its way to a tip below a wrapped toolbar.
+let crossingTooltip: HTMLElement | undefined;
+
 /** A manual popover remains in its gallery dialog's subtree and inherits its theme. */
 export function Tooltip(props: TooltipProps): JSXElement {
   const [local] = splitProps(props, [
@@ -31,7 +34,10 @@ export function Tooltip(props: TooltipProps): JSXElement {
   let anchorElement: HTMLElement | undefined;
   let previousAnchorName = '';
 
+  let stopTracking: (() => void) | undefined;
+
   const clearTimers = (): void => {
+    stopTracking?.();
     if (showTimer !== undefined) {
       clearTimeout(showTimer);
       showTimer = undefined;
@@ -106,12 +112,62 @@ export function Tooltip(props: TooltipProps): JSXElement {
     if (!element || tooltipRef.matches(':popover-open')) {
       return;
     }
-    showTimer = setTimeout(() => present(element), delay);
+    const presentWhenReady = (): void => {
+      if (delay > 0 && crossingTooltip && crossingTooltip.ownerDocument === element.ownerDocument) {
+        showTimer = setTimeout(presentWhenReady, TOOLTIP_HIDE_DELAY_MS);
+        return;
+      }
+      present(element);
+    };
+    showTimer = setTimeout(presentWhenReady, delay);
   };
 
   const hide = (): void => {
     clearTimers();
     hideTimer = setTimeout(dismiss, hideDelay);
+  };
+
+  const leaveTrigger = (event: MouseEvent): void => {
+    hide();
+    if (!anchorElement || !tooltipRef.matches(':popover-open')) {
+      return;
+    }
+    const tip = tooltipRef.getBoundingClientRect();
+    const button = anchorElement.getBoundingClientRect();
+    if (tip.top <= button.bottom || event.clientY < Math.floor(button.bottom)) {
+      return;
+    }
+
+    // Observe movement without placing a hit target over the intervening controls.
+    const doc = tooltipRef.ownerDocument;
+    let y = event.clientY;
+    const move = (next: MouseEvent): void => {
+      if (
+        next.clientY < y ||
+        next.clientY > tip.top ||
+        next.clientX < Math.min(button.left, tip.left) ||
+        next.clientX > Math.max(button.right, tip.right)
+      ) {
+        stopTracking?.();
+        return;
+      }
+      if (next.clientY > y) {
+        y = next.clientY;
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(dismiss, hideDelay);
+      }
+    };
+    crossingTooltip = tooltipRef;
+    doc.addEventListener('mousemove', move, true);
+    doc.addEventListener('mousedown', dismiss, true);
+    stopTracking = () => {
+      doc.removeEventListener('mousemove', move, true);
+      doc.removeEventListener('mousedown', dismiss, true);
+      if (crossingTooltip === tooltipRef) {
+        crossingTooltip = undefined;
+      }
+      stopTracking = undefined;
+    };
   };
 
   onCleanup(dismiss);
@@ -123,7 +179,7 @@ export function Tooltip(props: TooltipProps): JSXElement {
       }}
       class={styles.trigger}
       onMouseEnter={(event) => show(event)}
-      onMouseLeave={hide}
+      onMouseLeave={leaveTrigger}
       onFocusIn={(event) => show(event, 0)}
       onFocusOut={(event) => {
         if (!triggerRef.contains(event.relatedTarget as Node | null)) {
@@ -147,12 +203,7 @@ export function Tooltip(props: TooltipProps): JSXElement {
         class={styles.content}
         data-placement={local.placement ?? 'bottom'}
         style={{ 'position-anchor': anchorName, '--xeg-tooltip-offset': `${local.offset ?? 6}px` }}
-        onMouseEnter={() => {
-          if (hideTimer !== undefined) {
-            clearTimeout(hideTimer);
-            hideTimer = undefined;
-          }
-        }}
+        onMouseEnter={clearTimers}
         onMouseLeave={hide}
       >
         {local.content}

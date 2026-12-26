@@ -20,6 +20,7 @@
 
 import { existsSync } from 'node:fs';
 import { expect, type Page, type Route, test } from '@playwright/test';
+import { isOperable44CssPxControl } from '../../../validation/windows/control-geometry';
 import { DEV_USERSCRIPT_PATH, MOCK_GALLERY_HTML } from '../fixtures/artifacts';
 import { installGMMock } from '../fixtures/gm-mock';
 import { injectDevUserscript, waitForGalleryApp } from '../fixtures/userscript-harness';
@@ -350,6 +351,69 @@ test.describe('X.com Enhanced Gallery Keyboard Navigation', () => {
     await expect(originalFit).toBeFocused();
     await page.keyboard.press('ArrowLeft');
     await expect.poll(() => getIndex(page)).toBe(0);
+  });
+
+  test('a visible tooltip leaves each wrapped toolbar action operable', async ({ page }) => {
+    await page.setViewportSize({ width: 401, height: 592 });
+    await useStableGalleryImages(page);
+    await setupGalleryPage(page);
+    await openGallery(page, 3, { width: 300, height: 900 });
+
+    const toolbar = page.locator('[data-gallery-element="toolbar"]');
+    for (const name of ['Fit Width', 'Fit Height', 'Fit Window']) {
+      const fit = toolbar.getByRole('button', { name, exact: true });
+      await fit.click();
+      await expect(fit).toHaveAttribute('aria-pressed', 'true');
+      await expect(toolbar.getByRole('tooltip', { name, exact: true })).toBeVisible();
+
+      const controls = await toolbar.locator('button:enabled').evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const rect = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2
+          );
+          return {
+            label: button.getAttribute('aria-label'),
+            rect: rect.toJSON(),
+            hit: Boolean(hit && button.contains(hit)),
+            withinViewport:
+              rect.left >= 0 &&
+              rect.top >= 0 &&
+              rect.right <= innerWidth &&
+              rect.bottom <= innerHeight,
+          };
+        })
+      );
+      expect(controls.filter((control) => !isOperable44CssPxControl(control))).toEqual([]);
+    }
+  });
+
+  test('the pointer can cross a wrapped toolbar row to reach the fit tooltip', async ({ page }) => {
+    await page.setViewportSize({ width: 401, height: 592 });
+    await useStableGalleryImages(page);
+    await setupGalleryPage(page);
+    await openGallery(page, 3, { width: 300, height: 900 });
+    const toolbar = page.locator('[data-gallery-element="toolbar"]');
+    const fit = toolbar.getByRole('button', { name: 'Fit Width', exact: true });
+    const tip = toolbar.getByRole('tooltip', { name: 'Fit Width', exact: true });
+    await fit.hover();
+    await expect(tip).toBeVisible();
+    const from = (await fit.boundingBox())!;
+    const to = (await tip.boundingBox())!;
+    const x = from.x + from.width / 2;
+    const y = from.y + from.height / 2;
+    // Cross the next row slowly enough for its own hover delay to elapse.
+    const distance = to.y + 3 - y;
+    const steps = Math.ceil(distance / 4);
+    for (let step = 1; step <= steps; step++) {
+      await page.mouse.move(x, y + (distance * step) / steps);
+      await page.waitForTimeout(30);
+    }
+    await expect(tip).toBeVisible();
+    expect(await tip.evaluate((node) => node.matches(':hover'))).toBe(true);
+    await page.mouse.move(10, 500);
+    await expect(tip).toBeHidden();
   });
 
   test('navigation commands return to the displayed item after manual scrolling', async ({
