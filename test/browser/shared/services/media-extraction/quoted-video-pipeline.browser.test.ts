@@ -216,6 +216,43 @@ describe('production quoted-video pipeline', () => {
     return document.querySelector('button')!;
   }
 
+  it.each(['before', 'after'] as const)(
+    'keeps the credited video selectable when hover inserts its permalink %s the post link',
+    async (position) => {
+      respond(tweet('111', [video('700')]));
+      const button = creditedSurface();
+      const extractor = new TweetInfoExtractor();
+      const initial = extractor.extractContext(button);
+      expect(initial?.ownership).toEqual({
+        scope: 'video-credit',
+        requestTweetId: '111',
+        ownerTweetId: null,
+      });
+      const hoverLink = document.createElement('a');
+      hoverLink.href = '/original/status/111';
+      const post = document.querySelector('a[href="/author/status/222"]')!;
+      post[position](hoverLink);
+      expect(extractor.extractContext(button)).toEqual(initial);
+      const { event, result } = await clickThroughProduction(button);
+      expect(event.defaultPrevented).toBe(true);
+      expect(result?.mediaItems[result.clickedIndex!]).toMatchObject({
+        tweetId: '111',
+        url: source('700'),
+      });
+      expect(httpGet).toHaveBeenCalledOnce();
+      hoverLink.remove();
+      expect(extractor.extractContext(button)).toEqual(initial);
+    }
+  );
+
+  it.each([
+    '<a href="/original/status/111/photo/1">Photo</a>',
+    '<a href="/original/status/111/video/1">Duplicate video</a>',
+    '<a href="/original/status/111">Credit</a><a href="/other/status/444">Other post</a>',
+  ])('rejects conflicting links alongside a credited player %s', (extra) => {
+    expect(new TweetInfoExtractor().extractContext(creditedSurface(extra))).toBeNull();
+  });
+
   it('opens the exact credited video with a player avatar and untimed post links', async () => {
     respond(tweet('111', [video('700')]));
     const button = creditedSurface();
