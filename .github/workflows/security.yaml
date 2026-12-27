@@ -477,26 +477,17 @@ jobs:
       OSV_PR_RESULT: ${{ needs['osv-scan-pr'].result }}
       OSV_FULL_RESULT: ${{ needs['osv-scan-dispatch'].result }}
     steps:
+      - uses: PiesP/browser-core/automation/actions/prepare-node-trust@381b4ca733494cf069212cd0d16458389a83c623
+        id: node_trust
+
       - name: Reject cancelled OSV workflow
         if: ${{ cancelled() }}
         run: exit 1
-      - name: Enforce event-selected OSV result
-        run: |
-          set -euo pipefail
-          [[ "$CHANGES_RESULT" == 'success' && "$PINS_RESULT" == 'success' ]]
-          [[ "$OSV_ROUTE" == 'true' || "$OSV_ROUTE" == 'false' ]]
-          [[ "$OSV_IMAGE" =~ @sha256:[[:xdigit:]]{64}$ ]]
-          case "$EVENT_NAME" in
-            pull_request) selected="$OSV_PR_RESULT"; alternate="$OSV_FULL_RESULT" ;;
-            push|workflow_dispatch|merge_group|schedule) selected="$OSV_FULL_RESULT"; alternate="$OSV_PR_RESULT" ;;
-            *) echo "Unsupported OSV event: $EVENT_NAME" >&2; exit 1 ;;
-          esac
-          [[ "$selected" == 'success' && "$alternate" == 'skipped' ]]
-          if [[ "$OSV_ROUTE" == 'false' ]]; then
-            echo 'OSV classification was unaffected; selected scanner completed its explicit no-op.'
-          else
-            echo 'Event-selected OSV scan and prerequisites completed successfully.'
-          fi
+
+      - name: Enforce selected OSV result
+        uses: PiesP/xcom-enhanced-gallery/.github/actions/workflow-decision@f8de756477bc717b599642a048565a851cd5fccc
+        env:
+          WORKFLOW_DECISION: osv
 
   security-summary:
     name: Security scan summary
@@ -518,19 +509,14 @@ jobs:
       ACTIONS_ROUTE: ${{ needs.changes.outputs.codeql_actions }}
       JAVASCRIPT_ROUTE: ${{ needs.changes.outputs.codeql_javascript }}
     steps:
+      - uses: PiesP/browser-core/automation/actions/prepare-node-trust@381b4ca733494cf069212cd0d16458389a83c623
+        id: node_trust
+
       - name: Reject cancelled security workflow
         if: ${{ cancelled() }}
         run: exit 1
+
       - name: Enforce selected security analyses
-        run: |
-          set -euo pipefail
-          for result in "$CHANGES_RESULT" "$PINS_RESULT" "$OSV_RESULT" "$CODEQL_RESULT" "$SEMGREP_RESULT"; do
-            [[ "$result" == 'success' ]]
-          done
-          for route in "$OSV_ROUTE" "$SEMGREP_ROUTE" "$ACTIONS_ROUTE" "$JAVASCRIPT_ROUTE"; do
-            [[ "$route" == 'true' || "$route" == 'false' ]]
-          done
-          [[ "$OSV_IMAGE" =~ @sha256:[[:xdigit:]]{64}$ ]]
-          [[ "$SEMGREP_IMAGE" =~ @sha256:[[:xdigit:]]{64}$ ]]
-          echo 'Required security jobs and reviewed scanner pins completed successfully.'
-          echo 'A false route is an explicit no-op, not a fresh scan; CodeQL completion does not assert zero alerts.'
+        uses: PiesP/xcom-enhanced-gallery/.github/actions/workflow-decision@f8de756477bc717b599642a048565a851cd5fccc
+        env:
+          WORKFLOW_DECISION: security

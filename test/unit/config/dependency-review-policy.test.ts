@@ -41,6 +41,16 @@ describe('dependency review policy', () => {
     }
   });
 
+  it('leaves only the repository-owned decision Action to manual pin review', () => {
+    const actions = dependabot
+      .split(/^ {2}- package-ecosystem: /m)
+      .find((update) => update.startsWith('"github-actions"\n'));
+    expect(actions?.match(/^ {4}ignore:\n(?:^ {6,}.+\n)+/gm)).toEqual([
+      '    ignore:\n' +
+        '      - dependency-name: "PiesP/xcom-enhanced-gallery/.github/actions/workflow-decision"\n',
+    ]);
+  });
+
   it('grants no workflow or CI script automated PR approval or merge path', () => {
     const sources = ['.github/workflows', 'scripts/ci'].flatMap((directory) =>
       readdirSync(resolve(root, directory))
