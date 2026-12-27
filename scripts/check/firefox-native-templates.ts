@@ -214,7 +214,10 @@ export function inspectNativeTemplates(
     descriptors.push(JSON.stringify([staticValue(spec), flag.value]));
   }
   const corpus = digest(JSON.stringify(descriptors.sort()));
-  if (!descriptors.length || corpus !== NATIVE_TEMPLATE_CORPUS) {
+  if (
+    descriptors.length !== NATIVE_TEMPLATE_CORPUS.directCalls ||
+    corpus !== NATIVE_TEMPLATE_CORPUS.digest
+  ) {
     throw new Error('Native template corpus requires independent DOM equivalence review');
   }
   return { calls: descriptors.length, corpus };

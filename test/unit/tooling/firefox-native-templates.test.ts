@@ -24,7 +24,7 @@ vi.mock('../../../scripts/release/firefox-validation-report.ts', async (importOr
   ...(await importOriginal<
     typeof import('../../../scripts/release/firefox-validation-report.ts')
   >()),
-  NATIVE_TEMPLATE_CORPUS: fixtureCorpus,
+  NATIVE_TEMPLATE_CORPUS: { directCalls: 1, digest: fixtureCorpus },
 }));
 
 // This fixture uses the compiled helper under review. Keep a small independent
@@ -264,8 +264,8 @@ describe('native Firefox ZIP validation', () => {
     const disposition = {
       code: 'NATIVE_STATIC_TEMPLATES',
       file: 'content.js',
-      directCalls: 47,
-      corpus: actual.NATIVE_TEMPLATE_CORPUS,
+      directCalls: 48,
+      corpus: actual.NATIVE_TEMPLATE_CORPUS.digest,
     };
     const report = {
       schemaVersion: 1,
@@ -300,7 +300,12 @@ describe('native Firefox ZIP validation', () => {
 
     write(cleanLinterResult, report);
     expect(() => verifyFinalFirefoxHandoff(root, sourceSha, extensionVersion)).not.toThrow();
-    for (const invalid of [{ corpus: fixtureCorpus }, { directCalls: 46 }]) {
+    for (const invalid of [
+      { corpus: fixtureCorpus },
+      { directCalls: 46 },
+      { directCalls: 47 },
+      { directCalls: 49 },
+    ]) {
       write(cleanLinterResult, { ...report, disposition: { ...disposition, ...invalid } });
       expect(() => verifyFinalFirefoxHandoff(root, sourceSha, extensionVersion)).toThrow('proof');
     }
