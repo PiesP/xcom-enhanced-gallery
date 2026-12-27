@@ -3,10 +3,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 export const LINTER_VERSION = '10.18.0';
-// Reviewed against the 48 browser-parsed stock templates. This binds every
-// descriptor, its import/clone mode and its multiplicity in the final IIFE.
-export const NATIVE_TEMPLATE_CORPUS =
-  '560b2ad10e08903a652c1169ec3fcbfdd8a073b5d467a12289ba27a7e0eb5ecb';
+// Bind the reviewed browser-parsed descriptors and their multiplicity at
+// both ZIP inspection and publication.
+export const NATIVE_TEMPLATE_CORPUS = {
+  directCalls: 48,
+  digest: '560b2ad10e08903a652c1169ec3fcbfdd8a073b5d467a12289ba27a7e0eb5ecb',
+} as const;
 export const FINAL_FIREFOX_ZIP = 'release-bundle/release/xcom-enhanced-gallery-firefox.zip';
 
 const STATIC_HTML_FLOW =
@@ -133,8 +135,8 @@ export function verifyFinalFirefoxHandoff(root: string, sourceSha: string, versi
   if (disposition?.code === 'NATIVE_STATIC_TEMPLATES') {
     if (
       disposition.file !== 'content.js' ||
-      disposition.corpus !== NATIVE_TEMPLATE_CORPUS ||
-      disposition.directCalls !== 47
+      disposition.corpus !== NATIVE_TEMPLATE_CORPUS.digest ||
+      disposition.directCalls !== NATIVE_TEMPLATE_CORPUS.directCalls
     ) {
       throw new Error('Native Firefox template proof is missing or changed');
     }
