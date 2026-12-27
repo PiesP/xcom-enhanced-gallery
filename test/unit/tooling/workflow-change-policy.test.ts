@@ -517,24 +517,44 @@ describe('workflow change policy', () => {
     );
   });
 
-  it('executes the change classifier from the trusted base revision for PR-like events', () => {
-    for (const workflow of [ciWorkflow, securityWorkflow]) {
+  it('wires both routing jobs to the same pinned Gallery action after read-only setup', () => {
+    for (const [workflow, outputs] of [
+      [ciWorkflow, ciOutputs],
+      [securityWorkflow, securityOutputs],
+    ] as const) {
       const changes = jobBlock(workflow, 'changes');
-      expect(changes).toContain('pull_request | merge_group');
-      expect(changes).toContain('git show "$BASE_SHA:scripts/ci/classify-changes.ts"');
-      expect(changes).toContain('node --experimental-strip-types "$classifier"');
-      expect(changes).toContain('reason=trusted-classifier-unavailable-full');
-      expect(changes).toContain(
+      const trust = stepBlock(workflow, 'changes', '🔐 Prepare Node trust');
+      const checkout = stepBlock(workflow, 'changes', '📥 Checkout change history');
+      const setup = stepBlock(workflow, 'changes', '📦 Setup classifier runtime');
+      const classifyStep = stepBlock(workflow, 'changes', '🧭 Classify changed paths');
+      expect(trust).toContain('uses: PiesP/browser-core/automation/actions/prepare-node-trust@');
+      expect(checkout).toContain('uses: actions/checkout@');
+      expect(checkout).toContain('fetch-depth: 0');
+      expect(checkout).toContain('persist-credentials: false');
+      expect(checkout).toContain('submodules: false');
+      expect(setup).toContain(
         'uses: PiesP/browser-core/automation/actions/setup-project@5cbbf208035f4e771725d37f43bfdc73c3d7043e'
       );
-      expect(changes).toContain("install-dependencies: 'false'");
-      expect(changes).not.toContain('runtime: node@');
-      expect(changes).toContain('submodules: false');
-      expect(changes).toContain(
-        'for output in quality unit e2e build osv semgrep codeql_actions codeql_javascript'
+      expect(setup).toContain("install-dependencies: 'false'");
+      expect(setup).not.toContain('runtime: node@');
+      expect(changes.indexOf(trust)).toBeLessThan(changes.indexOf(checkout));
+      expect(changes.indexOf(checkout)).toBeLessThan(changes.indexOf(setup));
+      expect(changes.indexOf(setup)).toBeLessThan(changes.indexOf(classifyStep));
+      expect(changes).not.toMatch(/^\s*(run|shell|continue-on-error):/m);
+
+      const action = classifyStep.match(
+        /^        id: classify\n        uses: PiesP\/browser-core\/automation\/actions\/classify-changes@([0-9a-f]{40})\n        with:\n          profile: gallery\s*$/m
       );
-      expect(changes).not.toContain('classify-changes.sh');
+      expect(action).not.toBeNull();
+      expect(action?.[1]).toBe('4bd33a16f92e6913b948f8130c67222b8217263d');
+
+      for (const output of outputs) {
+        expect(changes).toContain(`      ${output}: \${{ steps.classify.outputs.${output} }}`);
+      }
     }
+    expect(jobBlock(securityWorkflow, 'changes')).toContain(
+      '\n    permissions:\n      contents: read\n    outputs:\n'
+    );
   });
 
   it('validates the Firefox release ZIP after the routed production build', () => {
