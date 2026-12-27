@@ -317,12 +317,22 @@ function videoCreditContext(
     return null;
   }
   const credit = strictStatusLink(candidate.anchor);
-  if (!credit || !new URL(credit.tweetUrl).pathname.endsWith('/video/1')) {
+  const creditPath = credit && new URL(credit.tweetUrl).pathname;
+  if (!credit || !creditPath?.endsWith('/video/1')) {
     return null;
   }
   // Analytics and quote navigation can repeat the post ID, but only a
   // standalone permalink can establish the enclosing post.
-  const others = links.filter((item) => item !== candidate);
+  // Hover adds a plain permalink for the credited video. It repeats the
+  // credit, regardless of whether X inserts it before or after the post.
+  const permalink = creditPath.slice(0, -'/video/1'.length);
+  const others = links.filter((item) => {
+    if (item === candidate) {
+      return false;
+    }
+    const link = strictStatusLink(item.anchor);
+    return !link || new URL(link.tweetUrl).pathname.replace(/\/$/u, '') !== permalink;
+  });
   const post = others.find(
     ({ anchor }) => strictStatusLink(anchor) && !anchor.matches('a[href*="/photo/"]')
   );
