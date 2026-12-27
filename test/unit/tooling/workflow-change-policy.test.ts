@@ -345,6 +345,16 @@ describe('workflow change policy', () => {
     expect(classifyChanges(['--files', path]).selected.has('quality')).toBe(true);
   });
 
+  it.each([
+    '.github/actions/workflow-decision/action.yaml',
+    '.github/actions/workflow-decision/index.mjs',
+    '.github/actions/workflow-decision/decision.ts',
+    '.github/actions/tsconfig.json',
+  ])('selects unit, quality, and both CodeQL analyses for %s', (path) => {
+    const output = classify([path]);
+    expectAll(output, ['unit', 'quality', 'codeql_actions', 'codeql_javascript']);
+  });
+
   it('preserves exact-byte host captures under the fixture test owner', () => {
     const capture = classify(['test/fixtures/authenticated-x-layouts/card.html']);
     expect(capture.quality).toBe('false');

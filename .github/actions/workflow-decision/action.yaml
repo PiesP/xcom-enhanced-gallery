@@ -1,0 +1,6 @@
+name: Validate workflow decision
+description: Validate required security job results and reviewed scanner digests
+
+runs:
+  using: node24
+  main: index.mjs
