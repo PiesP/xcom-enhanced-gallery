@@ -15,7 +15,7 @@ const MAX_SOURCE_ELEMENTS = 8;
 interface ClickIdentity {
   readonly documentUrl: string;
   readonly ancestry: readonly Element[];
-  readonly owner: OwnerIdentity | null;
+  readonly owner: OwnerIdentity;
   readonly evidence: ClickedMediaEvidence;
   readonly media: HTMLImageElement | HTMLVideoElement | null;
   readonly thumbnail: HTMLImageElement | null;
@@ -105,15 +105,14 @@ function captureIdentity(
     const media = nativeControl?.video ?? nativeControl?.thumbnail ?? findMediaElementInDOM(target);
     const sourceValues = sourceValuesOf(media);
     const owner = ownerOf(target, extractor);
-    const evidence = captureClickedMediaEvidence(target);
-    if (!sourceValues || (!owner && evidence.mediaType !== 'video')) {
+    if (!sourceValues || !owner) {
       return null;
     }
     return {
       documentUrl: documentRef.URL,
       ancestry,
       owner,
-      evidence,
+      evidence: captureClickedMediaEvidence(target),
       media,
       thumbnail: nativeControl?.thumbnail ?? null,
       sourceValues,
@@ -127,10 +126,7 @@ function sameList<T>(left: readonly T[], right: readonly T[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-function sameOwner(left: OwnerIdentity | null, right: OwnerIdentity | null): boolean {
-  if (!left || !right) {
-    return left === right;
-  }
+function sameOwner(left: OwnerIdentity, right: OwnerIdentity): boolean {
   return (
     left.tweetId === right.tweetId &&
     left.tweetUrl === right.tweetUrl &&

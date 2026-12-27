@@ -16,7 +16,6 @@ import {
 } from '@shared/dom/utils';
 import { logger } from '@shared/logging/logger';
 import type { EventHandlers, GalleryEventOptions } from '@shared/services/event-manager';
-import { captureClickedMediaEvidence } from '@shared/services/media-extraction/determine-clicked-index';
 import { extractClickContext } from '@shared/services/media-extraction/extractors/tweet-info-extractor';
 import { gallerySignals } from '@shared/state/signals/gallery.signals';
 import type { VideoClickMode } from '@shared/types/settings.types';
@@ -83,18 +82,15 @@ export async function handleMediaClick(
   }
 
   try {
-    // Video has a separate native-player recovery path. Other previews need
-    // a local request context before we take the click away from the host.
-    if (
-      !extractClickContext(mediaTarget) &&
-      captureClickedMediaEvidence(mediaTarget).mediaType !== 'video'
-    ) {
+    // Extraction cannot start without a request post, even for a playing video.
+    const context = extractClickContext(mediaTarget);
+    if (!context) {
       return;
     }
 
     event.stopImmediatePropagation();
     event.preventDefault();
-    await handlers.onMediaClick(mediaTarget, event);
+    await handlers.onMediaClick(mediaTarget, event, context);
   } catch (error) {
     logger.warn('Media click handling failed', error);
   }

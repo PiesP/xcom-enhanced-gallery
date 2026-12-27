@@ -191,14 +191,22 @@ describe('compact quote photo hit boundary', () => {
           detail: 1,
         });
         expect(target.dispatchEvent(event)).toBe(false);
-        expect(onMediaClick).toHaveBeenCalledWith(target, event);
+        expect(onMediaClick).toHaveBeenCalledWith(
+          target,
+          event,
+          expect.objectContaining({ tweetInfo: expect.any(Object) })
+        );
         if (target === overlay) {
           overlayPointer = event;
         }
       }
       const keyboardPhoto = new MouseEvent('click', { bubbles: true, cancelable: true });
       expect(overlay.dispatchEvent(keyboardPhoto)).toBe(false);
-      expect(onMediaClick).toHaveBeenCalledWith(overlay, keyboardPhoto);
+      expect(onMediaClick).toHaveBeenCalledWith(
+        overlay,
+        keyboardPhoto,
+        expect.objectContaining({ tweetInfo: expect.any(Object) })
+      );
 
       const keyboardQuote = new MouseEvent('click', { bubbles: true, cancelable: true });
       expect(quote.dispatchEvent(keyboardQuote)).toBe(true);
@@ -307,7 +315,11 @@ describe('compact quote photo hit boundary', () => {
         detail: 1,
       });
       expect(path.dispatchEvent(photoClick)).toBe(false);
-      expect(onMediaClick).toHaveBeenCalledExactlyOnceWith(link, photoClick);
+      expect(onMediaClick).toHaveBeenCalledExactlyOnceWith(
+        link,
+        photoClick,
+        expect.objectContaining({ tweetInfo: expect.any(Object) })
+      );
 
       link.setAttribute('href', '/inner/status/333');
       const statusClick = new MouseEvent('click', {
@@ -334,6 +346,7 @@ function setVideoMode(mode: VideoClickMode): void {
 function renderUnmarkedQuote(video: string, extra = ''): HTMLElement {
   return renderTarget(
     `<article id="outer">
+       <a href="/outer/status/111"><time>Post</time></a>
        <div role="link"><article id="quoted">
          <div class="media"><div class="frame">
            ${video}
@@ -392,7 +405,11 @@ describe('unmarked native video controls in quoted posts', () => {
       const event = new MouseEvent('click', { bubbles: true, cancelable: true });
       expect(button.dispatchEvent(event)).toBe(false);
       expect(event.defaultPrevented).toBe(true);
-      expect(onMediaClick).toHaveBeenCalledExactlyOnceWith(button, event);
+      expect(onMediaClick).toHaveBeenCalledExactlyOnceWith(
+        button,
+        event,
+        expect.objectContaining({ tweetInfo: expect.any(Object) })
+      );
     } finally {
       document.body.removeEventListener('click', capture, true);
     }

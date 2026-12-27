@@ -3,12 +3,17 @@
 
 import { logger } from '@shared/logging/logger';
 import { createSingleton } from '@shared/services/singleton-base';
+import type { TweetClickContext } from '@shared/types/media.types';
 import { createPrefixedId, generateUniqueId } from '@shared/utils/id';
 
 /** @fileoverview Event types for gallery event handling. */
 
 export interface EventHandlers {
-  readonly onMediaClick: (element: HTMLElement, event: MouseEvent) => Promise<void>;
+  readonly onMediaClick: (
+    element: HTMLElement,
+    event: MouseEvent,
+    context: TweetClickContext
+  ) => Promise<void>;
   readonly onGalleryClose: () => void;
   readonly onKeyboardEvent?: (event: KeyboardEvent) => void;
 }

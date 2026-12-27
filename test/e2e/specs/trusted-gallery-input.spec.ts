@@ -89,6 +89,26 @@ for (const phase of ['extension startup', 'userscript'] as const) {
   }
 }
 
+test('leaves video without a request post native during extension startup', async ({ page }) => {
+  await page.setContent('<article><video id="player"></video></article>');
+  await page.addScriptTag({ content: earlyInputBundle });
+  await page.evaluate(() => {
+    window.__xegEarlyInputObserver = window.__xegEarlyInputFixture.observeEarlyClicks();
+    document.querySelector('video')!.onclick = (event) => {
+      document.body.dataset.nativeClick = String(!event.defaultPrevented);
+    };
+  });
+  await page.locator('video').click();
+  await expect(page.locator('body')).toHaveAttribute('data-native-click', 'true');
+  expect(
+    await page.evaluate(async () => {
+      const observer = window.__xegEarlyInputObserver!;
+      await observer.complete();
+      return observer.observations();
+    })
+  ).toEqual([]);
+});
+
 test('retains the latest genuine early media click and rejects stale targets', async ({ page }) => {
   await page.route('https://x.com/**', (route) =>
     route.fulfill({

@@ -159,7 +159,7 @@ export class MediaExtractionService implements OwnedMediaExtractionSession {
     }
 
     try {
-      const context = this.collaborators.readContext(element);
+      const context = options.clickContext ?? this.collaborators.readContext(element);
       const tweetInfo = context?.tweetInfo;
 
       if (!context || !tweetInfo?.tweetId) {
@@ -170,7 +170,7 @@ export class MediaExtractionService implements OwnedMediaExtractionSession {
       const extractionOptions = {
         ...options,
         clickedMediaEvidence: Object.freeze({
-          ...captureClickedMediaEvidence(element),
+          ...(options.clickedMediaEvidence ?? captureClickedMediaEvidence(element)),
           ownership: context.ownership,
         }),
       };

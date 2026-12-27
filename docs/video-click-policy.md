@@ -17,6 +17,10 @@ as the video area after validating nearby media. A visible playback or
 full-screen control remains a separate target. Test both playing and paused
 states when diagnosing a missed click.
 
+During startup and normal operation, XEG leaves the click in X when it cannot
+identify a post to query. A bounded quote can still use the enclosing post for
+the request. The response must establish which attachment belongs to the quote.
+
 A button's padding, text and SVG icon use the same control boundaries. An image
 or link does not become a video interaction because another video shares its post.
 Classification does not establish media ownership: extraction still requires the

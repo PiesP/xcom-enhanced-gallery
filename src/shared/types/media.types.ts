@@ -91,6 +91,7 @@ export interface TweetInfo {
 
 /** Media extraction options */
 export interface MediaExtractionOptions {
+  readonly clickContext?: TweetClickContext | undefined;
   readonly signal?: AbortSignal | undefined;
   /** Immutable click-time evidence retained across asynchronous extraction. */
   readonly clickedMediaEvidence?: ClickedMediaEvidence | undefined;
