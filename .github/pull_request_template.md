@@ -1,3 +1,5 @@
+<!-- Internal PR for the maintainer or authorized automation. Please use GitHub Issues for public feedback. -->
+
 # Summary
 
 Explain **what** this pull request changes and **why**.
@@ -11,7 +13,7 @@ Explain **what** this pull request changes and **why**.
 
 ## How to test
 
-Describe how reviewers can verify the change, including relevant `pnpm` commands
+Describe how reviewers can verify the change, including relevant Vite+ commands
 (for example):
 
 ```bash
@@ -32,5 +34,5 @@ If tests are not required, briefly explain why.
 - [ ] I ran the relevant local checks and tests (or explained why a narrower set
       was sufficient)
 - [ ] I updated `README.md` / `CHANGELOG.md` if user-visible behavior changed
-- [ ] I reviewed the [Security Policy](SECURITY.md) for any
+- [ ] I reviewed the [Security Policy](https://github.com/PiesP/xcom-enhanced-gallery/security/policy) for any
       security-impacting changes

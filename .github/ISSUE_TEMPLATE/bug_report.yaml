@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for taking the time to report a bug.
+        Describe the problem and how to reproduce it. Please do not submit patches.
         For media issues, describe what you clicked, the attachment position and
         whether the video was playing or paused. Share a post link only if it is public and safe to share.
         Redact screenshots and logs. Keep cookies, request headers, HAR files,

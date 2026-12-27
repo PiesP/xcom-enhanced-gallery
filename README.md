@@ -165,10 +165,10 @@ providers; redirects depend on the browser/manager transport. See
 
 ## Development
 
-This project is developed with assistance from AI tools.
+One maintainer develops this project with AI assistance. External pull requests
+and patches are not accepted.
 
-See [Contributing](./CONTRIBUTING.md) for setup, commands, project constraints,
-and pull request expectations.
+See the [development guide](./CONTRIBUTING.md) for setup, commands and project constraints.
 
 ## Support
 

@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for suggesting an improvement.
+        The maintainer handles implementation. Please do not submit patches or pull requests.
         Please describe the problem you want to solve and how the feature would help.
 
   - type: textarea
@@ -20,7 +20,7 @@ body:
   - type: textarea
     id: proposal
     attributes:
-      label: "Proposed solution"
+      label: "Desired behavior"
       description: "Describe the feature or behavior you would like to see."
     validations:
       required: true

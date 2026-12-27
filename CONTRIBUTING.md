@@ -1,23 +1,22 @@
-# Contributing
+# Feedback and development
 
 ## Contribution policy
 
-External bug reports and feature requests are welcome through GitHub Issues.
-External pull requests are not accepted. Implementation, documentation,
-maintenance, and release decisions belong to the maintainer and authorized
-automation. Describe the problem and desired behavior, not a patch.
+A single maintainer develops and reviews changes with AI assistance.
+Report bugs and request features through GitHub Issues. Describe what
+happened, what you expected and why it matters. External pull requests
+and patches are not accepted. The maintainer decides what to implement
+and release. Authorized automation may open internal pull requests.
 Report vulnerabilities privately under the repository's security policy.
 Reports do not guarantee implementation, individual support, or a timeline.
 This policy does not restrict rights granted by the applicable license.
 
-Thanks for improving **X.com Enhanced Gallery**. Source, comments, commit
-messages, and issue content should be written in English. Supported root README
-translations may be written in Korean or Japanese when they remain aligned with
-`README.md`.
+Please write issues in English. Internal code, comments and commit messages
+also use English. Keep the Korean and Japanese READMEs aligned with `README.md`.
 
 ## Report an issue
 
-Use the repository issue templates and include:
+Use the [issue forms](https://github.com/PiesP/xcom-enhanced-gallery/issues/new/choose) and include:
 
 - Distribution: userscript, Chromium extension, or Firefox extension
 - Release version, browser, OS, and userscript manager when applicable
@@ -28,6 +27,8 @@ Do not report vulnerability details publicly. Follow the
 [security policy](./.github/SECURITY.md).
 
 ## Development setup
+
+The following instructions cover local builds and internal maintenance.
 
 Install the [Vite+ global CLI](https://viteplus.dev/guide/env) before the first
 dependency install. `.node-version` pins the development Node runtime;
@@ -210,7 +211,7 @@ The external `zip`, Git, browser, and vendor installer are tools, not handwritte
 
 Run `vp run build:e2e` before direct browser lanes so generated fixtures are
 current. Use the narrowest relevant check while working, `vp run verify` before
-a pull request, and `vp run verify:full` for publication-level or browser
+an internal pull request, and `vp run verify:full` for publication-level or browser
 behavior changes. A local build or fixture run does not establish Windows,
 live-site, hosted-CI, or public-release evidence.
 

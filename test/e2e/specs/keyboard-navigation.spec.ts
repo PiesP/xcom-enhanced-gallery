@@ -871,11 +871,17 @@ test.describe('X.com Enhanced Gallery Keyboard Navigation', () => {
 
     const itemsContainer = page.locator('[data-gallery-element="items"]');
     await itemsContainer.hover();
+    await itemsContainer.evaluate((element) => {
+      element.addEventListener('scrollend', () => {
+        if (element.scrollTop === 500) {
+          element.setAttribute('data-wheel-settled', 'true');
+        }
+      });
+    });
     await page.mouse.wheel(0, 500);
+    await expect(itemsContainer).toHaveAttribute('data-wheel-settled', 'true');
     await expect.poll(() => itemsContainer.evaluate((element) => element.scrollTop)).toBe(500);
 
-    // Let the gallery's scroll-idle timer expire before the active media loads.
-    await page.waitForTimeout(350);
     const settledScrollTop = await itemsContainer.evaluate((element) => element.scrollTop);
     const toolbar = page.locator('[data-gallery-element="toolbar"]');
     const settledFocusedIndex = await toolbar.getAttribute('data-focused-index');
