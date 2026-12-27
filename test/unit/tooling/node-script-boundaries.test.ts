@@ -211,7 +211,8 @@ describe('Node script import boundary', () => {
       .map((path) => `validation/windows/${path.toString()}`)
       .filter((path) => path.endsWith('.test.ts'))
       .sort();
-    expect(nativeFiles).toHaveLength(36);
+    expect(nativeFiles).toHaveLength(37);
+    expect(nativeFiles).toContain('validation/windows/create-metadata-hidden-vp9-fixture.test.ts');
     expect(nativeFiles).toContain('validation/windows/installed-chrome-worker.test.ts');
     expect(nativeFiles).toContain('validation/windows/public-request-attribution.test.ts');
     expect(nativeFiles).toContain('validation/windows/live-page-attachment-trace.test.ts');
