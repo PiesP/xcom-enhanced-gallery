@@ -580,15 +580,9 @@ describe('Windows X live page DOM validation', () => {
       const selected = livePage.resolveLiveImageDocument({ identity, target: ready.target });
       expect(selected).toBe(image);
       image.src = 'https://pbs.twimg.com/media/temporarily-replaced';
-      const rebound = vi.waitFor(
-        () =>
-          expect(livePage.resolveLiveImageDocument({ identity, target: boundTarget })).toBe(image),
-        { interval: 10, timeout: 250 }
-      );
-      setTimeout(() => {
-        image.src = 'https://pbs.twimg.com/media/HE-_ijrXYAA_Wiq?format=jpg';
-      }, 20);
-      await rebound;
+      expect(livePage.resolveLiveImageDocument({ identity, target: boundTarget })).toBeNull();
+      image.src = 'https://pbs.twimg.com/media/HE-_ijrXYAA_Wiq?format=jpg';
+      expect(livePage.resolveLiveImageDocument({ identity, target: boundTarget })).toBe(image);
       const boundImage = {
         evaluate: async (
           callback: (element: HTMLImageElement, value: unknown) => unknown,
