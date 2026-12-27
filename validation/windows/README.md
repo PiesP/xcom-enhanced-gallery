@@ -633,19 +633,22 @@ range lengths and hashes are checked separately from CDP received-byte totals.
 The profile preserves host focus/scroll/styles and permission state, and disposes
 owned routes, response gates, frame callbacks, observers, sessions, and pages.
 
-The checked candidate was generated from FFmpeg 7.1.5 and libvpx-vp9:
+The checked candidate was generated from FFmpeg 7.1.5 and libvpx-vp9. Use the
+project's pinned Node to run the TypeScript producer directly. The producer
+requires distinct paths and refuses to overwrite the target or receipt.
 
 ```bash
+scratch="$(mktemp -d)"
 ffmpeg -hide_banner -loglevel warning -threads 1 -f lavfi \
   -i 'testsrc2=size=320x192:rate=24:duration=2' -frames:v 48 -an \
   -c:v libvpx-vp9 -threads 1 -deadline realtime -cpu-used 8 \
   -lag-in-frames 0 -auto-alt-ref 0 -g 48 -b:v 0 -crf 32 -pix_fmt yuv420p \
   -movflags +faststart -map_metadata -1 -metadata creation_time=1970-01-01T00:00:00Z \
-  -f mp4 /tmp/xeg-metadata-base.mp4
-python3 validation/windows/create-metadata-hidden-vp9-fixture.py \
-  /tmp/xeg-metadata-base.mp4 test/e2e/fixtures/installed-metadata-readiness.mp4 \
-  /tmp/xeg-metadata-hidden-vp9.json
-sha256sum test/e2e/fixtures/installed-metadata-readiness.mp4
+  -f mp4 "$scratch/xeg-metadata-base.mp4"
+node validation/windows/create-metadata-hidden-vp9-fixture.ts \
+  "$scratch/xeg-metadata-base.mp4" "$scratch/installed-metadata-readiness.mp4" \
+  "$scratch/xeg-metadata-hidden-vp9.json"
+cmp "$scratch/installed-metadata-readiness.mp4" test/e2e/fixtures/installed-metadata-readiness.mp4
 ```
 
 The installed profile also serves the declared small MP4 assets and
