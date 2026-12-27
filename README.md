@@ -24,7 +24,7 @@ installations. See [browser support](#browser-support) for version floors.
    [video-click mode](./docs/video-click-policy.md); X's player controls can
    keep their native action.
 2. Move between displayed items with the toolbar's Previous/Next buttons,
-   arrow keys, or wheel. In the unreleased development build, use the toolbar's
+   arrow keys, or wheel. Use the toolbar's
    Keyboard help (?) button or `?` for the full desktop key map.
 3. Choose a display fit in the toolbar. This changes the view, not the
    [preferred save source or quality](./docs/media-sources.md).
@@ -104,8 +104,7 @@ Firefox 159+ supports the extension's
 ### Older version-pinned userscript
 
 If an installed copy has a versioned `@downloadURL`, an update check may find a
-new version but still fetch the old script. Once the corrected release is
-public, update that existing script once from the
+new version but still fetch the old script. Update that existing script once from the
 [latest userscript](https://github.com/PiesP/xcom-enhanced-gallery/releases/latest/download/xcom-enhanced-gallery.user.js)
 in your manager, or change its download URL through a reviewed manager
 workflow. **Check for updates** alone cannot repair the pinned URL. Verify the

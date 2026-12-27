@@ -192,6 +192,7 @@ test.each([
   ['2.3.8', '2.3.9'],
   ['2.3.9', '2.3.10'],
   ['2.3.10', '2.4.0'],
+  ['2.4.0', '2.5.0'],
 ])(
   'v%s public assets upgrade only to a v%s candidate',
   async (previousVersion, candidateVersion) => {
@@ -237,9 +238,10 @@ test.each([
         accepted.previousExtensionInventorySha256,
         input.previousExtension.inventorySha256
       );
+      const versionMismatch = { actual: previousVersion, expected: candidateVersion };
       for (const [changed, error] of [
-        [{ ...input, candidateVersion: previousVersion }, /2\.3\./u],
-        [{ ...input, previousVersion: '2.4.0' }, /Unsupported public version: 2\.4\.0/u],
+        [{ ...input, candidateVersion: previousVersion }, versionMismatch],
+        [{ ...input, previousVersion: '2.5.0' }, /Unsupported public version: 2\.5\.0/u],
         [
           {
             ...input,
@@ -283,7 +285,7 @@ test.each([
         join(root, 'dist-extension/manifest.json'),
         JSON.stringify({ version: previousVersion })
       );
-      await assert.rejects(readUpgradeInput(root), /2\.3\./u);
+      await assert.rejects(readUpgradeInput(root), versionMismatch);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

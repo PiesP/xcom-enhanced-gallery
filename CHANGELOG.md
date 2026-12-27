@@ -8,11 +8,27 @@ roughly adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-27
+
+### Added
+
+- **Image panning** — Drag oversized originals and clipped Fit Width images with the mouse to inspect areas outside the viewport.
+
 ### Fixed
+
+- **Credited videos on X** — Open the original video when hovering adds a second link to its post. The gallery checks the selected video against the original attachment and leaves playback in X when it cannot identify a post to query.
+- **Player controls** — Keep native fullscreen controls and nearby quote links usable. Recognize video posters served as WebP without a filename extension.
+- **ZIP downloads** — Recover stalled reads, preserve verified originals for retries and restore ZIP saves in Firefox and Chromium extensions.
+- **Toolbar and post text** — Keep tooltips clear of wrapped buttons and preserve readable URLs in mixed-direction text.
 
 - **Missing ZIP entries** — Keep the retry option when a WebP preview resolves to an original JPEG or PNG and the supplementary ZIP fails before saving.
 - **ZIP results** — Show supplementary archive guidance after handoff and retain original-source warnings when a ZIP save fails.
 - **Photo clicks in nested posts** — Leave a preview to X when the gallery cannot identify the post to request. When a post appears more than once, keep recovered photos, captions and original-image requests within the selected article.
+
+### Changed
+
+- Reduce unnecessary layout work during scrolling and toolbar animations, and speed up checksum calculation for large ZIP archives.
+- Build extension gallery templates with native DOM methods and validate the packaged Firefox scripts before publication.
 
 ## [2.4.0] - 2026-11-11
 
