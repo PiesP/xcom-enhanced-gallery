@@ -46,6 +46,15 @@ function loadCapturedShape(name: CapturedShape): void {
   document.body.innerHTML = html;
 }
 
+// The captured video fragments start at the player and exclude the post header.
+function loadVideoPost(name: 'video-before-interaction' | 'video-after-native-interaction'): void {
+  loadCapturedShape(name);
+  const article = document.createElement('article');
+  article.innerHTML = '<a href="/author/status/333"><time>Post</time></a>';
+  article.append(...document.body.childNodes);
+  document.body.append(article);
+}
+
 function requireTarget(selector: string): HTMLElement {
   const target = document.querySelector(selector);
   if (!(target instanceof HTMLElement)) {
@@ -128,7 +137,11 @@ describe('authenticated X layout click routing', () => {
       expect(delivered).toBe(false);
       expect(productDefaultPrevented).toBe(true);
       expect(onMediaClick).toHaveBeenCalledOnce();
-      expect(onMediaClick).toHaveBeenCalledWith(target, event);
+      expect(onMediaClick).toHaveBeenCalledWith(
+        target,
+        event,
+        expect.objectContaining({ tweetInfo: expect.any(Object) })
+      );
       expect(nativeClick).not.toHaveBeenCalled();
     }
   );
@@ -294,7 +307,11 @@ describe('authenticated X layout click routing', () => {
           clickThroughHandler(target);
         expect(delivered).toBe(false);
         expect(productDefaultPrevented).toBe(true);
-        expect(onMediaClick).toHaveBeenCalledExactlyOnceWith(target, event);
+        expect(onMediaClick).toHaveBeenCalledExactlyOnceWith(
+          target,
+          event,
+          expect.objectContaining({ tweetInfo: expect.any(Object) })
+        );
         expect(nativeClick).not.toHaveBeenCalled();
       }
     }
@@ -353,7 +370,11 @@ describe('authenticated X layout click routing', () => {
         clickThroughHandler(target);
       expect(delivered).toBe(false);
       expect(productDefaultPrevented).toBe(true);
-      expect(onMediaClick).toHaveBeenCalledExactlyOnceWith(target, event);
+      expect(onMediaClick).toHaveBeenCalledExactlyOnceWith(
+        target,
+        event,
+        expect.objectContaining({ tweetInfo: expect.any(Object) })
+      );
       expect(nativeClick).not.toHaveBeenCalled();
     }
   );
@@ -417,7 +438,7 @@ describe('authenticated X layout click routing', () => {
     'routes captured pre-player poster and overlay, but preserves play button under %s',
     (mode: VideoClickMode) => {
       registerSettings({ get: () => mode, set: async () => undefined });
-      loadCapturedShape('video-before-interaction');
+      loadVideoPost('video-before-interaction');
       const poster = requireTarget('img[src*="amplify_video_thumb"]');
       const overlay = requireTarget(
         '[data-testid="videoComponent"] > div:nth-child(2) > div > div > div:first-child'
@@ -436,7 +457,7 @@ describe('authenticated X layout click routing', () => {
     'routes captured playing video surface while preserving its controls under %s',
     (mode: VideoClickMode) => {
       registerSettings({ get: () => mode, set: async () => undefined });
-      loadCapturedShape('video-after-native-interaction');
+      loadVideoPost('video-after-native-interaction');
       const video = requireTarget('[data-testid="videoPlayer"] video');
       const overlay = requireTarget(
         '[data-testid="videoComponent"] > div:nth-child(2) > div > div > div:first-child'

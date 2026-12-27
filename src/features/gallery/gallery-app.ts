@@ -33,7 +33,11 @@ import {
   gallerySignals,
   openGallery,
 } from '@shared/state/signals/gallery.signals';
-import type { MediaExtractionResult, MediaInfo } from '@shared/types/media.types';
+import type {
+  MediaExtractionResult,
+  MediaInfo,
+  TweetClickContext,
+} from '@shared/types/media.types';
 import { disposeKeyboardDebouncer } from '@shared/utils/events/handlers/keyboard';
 import {
   createGalleryLifecycle,
@@ -42,6 +46,21 @@ import {
 import { isProcessableMedia } from '@shared/utils/media/media-click-detector';
 import { getMediaClickTarget } from '@shared/utils/media/media-click-target';
 import { startNativeVideoRecovery } from '@shared/utils/media/native-video-recovery';
+
+const failureStrategies = new Set([
+  'media-extraction',
+  'api-extraction',
+  'api-extraction-failed',
+  'api-media-ambiguous',
+  'api-media-mismatch',
+  'api-media-unavailable',
+  'api-media-unsupported',
+  'owner-unconfirmed',
+  'dom-unavailable',
+  'dom-clicked-media-unavailable',
+  'dom-extraction-cancelled',
+  'dom-extraction-failed',
+]);
 
 function mediaFailureMessage(kind: MediaExtractionResult['failureKind']): TranslationKey {
   switch (kind) {
@@ -114,7 +133,7 @@ export class GalleryApp {
 
     this.lifecycle.initialize(
       {
-        onMediaClick: (element, event) => this.handleMediaClick(element, event),
+        onMediaClick: (element, _event, context) => this.handleMediaClick(element, context),
         onGalleryClose: () => this.close(),
       },
       {
@@ -139,15 +158,19 @@ export class GalleryApp {
     ) {
       return;
     }
-    await this.handleMediaClick(target, event);
+    await this.handleMediaClick(target);
   }
 
-  private async handleMediaClick(element: HTMLElement, _event: MouseEvent): Promise<void> {
+  private async handleMediaClick(
+    element: HTMLElement,
+    clickContext?: TweetClickContext
+  ): Promise<void> {
     this.entryFailure?.dispose();
     this.entryFailure = null;
     this.nativeVideoRecoveryDispose?.();
     this.nativeVideoRecoveryDispose = null;
-    const videoClick = captureClickedMediaEvidence(element).mediaType === 'video';
+    const evidence = captureClickedMediaEvidence(element);
+    const videoClick = evidence.mediaType === 'video';
     const clickUrl = location.href;
     this.mediaClickAbortController?.abort();
     const clickController = new AbortController();
@@ -175,6 +198,8 @@ export class GalleryApp {
       });
       const mediaService = getGalleryMediaActions();
       const result = await mediaService.extractFromClickedElement(element, {
+        clickContext,
+        clickedMediaEvidence: evidence,
         signal: signalScope.signal,
       });
 
@@ -222,10 +247,28 @@ export class GalleryApp {
           );
         }
       } else {
-        mediaErrorReporter.warn(new Error('Media extraction returned no items'), {
-          code: 'MEDIA_EXTRACTION_EMPTY',
-          metadata: { success: result.success, failureKind: result.failureKind },
-        });
+        // Exported browser logs collapse nested objects. Include only safe diagnostics in text.
+        const { strategy, domRecovery } = result.metadata ?? {};
+        const diagnostic = {
+          failure: result.failureKind ?? 'unknown',
+          strategy:
+            typeof strategy === 'string' && failureStrategies.has(strategy) ? strategy : null,
+          dom:
+            typeof domRecovery === 'string' && failureStrategies.has(domRecovery)
+              ? domRecovery
+              : null,
+          http: result.apiHttpStatus ?? null,
+          post: Boolean(result.tweetInfo?.tweetId),
+          type: evidence.mediaType,
+          identity: Boolean(evidence.identityKeys?.length),
+        };
+        mediaErrorReporter.warn(
+          new Error(`Media extraction returned no items ${JSON.stringify(diagnostic)}`),
+          {
+            code: 'MEDIA_EXTRACTION_EMPTY',
+            metadata: { success: result.success, failureKind: result.failureKind },
+          }
+        );
         const lang = getLanguageService();
         const recovery = videoClick ? this.armVideoRecovery(opId, epoch, element, clickUrl) : null;
         const message =

@@ -23,7 +23,10 @@ function setMode(mode: VideoClickMode): void {
   registerSettings({ get: () => mode, set: async () => undefined });
 }
 
-function click(target: Element): {
+function click(
+  target: Element,
+  onGalleryClose = vi.fn()
+): {
   event: MouseEvent;
   productDefaultPrevented: boolean;
   originalTarget: EventTarget | null;
@@ -32,7 +35,7 @@ function click(target: Element): {
 } {
   const onMediaClick = vi.fn(async () => undefined);
   const nativeClick = vi.fn();
-  const handlers: EventHandlers = { onMediaClick, onGalleryClose: vi.fn() };
+  const handlers: EventHandlers = { onMediaClick, onGalleryClose };
   let originalTarget: EventTarget | null = null;
   const capture = (event: MouseEvent): void => {
     originalTarget = event.target;
@@ -223,7 +226,8 @@ describe('unmarked video and icon click routing', () => {
     expect(isProcessableMedia(photo)).toBe(true);
     expect(click(photo).onMediaClick).toHaveBeenCalledExactlyOnceWith(
       photo,
-      expect.any(MouseEvent)
+      expect.any(MouseEvent),
+      expect.objectContaining({ tweetInfo: expect.any(Object) })
     );
     expect(click(external).onMediaClick).not.toHaveBeenCalled();
   });
@@ -242,6 +246,19 @@ describe('unmarked video and icon click routing', () => {
     }
   });
 
+  it('leaves a video without a request post to the host', () => {
+    setMode('block-controls-only');
+    document.body.innerHTML = '<article><video src="blob:https://x.com/playing"></video></article>';
+    const video = document.querySelector('video')!;
+    expect(isProcessableMedia(video)).toBe(true);
+    const retirePending = vi.fn();
+    const routed = click(video, retirePending);
+    expect(retirePending).toHaveBeenCalledOnce();
+    expect(routed.productDefaultPrevented).toBe(false);
+    expect(routed.nativeClick).toHaveBeenCalledOnce();
+    expect(routed.onMediaClick).not.toHaveBeenCalled();
+  });
+
   it.each(['block-controls-only', 'allow-all'] as const)(
     'opens a direct unmarked video surface in %s',
     (mode) => {
@@ -255,7 +272,11 @@ describe('unmarked video and icon click routing', () => {
       expect(isProcessableMedia(video)).toBe(true);
       const routed = click(video);
       expect(routed.productDefaultPrevented).toBe(true);
-      expect(routed.onMediaClick).toHaveBeenCalledExactlyOnceWith(video, routed.event);
+      expect(routed.onMediaClick).toHaveBeenCalledExactlyOnceWith(
+        video,
+        routed.event,
+        expect.objectContaining({ tweetInfo: expect.any(Object) })
+      );
       expect(routed.nativeClick).not.toHaveBeenCalled();
     }
   );
@@ -279,7 +300,10 @@ describe('unmarked video and icon click routing', () => {
         if (mode === 'allow-all') {
           expect(routed.onMediaClick).toHaveBeenCalledWith(
             target instanceof HTMLElement ? target : button,
-            routed.event
+            routed.event,
+            expect.objectContaining({
+              ownership: expect.objectContaining({ requestTweetId: '333' }),
+            })
           );
           expect(routed.nativeClick).not.toHaveBeenCalled();
         } else {

@@ -3,6 +3,7 @@
 
 /** Bounded media proof for an unmarked native video button on X. */
 
+import { X_WEB_VIDEO_SURFACE } from '@constants/selectors';
 import { isVideoControlElement } from '@shared/dom/utils';
 import { isVideoThumbnailUrl } from '@shared/utils/media/video-preview';
 import { isValidMediaUrl } from '@shared/utils/url/validator';
@@ -154,7 +155,14 @@ export function findNativeVideoControlMedia(target: HTMLElement): NativeVideoCon
     let thumbnailUrl: string | null = null;
     let imageCount = 0;
     for (const image of scope.querySelectorAll('img')) {
-      imageCount++;
+      // X overlays the credited author's avatar inside the player. It is
+      // neither a video thumbnail nor a competing attachment.
+      const avatar =
+        image.src.startsWith('https://pbs.twimg.com/profile_images/') &&
+        (!image.currentSrc || image.currentSrc.startsWith('https://pbs.twimg.com/profile_images/'));
+      if (!avatar || !button.matches(X_WEB_VIDEO_SURFACE)) {
+        imageCount++;
+      }
       if (image.closest('article') !== article) {
         return null;
       }

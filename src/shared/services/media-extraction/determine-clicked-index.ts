@@ -233,8 +233,10 @@ export function matchClickedMedia(
       const api = mediaItems[index]?.metadata?.apiData as Record<string, unknown> | undefined;
       const ownership = evidence.ownership;
       const ownRequest =
-        ownership.scope === 'clickable' && api?.tweet_id === ownership.requestTweetId;
+        (ownership.scope === 'clickable' || ownership.scope === 'video-credit') &&
+        api?.tweet_id === ownership.requestTweetId;
       const directQuote =
+        ownership.scope !== 'video-credit' &&
         api?.sourceLocation === 'quoted' &&
         api.quoteParentTweetId === ownership.requestTweetId &&
         api.quotedTweetId === api.tweet_id &&

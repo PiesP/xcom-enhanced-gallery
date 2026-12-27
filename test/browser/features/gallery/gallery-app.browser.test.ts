@@ -461,6 +461,31 @@ describe('GalleryApp media-click currentness', () => {
     await app.cleanup();
   });
 
+  it('exports safe failure details even when console metadata is collapsed', async () => {
+    state.extract.mockResolvedValue({
+      success: false,
+      mediaItems: [],
+      failureKind: 'denied',
+      apiHttpStatus: 403,
+      tweetInfo: { tweetId: '123456789' },
+      metadata: {
+        strategy: 'api-extraction-failed',
+        domRecovery: 'dom-clicked-media-unavailable',
+        error: 'private',
+      },
+    });
+    const app = new GalleryApp({ destroy: vi.fn() } as never);
+    try {
+      await app.initialize();
+      await state.handlers?.onMediaClick(document.createElement('video'), new MouseEvent('click'));
+      expect(state.warn.mock.calls[0]?.[0].message).toBe(
+        'Media extraction returned no items {"failure":"denied","strategy":"api-extraction-failed","dom":"dom-clicked-media-unavailable","http":403,"post":true,"type":"video","identity":false}'
+      );
+    } finally {
+      await app.cleanup();
+    }
+  });
+
   it.each([
     ['denied', 'msg.err.loadMedia.denied'],
     ['unreadable', 'msg.err.loadMedia.unreadable'],

@@ -91,6 +91,7 @@ export interface TweetInfo {
 
 /** Media extraction options */
 export interface MediaExtractionOptions {
+  readonly clickContext?: TweetClickContext | undefined;
   readonly signal?: AbortSignal | undefined;
   /** Immutable click-time evidence retained across asynchronous extraction. */
   readonly clickedMediaEvidence?: ClickedMediaEvidence | undefined;
@@ -111,7 +112,7 @@ export interface ClickedMediaOwnership {
   readonly requestTweetId: string;
   readonly ownerTweetId: string | null;
   /** A clickable branch is a candidate, not proof of a quote relationship. */
-  readonly scope: 'owned' | 'quoted' | 'clickable';
+  readonly scope: 'owned' | 'quoted' | 'clickable' | 'video-credit';
 }
 
 export interface TweetClickContext {

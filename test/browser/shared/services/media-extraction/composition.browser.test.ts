@@ -57,6 +57,32 @@ describe('composed extraction session', () => {
     session.dispose();
   });
 
+  it('uses the admitted post and media snapshot without querying the target again', async () => {
+    const ports = collaborators();
+    ports.api.extract.mockResolvedValue(selected);
+    const session = new MediaExtractionService(ports);
+    const image = document.createElement('img');
+    image.src = 'https://pbs.twimg.com/media/replaced.jpg';
+    try {
+      const evidence = { mediaType: 'image', urls: ['first'], sourceKey: 'first' } as const;
+      await session.extractFromClickedElement(image, {
+        clickContext: context,
+        clickedMediaEvidence: evidence,
+      });
+      expect(ports.readContext).not.toHaveBeenCalled();
+      expect(ports.api.extract).toHaveBeenCalledExactlyOnceWith(
+        context.tweetInfo,
+        image,
+        expect.objectContaining({
+          clickedMediaEvidence: { ...evidence, ownership: context.ownership },
+        }),
+        expect.any(String)
+      );
+    } finally {
+      session.dispose();
+    }
+  });
+
   it('keeps missing click context distinct from cancellation', async () => {
     const ports = collaborators();
     ports.readContext.mockReturnValue(null);

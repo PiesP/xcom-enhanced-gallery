@@ -83,18 +83,19 @@ export async function handleMediaClick(
   }
 
   try {
-    // Video has a separate native-player recovery path. Other previews need
-    // a local request context before we take the click away from the host.
-    if (
-      !extractClickContext(mediaTarget) &&
-      captureClickedMediaEvidence(mediaTarget).mediaType !== 'video'
-    ) {
+    // Extraction cannot start without a request post, even for a playing video.
+    const context = extractClickContext(mediaTarget);
+    if (!context) {
+      // Retire any older extraction or recovery action before native playback.
+      if (captureClickedMediaEvidence(mediaTarget).mediaType === 'video') {
+        handlers.onGalleryClose();
+      }
       return;
     }
 
     event.stopImmediatePropagation();
     event.preventDefault();
-    await handlers.onMediaClick(mediaTarget, event);
+    await handlers.onMediaClick(mediaTarget, event, context);
   } catch (error) {
     logger.warn('Media click handling failed', error);
   }
