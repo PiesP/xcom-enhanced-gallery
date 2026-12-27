@@ -185,6 +185,9 @@ export function installEarlyMediaClickReplay(
     }
     const identity = captureIdentity(event, target, documentRef, extractor);
     if (!identity) {
+      if (pendingClick && captureClickedMediaEvidence(target).mediaType === 'video') {
+        pendingClick = null;
+      }
       return;
     }
 

@@ -23,7 +23,10 @@ function setMode(mode: VideoClickMode): void {
   registerSettings({ get: () => mode, set: async () => undefined });
 }
 
-function click(target: Element): {
+function click(
+  target: Element,
+  onGalleryClose = vi.fn()
+): {
   event: MouseEvent;
   productDefaultPrevented: boolean;
   originalTarget: EventTarget | null;
@@ -32,7 +35,7 @@ function click(target: Element): {
 } {
   const onMediaClick = vi.fn(async () => undefined);
   const nativeClick = vi.fn();
-  const handlers: EventHandlers = { onMediaClick, onGalleryClose: vi.fn() };
+  const handlers: EventHandlers = { onMediaClick, onGalleryClose };
   let originalTarget: EventTarget | null = null;
   const capture = (event: MouseEvent): void => {
     originalTarget = event.target;
@@ -248,7 +251,9 @@ describe('unmarked video and icon click routing', () => {
     document.body.innerHTML = '<article><video src="blob:https://x.com/playing"></video></article>';
     const video = document.querySelector('video')!;
     expect(isProcessableMedia(video)).toBe(true);
-    const routed = click(video);
+    const retirePending = vi.fn();
+    const routed = click(video, retirePending);
+    expect(retirePending).toHaveBeenCalledOnce();
     expect(routed.productDefaultPrevented).toBe(false);
     expect(routed.nativeClick).toHaveBeenCalledOnce();
     expect(routed.onMediaClick).not.toHaveBeenCalled();

@@ -16,6 +16,7 @@ import {
 } from '@shared/dom/utils';
 import { logger } from '@shared/logging/logger';
 import type { EventHandlers, GalleryEventOptions } from '@shared/services/event-manager';
+import { captureClickedMediaEvidence } from '@shared/services/media-extraction/determine-clicked-index';
 import { extractClickContext } from '@shared/services/media-extraction/extractors/tweet-info-extractor';
 import { gallerySignals } from '@shared/state/signals/gallery.signals';
 import type { VideoClickMode } from '@shared/types/settings.types';
@@ -85,6 +86,10 @@ export async function handleMediaClick(
     // Extraction cannot start without a request post, even for a playing video.
     const context = extractClickContext(mediaTarget);
     if (!context) {
+      // Retire any older extraction or recovery action before native playback.
+      if (captureClickedMediaEvidence(mediaTarget).mediaType === 'video') {
+        handlers.onGalleryClose();
+      }
       return;
     }
 

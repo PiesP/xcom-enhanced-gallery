@@ -112,7 +112,7 @@ export interface ClickedMediaOwnership {
   readonly requestTweetId: string;
   readonly ownerTweetId: string | null;
   /** A clickable branch is a candidate, not proof of a quote relationship. */
-  readonly scope: 'owned' | 'quoted' | 'clickable';
+  readonly scope: 'owned' | 'quoted' | 'clickable' | 'video-credit';
 }
 
 export interface TweetClickContext {

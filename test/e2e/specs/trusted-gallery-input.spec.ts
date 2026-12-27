@@ -90,15 +90,18 @@ for (const phase of ['extension startup', 'userscript'] as const) {
 }
 
 test('leaves video without a request post native during extension startup', async ({ page }) => {
-  await page.setContent('<article><video id="player"></video></article>');
+  await page.setContent(
+    '<article><a href="/author/status/333"><time>Post</time></a><video id="first"></video></article><article><video id="player"></video></article>'
+  );
   await page.addScriptTag({ content: earlyInputBundle });
   await page.evaluate(() => {
     window.__xegEarlyInputObserver = window.__xegEarlyInputFixture.observeEarlyClicks();
-    document.querySelector('video')!.onclick = (event) => {
+    document.querySelector<HTMLVideoElement>('#player')!.onclick = (event) => {
       document.body.dataset.nativeClick = String(!event.defaultPrevented);
     };
   });
-  await page.locator('video').click();
+  await page.locator('#first').click();
+  await page.locator('#player').click();
   await expect(page.locator('body')).toHaveAttribute('data-native-click', 'true');
   expect(
     await page.evaluate(async () => {

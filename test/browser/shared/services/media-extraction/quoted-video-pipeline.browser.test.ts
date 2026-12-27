@@ -8,6 +8,7 @@ import type { TwitterMedia, TwitterTweet } from '@shared/services/media/types';
 import { captureClickedMediaEvidence } from '@shared/services/media-extraction/determine-clicked-index';
 import { TweetInfoExtractor } from '@shared/services/media-extraction/extractors/tweet-info-extractor';
 import { MediaExtractionService } from '@shared/services/media-extraction/media-extraction-service';
+import { isProcessableMedia } from '@shared/utils/media/media-click-detector';
 import { handleMediaClick } from '@shared/utils/events/handlers/media-click';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
@@ -163,8 +164,8 @@ async function clickThroughProduction(button: HTMLButtonElement) {
     pending = handleMediaClick(
       event as MouseEvent,
       {
-        onMediaClick: async (element) => {
-          result = await service.extractFromClickedElement(element);
+        onMediaClick: async (element, _event, clickContext) => {
+          result = await service.extractFromClickedElement(element, { clickContext });
         },
         onGalleryClose: () => {
           throw new Error('Unexpected gallery close');
@@ -194,6 +195,102 @@ describe('production quoted-video pipeline', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     document.body.replaceChildren();
+  });
+
+  function creditedSurface(extra = ''): HTMLButtonElement {
+    settings.mode = 'block-controls-only';
+    document.body.innerHTML = `<article>
+      <a href="/original/status/111/video/1">Source</a>
+      <div role="group" data-press-control><div>
+        <video src="blob:https://x.com/current" poster="${poster('700').replace('.jpg', '?format=webp')}"></video>
+        <div data-slot="xds-context-menu-trigger" data-press-control>
+          <img src="https://pbs.twimg.com/profile_images/123/avatar.png">
+          <div><button aria-hidden="true" tabindex="-1" aria-label="Pause"></button></div>
+        </div>
+      </div></div>
+      <a href="/author/status/222">Post</a>
+      <a href="/author/status/222/analytics">Views</a>
+      <a href="/author/status/222/quotes">Quotes</a>
+      ${extra}
+    </article>`;
+    return document.querySelector('button')!;
+  }
+
+  it('opens the exact credited video with a player avatar and untimed post links', async () => {
+    respond(tweet('111', [video('700')]));
+    const button = creditedSurface();
+    const { event, result } = await clickThroughProduction(button);
+    expect(event.defaultPrevented).toBe(true);
+    expect(result?.success).toBe(true);
+    expect(result?.mediaItems[result.clickedIndex!]).toMatchObject({
+      tweetId: '111',
+      url: source('700'),
+    });
+    expect(httpGet).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    tweet('111', [video('800')]),
+    tweet('111', [], tweet('333', [video('700')])),
+    tweet('111', [video('700'), video('700')]),
+  ])('rejects a credited source without a unique direct asset match %#', async (response) => {
+    respond(response);
+    const { result } = await clickThroughProduction(creditedSurface());
+    expect(result?.success).toBe(false);
+    expect(result?.mediaItems).toEqual([]);
+    expect(result?.metadata?.domRecovery).toBe('owner-unconfirmed');
+  });
+
+  it.each([
+    '<a href="/other/status/444/video/1">Second</a>',
+    '<video></video>',
+    '<a href="/other/status/444">Other</a>',
+  ])('rejects ambiguous credit context %s', (extra) => {
+    const button = creditedSurface(extra);
+    expect(new TweetInfoExtractor().extractContext(button)).toBeNull();
+  });
+
+  it('does not confirm a credit just because it shares a wrapper with the player', async () => {
+    const button = creditedSurface();
+    const group = document.querySelector('[role="group"]')!;
+    const wrapper = document.createElement('div');
+    group.before(wrapper);
+    wrapper.append(document.querySelector('a')!, group);
+    expect(new TweetInfoExtractor().extractContext(button)?.ownership).toEqual({
+      scope: 'video-credit',
+      requestTweetId: '111',
+      ownerTweetId: null,
+    });
+    respond(tweet('111', [video('800')]));
+    const { result } = await clickThroughProduction(button);
+    expect(result?.success).toBe(false);
+    expect(result?.metadata?.domRecovery).toBe('owner-unconfirmed');
+  });
+
+  it('does not use the player blob when the credit request fails', async () => {
+    httpGet.mockRejectedValue(new Error('offline'));
+    const { result } = await clickThroughProduction(creditedSurface());
+    expect(result?.success).toBe(false);
+    expect(result?.metadata?.domRecovery).toBe('owner-unconfirmed');
+    expect(result?.mediaItems).toEqual([]);
+  });
+
+  it('keeps a paused credit with a matching thumbnail selectable', async () => {
+    respond(tweet('111', [video('700')]));
+    const button = creditedSurface();
+    button.setAttribute('aria-label', 'Play');
+    button.parentElement!.insertAdjacentHTML('beforebegin', `<img src="${poster('700')}">`);
+    const { result } = await clickThroughProduction(button);
+    expect(result?.mediaItems[result.clickedIndex!]).toMatchObject({
+      tweetId: '111',
+      url: source('700'),
+    });
+  });
+
+  it('does not ignore a competing photo in the credited player', () => {
+    const button = creditedSurface();
+    document.querySelector('img')!.src = 'https://pbs.twimg.com/media/photo.jpg';
+    expect(isProcessableMedia(button)).toBe(false);
   });
 
   it('routes each installed unavailable fixture button through the production click handler', async () => {

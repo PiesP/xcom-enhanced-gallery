@@ -21,6 +21,13 @@ During startup and normal operation, XEG leaves the click in X when it cannot
 identify a post to query. A bounded quote can still use the enclosing post for
 the request. The response must establish which attachment belongs to the quote.
 
+On a single-video post, X can show the original author's avatar in the
+player and link to the original post via a separate `/video/1` credit. The
+avatar is not an attachment. When the post and credit disagree, the gallery
+can query the credit as a candidate. Only a unique direct match to the
+clicked asset can establish ownership. A quoted variant or the host player's
+blob URL cannot substitute for that match.
+
 A button's padding, text and SVG icon use the same control boundaries. An image
 or link does not become a video interaction because another video shares its post.
 Classification does not establish media ownership: extraction still requires the

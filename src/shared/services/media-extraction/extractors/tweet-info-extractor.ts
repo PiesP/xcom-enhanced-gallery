@@ -6,7 +6,7 @@
  * @description Extracts tweet metadata using a concise strategy pipeline.
  */
 
-import { STATUS_LINK_SELECTOR } from '@constants/selectors';
+import { STATUS_LINK_SELECTOR, X_WEB_VIDEO_SURFACE } from '@constants/selectors';
 import { logger } from '@shared/logging/logger';
 import type { TweetClickContext, TweetInfo } from '@shared/types/media.types';
 import { extractUsernameFromUrl, isHostMatching, TWITTER_HOSTS } from '@shared/utils/url/host';
@@ -299,6 +299,50 @@ function requestInfo(
   return link ? { ...link, extractionMethod: 'request-context', confidence: 0.85 } : null;
 }
 
+// A credited video can have a separate /video/1 link beside the post's
+// untimed permalink. Query that credit only as a candidate. The API must
+// match the clicked asset on the requested post before it can be selected.
+function videoCreditContext(
+  article: HTMLElement,
+  links: ReturnType<typeof getOwnStatusLinks>
+): TweetClickContext | null {
+  if (article.querySelectorAll('video').length !== 1) {
+    return null;
+  }
+  const credits = links.filter(({ link }) =>
+    /\/video\/\d+\/?$/u.test(new URL(link.tweetUrl).pathname)
+  );
+  const [candidate] = credits;
+  if (!candidate || credits.length !== 1) {
+    return null;
+  }
+  const credit = strictStatusLink(candidate.anchor);
+  if (!credit || !new URL(credit.tweetUrl).pathname.endsWith('/video/1')) {
+    return null;
+  }
+  // Analytics and quote navigation can repeat the post ID, but only a
+  // standalone permalink can establish the enclosing post.
+  const others = links.filter((item) => item !== candidate);
+  const post = others.find(
+    ({ anchor }) => strictStatusLink(anchor) && !anchor.matches('a[href*="/photo/"]')
+  );
+  if (
+    !post ||
+    post.link.tweetId === credit.tweetId ||
+    others.some(({ link }) => link.tweetId !== post.link.tweetId)
+  ) {
+    return null;
+  }
+  return {
+    tweetInfo: { ...credit, extractionMethod: 'request-context', confidence: 0.85 },
+    ownership: Object.freeze({
+      requestTweetId: credit.tweetId,
+      ownerTweetId: null,
+      scope: 'video-credit',
+    }),
+  };
+}
+
 /** Keep query context separate from ownership in a bounded clickable branch. */
 export function extractClickContext(element: HTMLElement): TweetClickContext | null {
   let owner = extractTweetInfo(element);
@@ -389,12 +433,18 @@ export function extractClickContext(element: HTMLElement): TweetClickContext | n
       }
     }
   }
-  if (
-    !boundary &&
-    owner?.metadata?.isTweetContainer === true &&
-    new Set(getOwnStatusLinks(article, element).map(({ link }) => link.tweetId)).size > 1
-  ) {
-    owner = null;
+  if (!boundary) {
+    const surface = !parentArticle && element.matches(X_WEB_VIDEO_SURFACE);
+    if (surface || owner?.metadata?.isTweetContainer === true) {
+      const links = getOwnStatusLinks(article, element);
+      if (new Set(links.map(({ link }) => link.tweetId)).size > 1) {
+        // A wrapper around the player and credit does not prove ownership.
+        if (surface) {
+          return videoCreditContext(article, links);
+        }
+        owner = null;
+      }
+    }
   }
   if (!boundary && !owner) {
     // A nested article can be a quote candidate only inside its immediate
