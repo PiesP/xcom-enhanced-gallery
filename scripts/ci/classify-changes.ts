@@ -123,9 +123,12 @@ export function classifyChanges(
     } else if (path === '.github/workflows/release.yaml') {
       known = true;
       select('unit');
-    } else if (path.startsWith('.github/actions/')) {
+    } else if (
+      path.startsWith('.github/actions/workflow-decision/') ||
+      path === '.github/actions/tsconfig.json'
+    ) {
       known = true;
-      select('unit');
+      select('quality', 'codeql_javascript');
     }
     if (
       path.startsWith('.github/workflows/') ||
