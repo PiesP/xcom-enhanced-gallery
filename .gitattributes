@@ -10,6 +10,9 @@
 *.mjs text eol=lf
 *.cjs text eol=lf
 
+# Provider fixtures are verified byte for byte before execution.
+test/fixtures/*-provider/*.txt text eol=lf
+
 # Config/Data
 *.json text eol=lf
 *.yaml text eol=lf

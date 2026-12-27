@@ -5,8 +5,9 @@
 its fixed TypeScript helper closure to a private runner directory. The
 `packages/core` gitlink remains the product runtime dependency and does not
 provide the security workflow helper. The scanner image is resolved independently
-from the reviewed tool-metadata source by the `pin-metadata` job; failed metadata
-preparation fails both OSV jobs even when the changed-path scan would be skipped.
+from the reviewed tool-metadata source by the `pin-metadata` job. Failed metadata
+preparation fails the event-selected OSV job even on an unaffected-path route.
+The alternate OSV job skips according to its event condition.
 
 The PR diff and full scanners publish distinct job names. `pr-gate/osv / osv-scan`
 is the sole stable OSV decision: it requires successful classification and pin
