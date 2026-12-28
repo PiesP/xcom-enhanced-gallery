@@ -9,6 +9,7 @@
 import { buildTweetResultByRestIdUrl, TWITTER_API_CONFIG } from '@shared/core/twitter-api/endpoint';
 import { logger } from '@shared/logging/logger';
 import { isHttpResponseSizeLimitError } from '@shared/error/http-response-size-limit-error';
+import { getCookieValueSync } from '@shared/services/cookie/cookie-utils';
 import { getHttpRequestService } from '@shared/services/http-request-service';
 import {
   getCsrfTokenAsync,
@@ -104,6 +105,7 @@ export function normalizeTweetMetadataRequestFailure(error: unknown): {
 interface ApiRequestContext {
   readonly authorization: string;
   readonly csrfToken: string;
+  readonly guestToken: string | undefined;
   readonly origin: string | undefined;
   readonly href: string | undefined;
 }
@@ -294,7 +296,13 @@ function noApiMedia(json: TwitterAPIResponse): TweetMediaEntry[] {
 async function resolveRequestContext(location?: LocationConfig): Promise<ApiRequestContext> {
   const loc = location ?? resolveLocationConfig();
   const csrfToken = (await getCsrfTokenAsync()) ?? '';
+  // Use only the guest session already issued to this X page.
+  const guest =
+    !csrfToken && loc.origin === 'https://x.com' && loc.hostname === 'x.com'
+      ? getCookieValueSync('gt')
+      : undefined;
   return {
+    guestToken: guest && /^[0-9]{1,20}$/u.test(guest) ? guest : undefined,
     authorization: resolveBearerToken(),
     csrfToken,
     origin: loc.origin,
@@ -382,11 +390,12 @@ async function apiRequest(
 
   const headers = new Headers({
     authorization: requestContext.authorization,
-    'x-csrf-token': requestContext.csrfToken,
     'x-twitter-client-language': 'en',
     'x-twitter-active-user': 'yes',
     'content-type': 'application/json',
-    'x-twitter-auth-type': 'OAuth2Session',
+    ...(requestContext.guestToken
+      ? { 'x-guest-token': requestContext.guestToken }
+      : { 'x-csrf-token': requestContext.csrfToken, 'x-twitter-auth-type': 'OAuth2Session' }),
   });
 
   const sourceOrigin = safePageOrigin(requestContext.origin);
@@ -603,6 +612,7 @@ export class TweetMetadataReuse {
       !!previous &&
       previous.authorization === next.authorization &&
       previous.csrfToken === next.csrfToken &&
+      previous.guestToken === next.guestToken &&
       previous.origin === next.origin &&
       previous.href === next.href
     );

@@ -7,6 +7,13 @@ field toggles, and request headers are maintained by
 `src/shared/services/media/twitter-api-client.ts`. Do not update only the ID:
 the URL's operation and feature set form one request contract.
 
+On `https://x.com`, a page without a CSRF token can use its existing numeric
+`gt` cookie for the guest request header. A CSRF token takes precedence and
+selects the signed-in headers. Guest changes invalidate in-flight and cached
+metadata. Neither session value belongs in the URL, logs or persisted settings.
+Both paths use the same operation and response parser. A denial does not
+trigger a retry with a different identity.
+
 The client accepts `data.tweetResult.result` as a direct `Tweet`, up to two
 `TweetWithVisibilityResults` wrappers, or a bounded unavailable/tombstone
 result. The requested numeric root tweet ID must match. A direct quote may
