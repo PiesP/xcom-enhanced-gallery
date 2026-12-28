@@ -193,6 +193,7 @@ test.each([
   ['2.3.9', '2.3.10'],
   ['2.3.10', '2.4.0'],
   ['2.4.0', '2.5.0'],
+  ['2.5.0', '2.5.1'],
 ])(
   'v%s public assets upgrade only to a v%s candidate',
   async (previousVersion, candidateVersion) => {
@@ -241,7 +242,7 @@ test.each([
       const versionMismatch = { actual: previousVersion, expected: candidateVersion };
       for (const [changed, error] of [
         [{ ...input, candidateVersion: previousVersion }, versionMismatch],
-        [{ ...input, previousVersion: '2.5.0' }, /Unsupported public version: 2\.5\.0/u],
+        [{ ...input, previousVersion: '2.5.1' }, /Unsupported public version: 2\.5\.1/u],
         [
           {
             ...input,

@@ -8,9 +8,13 @@ roughly adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-28
+
 ### Fixed
 
 - **Animated GIFs on X** — Open a playing or paused GIF on the first click, even while its loading thumbnail is visible. The visible playback button still controls playback on X.
+- **Quoted videos** — Open the original video from a quoted post even when X shows an analytics or quotes link beside the parent post.
+- **Signed-out browsing** — Open public media using the guest session provided by X. This fixes HTTP 403 errors when opening videos from direct and quoted posts.
 
 ## [2.5.0] - 2026-12-27
 

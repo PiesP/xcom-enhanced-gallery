@@ -93,6 +93,8 @@ memory/
 /validation/windows/release-upgrade/v2.3.10-extension/
 /validation/windows/release-upgrade/v2.4.0.user.js
 /validation/windows/release-upgrade/v2.4.0-extension/
+/validation/windows/release-upgrade/v2.5.0.user.js
+/validation/windows/release-upgrade/v2.5.0-extension/
 /validation/windows/inputs/settings-persistence.json
 /validation/windows/inputs/opening-feedback.json
 /validation/windows/inputs/media-download-recovery.json
