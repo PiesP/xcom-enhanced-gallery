@@ -700,8 +700,20 @@ of an existing host video must stop without stopping the gallery video. Closing
 must release suppression so the original and replacement videos can play again.
 The four-second fixture videos loop only for this prolonged host-action check;
 the receipt keeps the fresh gallery video's original non-looping state. A host
-counts as stopped only while decoded, unended and paused, and gallery progress
-is measured inside a short interval before the next loop boundary.
+counts as stopped only when the same connected, looping video is decoded,
+unended and paused at both ends of a 350 ms observation. Reject a `playing`
+event or a sampled time change of 50 ms or more in either direction.
+Gallery progress is measured before the next loop boundary.
+
+After the replacement has settled, reload its media and call `play()` before
+metadata arrives. Record the immediate unpaused state, then require `play`
+followed by `pause` without `playing` or sustained progress. Recheck decoded
+stability and gallery playback. For live checks, track the clicked poster and
+element identity across replacements. A missing element is inconclusive.
+Record the event order, readiness and elapsed media time before reporting
+overlapping playback. A single `paused === false` sample can occur before
+the queued `play` event reaches the gallery's capture listener.
+
 The first gallery also opens its real Video clicks settings control, changes all
 three modes with trusted keyboard input, checks persisted values and visible
 help, then restores the exact prior stored value. It then saves `allow-all`
