@@ -15,6 +15,7 @@ const UPGRADE_TRANSITIONS = [
   { previousVersion: '2.3.9', candidateVersion: '2.3.10' },
   { previousVersion: '2.3.10', candidateVersion: '2.4.0' },
   { previousVersion: '2.4.0', candidateVersion: '2.5.0' },
+  { previousVersion: '2.5.0', candidateVersion: '2.5.1' },
 ] as const;
 const CANDIDATE_USER_PATH = 'dist/xcom-enhanced-gallery.user.js';
 const SCRIPT_NAME = 'X.com Enhanced Gallery';
