@@ -1588,6 +1588,46 @@ describe('production quoted-video pipeline', () => {
     }
   });
 
+  it.each([
+    ['Asset_1', true],
+    ['Other_2', false],
+  ] as const)('checks the standalone GIF poster %s alongside its MP4', async (asset, expected) => {
+    settings.mode = 'block-controls-only';
+    const mp4 = 'https://video.twimg.com/tweet_video/Asset_1.mp4';
+    const thumb = 'https://pbs.twimg.com/tweet_video_thumb/';
+    respond(
+      tweet('222', [
+        {
+          ...video('700'),
+          type: 'animated_gif',
+          media_url_https: thumb + 'Asset_1.jpg',
+          video_info: { variants: [{ content_type: 'video/mp4', url: mp4 }] },
+        },
+      ])
+    );
+    document.body.innerHTML = `<article><a href="/author_222/status/222"><time>Now</time></a>
+      <div><video src="${mp4}" poster="${thumb}${asset}?format=webp&name=large"></video>
+        <div data-slot="xds-context-menu-trigger" data-press-control>
+          <button aria-hidden="true" tabindex="-1"></button>
+        </div>
+      </div></article>`;
+    const button = document.querySelector('button')!;
+    const result = await new MediaExtractionService().extractFromClickedElement(button);
+    expect(httpGet).toHaveBeenCalledOnce();
+    // A mismatched API thumbnail still permits recovery of the exact DOM MP4.
+    expect(result.success).toBe(true);
+    const selected = result.mediaItems[result.clickedIndex!];
+    expect(selected).toMatchObject({ tweetId: '222', url: mp4 });
+    if (expected) {
+      expect(selected?.metadata?.apiData).toMatchObject({
+        tweet_id: '222',
+        typeOriginal: 'animated_gif',
+      });
+    } else {
+      expect(selected?.metadata?.apiData).toBeUndefined();
+    }
+  });
+
   it('rejects a rendered WebP shared by distinct JPEG and WebP originals', async () => {
     respond(
       tweet(
