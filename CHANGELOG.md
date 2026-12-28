@@ -10,7 +10,7 @@ roughly adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **Animated GIFs on X** — Click a playing or paused GIF to open the gallery. The visible playback button still controls playback on X.
+- **Animated GIFs on X** — Open a playing or paused GIF on the first click, even while its loading thumbnail is visible. The visible playback button still controls playback on X.
 
 ## [2.5.0] - 2026-12-27
 

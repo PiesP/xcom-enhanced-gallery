@@ -111,6 +111,19 @@ function hasTrustedVideoInput(video: HTMLVideoElement): boolean | null {
   return trusted;
 }
 
+function isLoadingGifPoster(video: HTMLVideoElement, image: HTMLImageElement): boolean {
+  const asset = /^\/tweet_video\/([A-Za-z0-9_-]+)\.mp4$/u.exec(new URL(video.src).pathname)?.[1];
+  if (!asset || !video.poster || (video.currentSrc && video.currentSrc !== video.src)) {
+    return false;
+  }
+  const poster = new URL(video.poster);
+  return (
+    poster.pathname === `/tweet_video_thumb/${asset}` &&
+    image.src === video.poster &&
+    (!image.currentSrc || image.currentSrc === video.poster)
+  );
+}
+
 function sharesControlOwner(candidate: HTMLElement, button: HTMLButtonElement): boolean {
   const boundary = candidate.closest(CANDIDATE_OWNER_BOUNDARY);
   return !boundary || boundary.contains(button);
@@ -132,18 +145,18 @@ export function findNativeVideoControlMedia(target: HTMLElement): NativeVideoCon
   ) {
     return null;
   }
-  // The GIF belongs to the adjacent video, never to media inside the trigger.
-  const gifTrigger = button.closest(X_WEB_GIF_TRIGGER);
-  if (gifTrigger?.querySelector('video, img')) {
-    return null;
-  }
   const article = button.closest('article');
   if (!article) {
     return null;
   }
 
-  let scope: HTMLElement | null = button.parentElement;
-  for (let hops = 0; hops < MAX_SCOPE_HOPS && scope && scope !== article; hops++) {
+  // Inspect the adjacent GIF and its trigger together, even while the poster is visible.
+  const gifTrigger = button.closest<HTMLElement>(X_WEB_GIF_TRIGGER);
+  if (gifTrigger && (button.parentElement !== gifTrigger || !button.matches(X_WEB_VIDEO_SURFACE))) {
+    return null;
+  }
+  let scope = (gifTrigger ?? button).parentElement;
+  for (let hops = gifTrigger ? 1 : 0; hops < MAX_SCOPE_HOPS && scope && scope !== article; hops++) {
     if (scope.querySelector('article')) {
       return null;
     }
@@ -165,7 +178,7 @@ export function findNativeVideoControlMedia(target: HTMLElement): NativeVideoCon
       const avatar =
         image.src.startsWith('https://pbs.twimg.com/profile_images/') &&
         (!image.currentSrc || image.currentSrc.startsWith('https://pbs.twimg.com/profile_images/'));
-      if (!avatar || !button.matches(X_WEB_VIDEO_SURFACE)) {
+      if (gifTrigger || !avatar || !button.matches(X_WEB_VIDEO_SURFACE)) {
         imageCount++;
       }
       if (image.closest('article') !== article) {
@@ -191,6 +204,19 @@ export function findNativeVideoControlMedia(target: HTMLElement): NativeVideoCon
     const trustedVideoInput = video ? hasTrustedVideoInput(video) : false;
     if (trustedVideoInput === null) {
       return null;
+    }
+    if (gifTrigger && imageCount > 0) {
+      if (
+        !video ||
+        imageCount !== 1 ||
+        !thumbnail ||
+        !gifTrigger.contains(thumbnail) ||
+        !isLoadingGifPoster(video, thumbnail)
+      ) {
+        return null;
+      }
+      // The transient duplicate can disappear before an early click is replayed.
+      return { video, thumbnail: null, thumbnailUrl: null };
     }
     if (thumbnail || (video && trustedVideoInput && imageCount === 0)) {
       return { video, thumbnail, thumbnailUrl };

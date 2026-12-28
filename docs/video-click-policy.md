@@ -19,7 +19,10 @@ states when diagnosing a missed click.
 
 An animated GIF can use a standalone video without the group wrapper. XEG
 recognizes the transparent button directly inside the trigger immediately
-following the GIF MP4. The visible playback button stays in X in all modes,
+following the GIF MP4. During initial loading, a single image inside the
+trigger may duplicate the video poster. Its URL must match the poster and the
+poster must identify the same GIF as the adjacent MP4. Removing that duplicate
+does not invalidate a pending click. The visible playback button stays in X in all modes,
 even when both buttons have the same translated label.
 
 During startup and normal operation, XEG leaves the click in X when it cannot
