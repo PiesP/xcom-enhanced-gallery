@@ -79,6 +79,49 @@ describe('nested quote request context with separate header and credit links', (
     document.body.replaceChildren();
   });
 
+  it('selects a linkless nested video when the parent also has post navigation', async () => {
+    document.body.innerHTML = `<article>
+      <div role="link" data-slot="embedded-tweet-frame">
+        <a href="/author_111/status/111">Quoted post</a>
+        <article><video poster="${poster('700')}"></video></article>
+      </div>
+      <a href="/author_222/status/222/analytics">Analytics</a>
+      <a href="/author_222/status/222">Post</a>
+      <a href="/author_222/status/222/quotes">Quotes</a>
+    </article>`;
+    const result = await new MediaExtractionService().extractFromClickedElement(
+      document.querySelector('video')!
+    );
+    expect(httpGet).toHaveBeenCalledTimes(1);
+    expect(requestedId(httpGet.mock.calls[0]![0])).toBe('222');
+    expect(result.mediaItems[result.clickedIndex!]).toMatchObject({
+      tweetId: '111',
+      url: source('700'),
+      sourceLocation: 'quoted',
+    });
+  });
+
+  it('does not derive a parent request from navigation alone', () => {
+    const target = nestedTarget();
+    for (const anchor of document.querySelectorAll('#outer > a')) {
+      anchor.setAttribute('href', '/author_222/status/222/analytics');
+    }
+    expect(new TweetInfoExtractor().extractContext(target)).toBeNull();
+  });
+
+  it.each([
+    '/author_222/status/444/analytics',
+    '/other/status/222/quotes',
+    'https://evil.example/author_222/status/222/analytics',
+    'https://user@x.com/author_222/status/222/analytics',
+    '/author_222/status/222/other',
+  ])('does not trust unmatched parent navigation %s', (href) => {
+    const target = nestedTarget();
+    const anchors = document.querySelectorAll('#outer > a');
+    anchors[0]!.setAttribute('href', href);
+    expect(new TweetInfoExtractor().extractContext(target)).toBeNull();
+  });
+
   it('keeps a narrow non-enclosing credit link out of confirmed ownership', () => {
     const target = nestedTarget();
     const extractor = new TweetInfoExtractor();
