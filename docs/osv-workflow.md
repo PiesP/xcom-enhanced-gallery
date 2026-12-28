@@ -62,9 +62,9 @@ a source revision. The security workflow pins
 `setup-project` to `ad03538c7d1acb701ccb9a8019e99e2408fb2072` and
 `prepare-osv` to `9a9471ad301e439bcd1ebc52334cf6b4399510e7`.
 The `pin-metadata` and `pinned-tools` jobs both check out the merged consumer
-source `813f703038f1196e44f79173cbb88d8b9b2718c5`. Its `.node-version` selects
-Node 26.15.0, `packageManager` selects pnpm 12.30.1, and the workspace catalog
-selects Vite+ 1.11.1 for the setup Action's global CLI. Its reviewed scanner
+source `e76de6cd2dc75b140e7a7ddb160fec7a66e31c32`. Its `.node-version` selects
+Node 26.15.1, `packageManager` selects pnpm 12.30.1, and the workspace catalog
+selects Vite+ 1.12.0 for the setup Action's global CLI. Its reviewed scanner
 metadata selects OSV 2.8.1 and Semgrep 1.190.0. The checkout pin remains
 independent of the provider Action, decision Action, and runtime gitlink pins.
 The original provider adoption replaced a base-checkout Python validator and
@@ -76,19 +76,15 @@ runtime gitlink, setup Action and separately adopted tool-metadata pin intact.
 Once a later provider pin is adopted, restore the previously verified full SHA
 in both `prepare-osv` calls and run the same workflow gates before landing.
 
-For a protected rollback of the pnpm and Vite+ activation, restore
-`5b088e39b52435363d2b6d957a86e95d25f8a7f7` in both tool-metadata checkouts
-and their consumer contract. This restores pnpm 12.28.0 and Vite+ 1.9.0 while
-keeping Node 26.15.0 and Semgrep 1.189.0. The earlier Semgrep rollback uses
-`4dd0f98f49d0347ac8bc68737e9d4867146da903` in the same locations and selects
-Semgrep 1.188.0, Node 26.15.0, pnpm 12.28.0 and Vite+ 1.9.0. Rerun security
-and CI gates before landing either change.
+For a protected rollback, select a reviewed consumer commit that retains
+the Node 26.15.1 security floor in both tool-metadata checkouts and their
+consumer contract. Older pins using Node 26.15.0 predate the JSON parser
+security fix. Rerun security and CI gates before landing.
 
-For the earlier Node security metadata activation, a protected rollback PR restores
-`d5f21b38d591ab6b5754c9960228e9292b6705f7` in both reviewed tool-metadata
-checkouts and their consumer contract. That rollback source selects Node 26.13.0
-and reintroduces the pre-fix tooling baseline; prefer a forward repair that keeps
-the patched runtime. Run the security and CI gates before any rollback lands.
+Historical rollback sources `5b088e39`, `4dd0f98f` and `d5f21b38` all
+select vulnerable Node 26 releases. Keep their scanner and package-manager
+history for diagnosis only. Apply any needed tooling repair on a patched
+runtime through a protected PR.
 Never substitute a candidate branch, mutable tag or runtime gitlink for the
 trusted helper source. Rollback instructions are a recovery procedure; they do
 not claim that a rollback has been deployed.
