@@ -640,7 +640,60 @@ describe('TweetMetadataReuse', () => {
     reuse.dispose();
   });
 
-  it.each(['bearer', 'csrf', 'origin', 'href', 'refresh'])(
+  it('keeps public metadata scoped to the current guest and prefers a signed-in session', async () => {
+    const cookie = vi.spyOn(document, 'cookie', 'get').mockReturnValue('gt=1234567890123456789');
+    getCsrfTokenAsync.mockResolvedValue(undefined);
+    const location = {
+      hostname: 'x.com',
+      origin: 'https://x.com',
+      href: 'https://x.com/a/status/222',
+    };
+    const reuse = new TweetMetadataReuse();
+    try {
+      await reuse.get('222', location);
+      await reuse.get('222', location);
+      expect(httpGet).toHaveBeenCalledTimes(1);
+      const [url, options] = httpGet.mock.calls[0]!;
+      expect(url).not.toContain('1234567890123456789');
+      expect(options.headers['x-guest-token']).toBe('1234567890123456789');
+      expect(options.headers).not.toHaveProperty('x-csrf-token');
+      expect(options.headers).not.toHaveProperty('x-twitter-auth-type');
+
+      cookie.mockReturnValue('gt=2234567890123456789');
+      await reuse.get('222', location);
+      expect(httpGet).toHaveBeenCalledTimes(2);
+      expect(httpGet.mock.calls[1]![1].headers['x-guest-token']).toBe('2234567890123456789');
+
+      getCsrfTokenAsync.mockResolvedValue('signed-in');
+      await reuse.get('222', location);
+      expect(httpGet).toHaveBeenCalledTimes(3);
+      const signed = httpGet.mock.calls[2]![1].headers;
+      expect(signed).not.toHaveProperty('x-guest-token');
+      expect(signed).toMatchObject({
+        'x-csrf-token': 'signed-in',
+        'x-twitter-auth-type': 'OAuth2Session',
+      });
+    } finally {
+      reuse.dispose();
+    }
+  });
+
+  it.each([
+    ['x.com', 'https://x.com', 'gt=123%0A456'],
+    ['x.com', 'https://x.com', 'gt=123456789012345678901'],
+    ['x.com', 'https://x.com.example', 'gt=123'],
+    ['twitter.com', 'https://x.com', 'gt=123'],
+  ])(
+    'excludes malformed or cross-origin guest context for %s and %s',
+    async (hostname, origin, cookie) => {
+      vi.spyOn(document, 'cookie', 'get').mockReturnValue(cookie);
+      getCsrfTokenAsync.mockResolvedValue(undefined);
+      await getTweetMedias('222', { hostname, origin, href: origin });
+      expect(httpGet.mock.calls[0]![1].headers).not.toHaveProperty('x-guest-token');
+    }
+  );
+
+  it.each(['bearer', 'csrf', 'guest', 'origin', 'href', 'refresh'])(
     'rejects a retired %s flight and keeps its late result out of the new context',
     async (boundary) => {
       let completeOld!: (value: unknown) => void;
@@ -661,12 +714,19 @@ describe('TweetMetadataReuse', () => {
         origin: 'https://x.com',
         href: 'https://x.com/outer/status/222',
       };
+      let guest = '1234567890123456789';
+      if (boundary === 'guest') {
+        getCsrfTokenAsync.mockResolvedValue(undefined);
+        vi.spyOn(document, 'cookie', 'get').mockImplementation(() => `gt=${guest}`);
+      }
       const old = reuse.get('222', location);
       await vi.waitFor(() => expect(httpGet).toHaveBeenCalledTimes(1));
       if (boundary === 'bearer') {
         resolveBearerToken.mockReturnValue('Bearer changed-token');
       } else if (boundary === 'csrf') {
         getCsrfTokenAsync.mockResolvedValue('changed-csrf');
+      } else if (boundary === 'guest') {
+        guest = '2234567890123456789';
       } else if (boundary === 'refresh') {
         reuse.invalidate();
       }
