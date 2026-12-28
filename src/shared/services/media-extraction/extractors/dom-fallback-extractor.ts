@@ -8,7 +8,7 @@
  */
 
 import { MEDIA } from '@constants/media';
-import { TWEET_TEXT_SELECTOR } from '@constants/selectors';
+import { TWEET_TEXT_SELECTOR, X_WEB_GIF_TRIGGER } from '@constants/selectors';
 import { normalizeErrorMessage } from '@shared/error/app-error-reporter';
 import { logger } from '@shared/logging/logger';
 import {
@@ -46,8 +46,17 @@ import {
   getImageDownloadSource,
 } from '@shared/utils/media/media-source';
 import { getOwnedNavigationOrdinal } from '@shared/utils/media/media-url-utils';
+import { findNativeVideoControlMedia } from '@shared/utils/media/native-video-control';
 import { isVideoPreview, isVideoThumbnailUrl } from '@shared/utils/media/video-preview';
 import { isValidMediaUrl } from '@shared/utils/url/validator';
+
+function findClickedMedia(target: HTMLElement): MediaElement | null {
+  // Generic traversal reaches the loading image before the adjacent GIF video.
+  if (target.parentElement?.matches(X_WEB_GIF_TRIGGER)) {
+    return findNativeVideoControlMedia(target)?.video ?? null;
+  }
+  return findMediaElementInDOM(target);
+}
 
 // A single selector list retains document order across images and videos.
 const DOM_MEDIA_SELECTOR = [
@@ -319,7 +328,7 @@ export class DOMFallbackExtractor implements MediaExtractorStrategy {
       }
 
       // Step 5: Determine which media was clicked
-      const clickedMedia = findMediaElementInDOM(clickedElement);
+      const clickedMedia = findClickedMedia(clickedElement);
       const mappedIndex = clickedMedia ? elementToIndexMap.get(clickedMedia) : undefined;
       if (mappedIndex === undefined) {
         return createFailureResult(
@@ -397,7 +406,7 @@ export class DOMFallbackExtractor implements MediaExtractorStrategy {
       }
 
       // Network callbacks may settle after navigation or after the clicked tile changes.
-      const currentClicked = findMediaElementInDOM(clickedElement);
+      const currentClicked = findClickedMedia(clickedElement);
       const currentOwnerAfterProbe = extractClickContext(clickedElement);
       const currentSource = currentClicked ? extractMediaUrlFromElement(currentClicked) : null;
       const currentContainer = article

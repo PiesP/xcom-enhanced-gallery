@@ -340,6 +340,36 @@ test('resumes the original trusted SVG path click through its bounded media link
   ]);
 });
 
+test('replays the first GIF click when its loading poster disappears during startup', async ({
+  page,
+}) => {
+  const poster = 'https://pbs.twimg.com/tweet_video_thumb/Asset_1?format=webp&name=large';
+  await page.route('https://pbs.twimg.com/**', (route) =>
+    route.fulfill({ contentType: 'image/png', body: MOCK_IMAGE })
+  );
+  await page.route('https://video.twimg.com/**', (route) => route.abort());
+  await page.setContent(`<article><a href="/author/status/333"><time>Post</time></a>
+    <div><video preload="none" src="https://video.twimg.com/tweet_video/Asset_1.mp4" poster="${poster}"></video>
+      <div data-slot="xds-context-menu-trigger" data-press-control>
+        <button id="gif-surface" type="button" aria-hidden="true" tabindex="-1"></button>
+        <div><img src="${poster}"></div>
+      </div>
+    </div></article>`);
+  await page.addScriptTag({ content: earlyInputBundle });
+  await page.evaluate(() => {
+    window.__xegEarlyInputObserver = window.__xegEarlyInputFixture.observeEarlyClicks();
+  });
+  await page.locator('#gif-surface').click();
+  expect(
+    await page.evaluate(async () => {
+      document.querySelector('img')!.remove();
+      const observer = window.__xegEarlyInputObserver!;
+      await observer.complete();
+      return observer.observations();
+    })
+  ).toEqual([{ trusted: true, target: 'gif-surface', mediaTarget: 'gif-surface' }]);
+});
+
 test('revalidates the video click mode before replaying a pending native control', async ({
   page,
 }) => {

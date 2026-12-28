@@ -1628,6 +1628,26 @@ describe('production quoted-video pipeline', () => {
     }
   });
 
+  it('recovers the adjacent GIF MP4 on a 403 while its loading poster is still visible', async () => {
+    settings.mode = 'block-controls-only';
+    httpGet.mockResolvedValue({ ok: false, status: 403, data: {} });
+    const mp4 = 'https://video.twimg.com/tweet_video/Asset_1.mp4';
+    const poster = 'https://pbs.twimg.com/tweet_video_thumb/Asset_1?format=webp&name=large';
+    document.body.innerHTML = `<article><a href="/author_222/status/222"><time>Now</time></a>
+      <div><video src="${mp4}" poster="${poster}"></video>
+        <div data-slot="xds-context-menu-trigger" data-press-control>
+          <button aria-hidden="true" tabindex="-1"></button>
+          <div><img src="${poster}"></div>
+        </div>
+      </div></article>`;
+    const button = document.querySelector('button')!;
+    const result = await new MediaExtractionService().extractFromClickedElement(button);
+    expect(httpGet).toHaveBeenCalledOnce();
+    expect(result.success).toBe(true);
+    expect(result.mediaItems).toMatchObject([{ tweetId: '222', url: mp4, type: 'video' }]);
+    expect(result.clickedIndex).toBe(0);
+  });
+
   it('rejects a rendered WebP shared by distinct JPEG and WebP originals', async () => {
     respond(
       tweet(

@@ -138,6 +138,7 @@ describe('unmarked video and icon click routing', () => {
           <div data-slot="xds-context-menu-trigger" data-press-control>
             <button id="surface" type="button" aria-hidden="true" tabindex="-1"></button>
             <div><button id="control" data-slot="xds-button"><svg></svg></button></div>
+            <div><div><button id="more">More</button></div></div>
           </div>
         </div></article>`;
       const surface = requireElement('#surface');
@@ -151,7 +152,30 @@ describe('unmarked video and icon click routing', () => {
         expect(routed.onMediaClick).toHaveBeenCalledTimes(mode === 'block-all' ? 0 : 1);
         expect(routed.nativeClick).toHaveBeenCalledTimes(mode === 'block-all' ? 1 : 0);
         expect(click(requireElement('#control svg')).nativeClick).toHaveBeenCalledOnce();
+        expect(click(requireElement('#more')).nativeClick).toHaveBeenCalledOnce();
       }
+      const loading = document.createElement('img');
+      loading.src = video.getAttribute('poster')!;
+      surface.after(loading);
+      const first = click(surface);
+      expect(first.onMediaClick).toHaveBeenCalledTimes(mode === 'block-all' ? 0 : 1);
+      expect(first.nativeClick).toHaveBeenCalledTimes(mode === 'block-all' ? 1 : 0);
+      expect(click(requireElement('#control svg')).nativeClick).toHaveBeenCalledOnce();
+      expect(click(requireElement('#more')).nativeClick).toHaveBeenCalledOnce();
+      Object.defineProperty(loading, 'currentSrc', {
+        configurable: true,
+        value: 'https://pbs.twimg.com/tweet_video_thumb/other?format=webp',
+      });
+      expect(click(surface).nativeClick).toHaveBeenCalledOnce();
+      Object.defineProperty(loading, 'currentSrc', { value: loading.src });
+      const duplicate = loading.cloneNode();
+      surface.after(duplicate);
+      expect(click(surface).nativeClick).toHaveBeenCalledOnce();
+      surface.parentElement!.removeChild(duplicate);
+      video.setAttribute('src', 'https://video.twimg.com/tweet_video/different.mp4');
+      expect(click(surface).nativeClick).toHaveBeenCalledOnce();
+      video.setAttribute('src', 'https://video.twimg.com/tweet_video/asset.mp4');
+      loading.remove();
       const competing = document.createElement('video');
       competing.src = 'https://video.twimg.com/tweet_video/another.mp4';
       surface.after(competing);
