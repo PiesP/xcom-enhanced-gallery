@@ -17,6 +17,11 @@ as the video area after validating nearby media. A visible playback or
 full-screen control remains a separate target. Test both playing and paused
 states when diagnosing a missed click.
 
+An animated GIF can use a standalone video without the group wrapper. XEG
+recognizes the transparent button directly inside the trigger immediately
+following the GIF MP4. The visible playback button stays in X in all modes,
+even when both buttons have the same translated label.
+
 During startup and normal operation, XEG leaves the click in X when it cannot
 identify a post to query. A bounded quote can still use the enclosing post for
 the request. The response must establish which attachment belongs to the quote.
@@ -36,7 +41,8 @@ exact selected media and a supported source under the [media source policy](medi
 When comparing a rendered poster with the API thumbnail, check the entire
 asset path. For `amplify_video_thumb` and `ext_tw_video_thumb` paths of the
 form `/<family>/<numeric ID>/img/<asset>?format=webp`, an extensionless
-poster can match the same path ending in `.jpg` or `.webp`. If two eligible
+poster can match the same path ending in `.jpg` or `.webp`. The same rule applies
+to `/tweet_video_thumb/<asset>?format=webp` for animated GIFs. If two eligible
 attachments match, the poster cannot identify one uniquely. This comparison
 does not change the URL used for playback or saving.
 

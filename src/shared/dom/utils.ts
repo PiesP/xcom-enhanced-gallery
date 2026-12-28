@@ -7,7 +7,11 @@
  */
 
 import { CSS as CSS_CONST } from '@constants/css';
-import { VIDEO_PLAYER_CONTEXT_SELECTOR, X_WEB_VIDEO_SURFACE } from '@constants/selectors';
+import {
+  X_WEB_GIF_TRIGGER,
+  VIDEO_PLAYER_CONTEXT_SELECTOR,
+  X_WEB_VIDEO_SURFACE,
+} from '@constants/selectors';
 import { logger } from '@shared/logging/logger';
 import type { VideoClickMode } from '@shared/types/settings.types';
 import { isVideoPreview } from '@shared/utils/media/video-preview';
@@ -50,6 +54,7 @@ const VIDEO_FULLSCREEN_BUTTON_ARIA_TOKENS = ['full screen'] as const;
 const GALLERY_SELECTORS = CSS_CONST.INTERNAL_SELECTORS;
 const GALLERY_RECOVERY_SELECTOR = '[data-xeg-error-boundary]';
 const VIDEO_CONTROL_SELECTORS = [
+  `${X_WEB_GIF_TRIGGER} button[data-slot="xds-button"]`,
   '.video-controls',
   '.video-progress button',
   '[data-testid="playButton"]',

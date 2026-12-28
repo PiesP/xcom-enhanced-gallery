@@ -168,7 +168,10 @@ function getMediaIdentityKey(url: string | null): string | null {
     // Keep the entire media ID and asset path, including for quoted posts.
     if (
       format === 'webp' &&
-      /^\/(?:amplify_video_thumb|ext_tw_video_thumb)\/[1-9]\d*\/img\/[A-Za-z0-9_-]+$/u.test(path)
+      (/^\/(?:amplify_video_thumb|ext_tw_video_thumb)\/[1-9]\d*\/img\/[A-Za-z0-9_-]+$/u.test(
+        path
+      ) ||
+        /^\/tweet_video_thumb\/[A-Za-z0-9_-]+$/u.test(path))
     ) {
       return `${parsed.hostname}${path}?format=webp`;
     }

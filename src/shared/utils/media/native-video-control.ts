@@ -3,7 +3,7 @@
 
 /** Bounded media proof for an unmarked native video button on X. */
 
-import { X_WEB_VIDEO_SURFACE } from '@constants/selectors';
+import { X_WEB_GIF_TRIGGER, X_WEB_VIDEO_SURFACE } from '@constants/selectors';
 import { isVideoControlElement } from '@shared/dom/utils';
 import { isVideoThumbnailUrl } from '@shared/utils/media/video-preview';
 import { isValidMediaUrl } from '@shared/utils/url/validator';
@@ -130,6 +130,11 @@ export function findNativeVideoControlMedia(target: HTMLElement): NativeVideoCon
     button.closest(FORBIDDEN_CONTROL_CONTEXT) ||
     isVideoControlElement(button)
   ) {
+    return null;
+  }
+  // The GIF belongs to the adjacent video, never to media inside the trigger.
+  const gifTrigger = button.closest(X_WEB_GIF_TRIGGER);
+  if (gifTrigger?.querySelector('video, img')) {
     return null;
   }
   const article = button.closest('article');

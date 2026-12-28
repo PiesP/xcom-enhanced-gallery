@@ -127,6 +127,50 @@ describe('unmarked video and icon click routing', () => {
     expect(click(surface).nativeClick).toHaveBeenCalledOnce();
   });
 
+  it.each(['block-controls-only', 'allow-all', 'block-all'] as const)(
+    'routes only the ungrouped X Web GIF surface in %s',
+    (mode) => {
+      setMode(mode);
+      document.body.innerHTML = `<article><a href="/author/status/333"><time>Post</time></a>
+        <div>
+          <video src="https://video.twimg.com/tweet_video/asset.mp4"
+            poster="https://pbs.twimg.com/tweet_video_thumb/asset?format=webp&name=large"></video>
+          <div data-slot="xds-context-menu-trigger" data-press-control>
+            <button id="surface" type="button" aria-hidden="true" tabindex="-1"></button>
+            <div><button id="control" data-slot="xds-button"><svg></svg></button></div>
+          </div>
+        </div></article>`;
+      const surface = requireElement('#surface');
+      const video = requireElement('video');
+      for (const paused of [true, false]) {
+        Object.defineProperty(video, 'paused', { configurable: true, value: paused });
+        for (const button of [surface, requireElement('#control')]) {
+          button.setAttribute('aria-label', paused ? '재생' : '일시 정지');
+        }
+        const routed = click(surface);
+        expect(routed.onMediaClick).toHaveBeenCalledTimes(mode === 'block-all' ? 0 : 1);
+        expect(routed.nativeClick).toHaveBeenCalledTimes(mode === 'block-all' ? 1 : 0);
+        expect(click(requireElement('#control svg')).nativeClick).toHaveBeenCalledOnce();
+      }
+      const competing = document.createElement('video');
+      competing.src = 'https://video.twimg.com/tweet_video/another.mp4';
+      surface.after(competing);
+      expect(click(surface).nativeClick).toHaveBeenCalledOnce();
+      video.before(competing);
+      expect(click(surface).nativeClick).toHaveBeenCalledOnce();
+      competing.remove();
+      const thumbnail = document.createElement('img');
+      thumbnail.src = 'https://pbs.twimg.com/tweet_video_thumb/another.jpg';
+      surface.after(thumbnail);
+      expect(click(surface).nativeClick).toHaveBeenCalledOnce();
+      thumbnail.remove();
+      if (mode === 'block-controls-only') {
+        video.setAttribute('src', 'https://video.twimg.com/ext_tw_video/333/pu/vid/one.mp4');
+        expect(click(surface).nativeClick).toHaveBeenCalledOnce();
+      }
+    }
+  );
+
   it('uses the default mode when no settings are registered', () => {
     clearSettings();
     document.body.innerHTML =
