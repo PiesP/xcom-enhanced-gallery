@@ -547,7 +547,7 @@ packages:
 
   '@piesp/browser-core@file:packages/core':
     resolution: {directory: packages/core, type: directory}
-    engines: {node: ^22.24.0 || ^24.24.0 || >=26.15.0, pnpm: '>=12.14.0'}
+    engines: {node: ^22.24.0 || ^24.24.0 || >=26.15.1, pnpm: '>=12.14.0'}
 
   '@pinojs/redact@0.4.0':
     resolution: {integrity: sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==}
