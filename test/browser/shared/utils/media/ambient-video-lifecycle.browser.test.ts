@@ -7,7 +7,7 @@ import {
 } from '@shared/components/isolation/gallery-host-state';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
-// This unit controls media playback; real progression is checked in installed Edge.
+// Controlled hosts isolate lifecycle events. The replacement case uses native media events.
 function hostVideo(parent: HTMLElement = document.body) {
   const video = document.createElement('video');
   let paused = false;
@@ -76,6 +76,40 @@ describe('modal-owned ambient playback suppression', () => {
     nested.play();
     expect(direct.video.paused).toBe(false);
     expect(nested.video.paused).toBe(false);
+  });
+
+  it('stops a deferred loading play on a replacement before playback and releases it on close', async () => {
+    const original = document.createElement('video');
+    document.body.append(original);
+    const { state } = modal();
+    const video = document.createElement('video');
+    video.muted = true;
+    original.replaceWith(video);
+    // Allow the insertion observer to finish before the host requests autoplay.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const events: string[] = [];
+    for (const type of ['play', 'playing', 'pause']) {
+      video.addEventListener(type, () => events.push(type));
+    }
+    const stopped = new Promise<void>((resolve) => {
+      video.addEventListener('pause', () => resolve(), { once: true });
+    });
+    video.src = new URL('../../../../e2e/fixtures/installed-quote-one.mp4', import.meta.url).href;
+    const request = video.play().catch((error: DOMException) => error.name);
+    expect(video.paused).toBe(false);
+    expect(video.readyState).toBe(0);
+    expect(await request).toBe('AbortError');
+    await stopped;
+    expect(events).toEqual(['play', 'pause']);
+    expect(video.paused).toBe(true);
+    expect(video.currentTime).toBe(0);
+    state.restore();
+    try {
+      await video.play();
+      expect(events).toContain('playing');
+    } finally {
+      video.pause();
+    }
   });
 
   it('releases pending insertion and listeners on recovery and session replacement', async () => {

@@ -6793,62 +6793,157 @@ async function attachVideoBoundaryFailure(
   }
 }
 
-async function hostVideoState(video: Locator) {
-  return video.evaluate((element) => {
-    if (!(element instanceof HTMLVideoElement)) {
-      throw new Error('Expected host video');
-    }
-    return {
-      currentTime: element.currentTime,
-      paused: element.paused,
-      ended: element.ended,
-      loop: element.loop,
-      duration: element.duration,
-      readyState: element.readyState,
-      width: element.videoWidth,
-      height: element.videoHeight,
-      error: element.error?.code ?? null,
-      muted: element.muted,
-      volume: element.volume,
-    };
-  });
+function readVideoState(element: Element) {
+  if (!(element instanceof HTMLVideoElement)) {
+    throw new Error('Expected host video');
+  }
+  return {
+    currentTime: element.currentTime,
+    paused: element.paused,
+    ended: element.ended,
+    loop: element.loop,
+    duration: element.duration,
+    readyState: element.readyState,
+    width: element.videoWidth,
+    height: element.videoHeight,
+    error: element.error?.code ?? null,
+    muted: element.muted,
+    volume: element.volume,
+  };
 }
 
-async function assertHostStopped(page: Page, video: Locator, label: string) {
+async function hostVideoState(video: Locator) {
+  return video.evaluate(readVideoState);
+}
+
+export function assertStableHost(
+  first: ReturnType<typeof readVideoState>,
+  second: ReturnType<typeof readVideoState>,
+  observation: { playing: number; drift: number },
+  label: string
+) {
+  for (const state of [first, second]) {
+    assert(state.paused, `${label}: host must remain paused`);
+    assert(state.loop, `${label}: controlled host must retain looping`);
+    assert(!state.ended, `${label}: an ended fixture cannot prove suppression`);
+    assert(
+      state.readyState >= 2 && state.width > 0 && state.height > 0 && state.error === null,
+      `${label}: host must remain decoded and playable`
+    );
+  }
+  assert.equal(observation.playing, 0, `${label}: unexpected host playing event`);
+  assert(
+    Math.max(observation.drift, Math.abs(second.currentTime - first.currentTime)) < 0.05,
+    `${label}: host time must not progress or rewind after settling`
+  );
+}
+
+export async function assertHostStopped(page: Page, video: Locator, label: string) {
   const element = await video.elementHandle();
   assert(element, `${label}: host video must exist`);
   try {
-    await page.waitForFunction(
-      (candidate) => candidate instanceof HTMLVideoElement && candidate.paused,
+    const settled = await page.waitForFunction(
+      (candidate) =>
+        candidate instanceof HTMLVideoElement &&
+        candidate.isConnected &&
+        candidate.paused &&
+        candidate.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
       element,
       { timeout: 5_000 }
     );
+    await settled.dispose();
+    const first = await element.evaluate(readVideoState);
+    const observation = await element.evaluate(async (candidate) => {
+      if (!(candidate instanceof HTMLVideoElement)) {
+        throw new Error('Expected host video');
+      }
+      const origin = candidate.currentTime;
+      let playing = 0;
+      let drift = 0;
+      const sample = () => {
+        drift = Math.max(drift, Math.abs(candidate.currentTime - origin));
+      };
+      const onPlaying = () => {
+        playing++;
+      };
+      candidate.addEventListener('playing', onPlaying);
+      candidate.addEventListener('timeupdate', sample);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        sample();
+        return { playing, drift };
+      } finally {
+        candidate.removeEventListener('playing', onPlaying);
+        candidate.removeEventListener('timeupdate', sample);
+      }
+    });
+    const second = await element.evaluate(readVideoState);
+    assert(
+      await video.evaluate(
+        (current, original) => current === original && current.isConnected,
+        element
+      ),
+      `${label}: host changed during the pause check`
+    );
+    assertStableHost(first, second, observation, label);
+    return { first, second, observation };
   } finally {
     await element.dispose();
   }
-  const first = await hostVideoState(video);
-  await page.waitForTimeout(350);
-  const second = await hostVideoState(video);
-  assert.equal(first.paused, true, `${label}: host must pause`);
-  assert.equal(second.paused, true, `${label}: host must remain paused`);
-  assert.equal(first.loop, true, `${label}: controlled host must loop during the pause check`);
-  assert.equal(second.loop, true, `${label}: controlled host must retain looping`);
-  assert.equal(first.ended, false, `${label}: an ended fixture cannot prove suppression`);
-  assert.equal(second.ended, false, `${label}: fixture must not naturally end`);
+}
+
+// Exercise a new play request after the replacement has already been observed and paused.
+export async function assertLoadingReplay(video: Locator) {
+  const evidence = await video.evaluate(async (host) => {
+    if (
+      !(host instanceof HTMLVideoElement) ||
+      !host.paused ||
+      !host.isConnected ||
+      !document.querySelector('dialog[data-xeg-gallery-container]:modal')
+    ) {
+      throw new Error('Expected a paused host under the active gallery');
+    }
+    const events: string[] = [];
+    const capture = (event: Event) => {
+      if (event.target === host) {
+        events.push(event.type);
+      }
+    };
+    const types = ['play', 'playing', 'pause'];
+    for (const type of types) {
+      host.addEventListener(type, capture);
+    }
+    try {
+      host.load();
+      const attempt = host.play();
+      const requested = {
+        paused: host.paused,
+        readyState: host.readyState,
+        time: host.currentTime,
+      };
+      void attempt.catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      if (
+        !host.isConnected ||
+        !document.querySelector('dialog[data-xeg-gallery-container]:modal')
+      ) {
+        throw new Error('Lost the host or gallery during loading replay');
+      }
+      return { requested, events, paused: host.paused, time: host.currentTime };
+    } finally {
+      for (const type of types) {
+        host.removeEventListener(type, capture);
+      }
+    }
+  });
+  assert.equal(evidence.requested.readyState, 0, 'Replay must start before metadata');
+  assert.equal(evidence.requested.paused, false, 'Host must actually request playback');
+  assert.deepEqual(evidence.events, ['play', 'pause'], 'Loading host must pause without playing');
   assert(
-    first.readyState >= 2 && first.width > 0 && first.height > 0,
-    `${label}: host must have decoded playable media`
+    evidence.paused && Math.abs(evidence.time - evidence.requested.time) < 0.05,
+    'Loading host must settle without advancing'
   );
-  assert(
-    second.readyState >= 2 && second.width > 0 && second.height > 0,
-    `${label}: host must remain decoded and playable`
-  );
-  assert(
-    second.currentTime - first.currentTime < 0.05,
-    `${label}: host time must not progress after settling`
-  );
-  assert.equal(second.error, null, `${label}: host must retain a usable media source`);
-  return { first, second };
+  return evidence;
 }
 
 async function assertQuotedSelection(
@@ -12828,6 +12923,12 @@ async function runQuotedVideoCycle({
   );
   assert.equal(stoppedReplacement.second.width, 320);
   assert.equal(stoppedReplacement.second.height, 180);
+  const loadingReplay = await assertLoadingReplay(replacementVideo);
+  const stoppedLoadingReplay = await assertHostStopped(
+    page,
+    replacementVideo,
+    'Delayed replacement replay'
+  );
   const galleryAfterHostActions = await hostVideoState(playing.video);
   assert.equal(
     galleryAfterHostActions.paused,
@@ -13186,6 +13287,8 @@ async function runQuotedVideoCycle({
       stoppedInsertion,
       hostReplacement,
       stoppedReplacement,
+      loadingReplay,
+      stoppedLoadingReplay,
       galleryAfterHostActions,
       galleryProgressStart: progressStartTime,
       galleryProgressEnd,
@@ -18905,6 +19008,7 @@ async function runGalleryExperienceProbe({
           if (!(element instanceof HTMLVideoElement)) {
             throw new Error('B host video missing');
           }
+          element.loop = true;
           element.volume = 0.8;
           element.muted = false;
           element.currentTime = 1;
@@ -18920,6 +19024,11 @@ async function runGalleryExperienceProbe({
         await gallery.waitFor({ state: 'visible' });
         const hostAfterOpen = await hostVideoState(host);
         assert.equal(hostAfterOpen.paused, true);
+        const hostStop = await assertHostStopped(page, host, 'Experience gallery opening');
+        assert(
+          Math.abs(hostStop.second.currentTime - hostAfterOpen.currentTime) < 0.05,
+          'Decoded host must not advance while opening the gallery'
+        );
         const fresh = gallery.locator('[data-gallery-element="item"][data-index="1"] video');
         await fresh.waitFor({ state: 'visible' });
         const galleryInitial = await hostVideoState(fresh);
@@ -18988,6 +19097,7 @@ async function runGalleryExperienceProbe({
           stored: { mode: null, volume: 0.27, muted: true },
           before,
           hostAfterOpen,
+          hostStop,
           galleryInitial,
           galleryPlaying,
           narrowVideo: {

@@ -2,9 +2,15 @@
 // Copyright (c) 2026 PiesP
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 import { test } from 'vite-plus/test';
-import { assertLateHostPanelIsolation } from './install-profile.ts';
+import {
+  assertLateHostPanelIsolation,
+  assertLoadingReplay,
+  assertHostStopped,
+  assertStableHost,
+} from './install-profile.ts';
 
 test('installed host isolation probe observes native modal accessibility and focus restoration', async () => {
   const browser = await chromium.launch({ headless: true });
@@ -49,6 +55,60 @@ test('installed host isolation probe rejects a modeless dialog', async () => {
       assertLateHostPanelIsolation(page, 'late-host-panel', 'open'),
       /Native gallery modal must be open/u
     );
+  } finally {
+    await browser.close();
+  }
+});
+
+test('loading replay probe distinguishes a queued play from an unsuppressed player', async () => {
+  const bytes = readFileSync(
+    new URL('../../test/e2e/fixtures/installed-quote-one.mp4', import.meta.url)
+  );
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent(
+      `<video muted loop src="data:video/mp4;base64,${bytes.toString('base64')}"></video><dialog data-xeg-gallery-container></dialog>`
+    );
+    const host = page.locator('video');
+    await page.evaluate(() => {
+      document.querySelector('dialog')?.showModal();
+      document.addEventListener(
+        'play',
+        (event) => {
+          if (event.target instanceof HTMLVideoElement) {
+            event.target.pause();
+          }
+        },
+        { capture: true, once: true }
+      );
+    });
+    const receipt = await assertLoadingReplay(host);
+    assert.equal(receipt.requested.paused, false);
+    assert.equal(receipt.paused, true);
+    const { first, second, observation } = await assertHostStopped(page, host, 'Controlled replay');
+    assert.throws(
+      () => assertStableHost(first, second, { ...observation, playing: 1 }, 'Interrupted playback'),
+      /unexpected host playing event/u
+    );
+    for (const [start, end, drift] of [
+      [0, 0.05, 0],
+      [1, 0, 0],
+      [0, 0, 0.1],
+    ] as const) {
+      assert.throws(
+        () =>
+          assertStableHost(
+            { ...first, currentTime: start },
+            { ...second, currentTime: end },
+            { ...observation, drift },
+            'Time change'
+          ),
+        /must not progress or rewind/u
+      );
+    }
+    // The one-shot guard is gone. A real playback request must now fail the probe.
+    await assert.rejects(assertLoadingReplay(host), /Loading host must pause without playing/u);
   } finally {
     await browser.close();
   }
