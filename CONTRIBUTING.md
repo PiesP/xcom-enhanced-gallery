@@ -196,6 +196,7 @@ change align; tests establish that preserved behavior still works.
 | --- | --- | --- |
 | `.github/workflows/ci.yaml`, `security.yaml` changed-path jobs | After Node setup without dependencies, the pinned browser-core `automation/actions/classify-changes` action runs the `gallery` profile. For PRs and merge groups it uses `scripts/ci/classify-changes.ts` from the trusted base or selects every gate if that source is unavailable. Push, schedule, and manual runs use the checked-out classifier. The action validates the routing outputs before publishing them. | `test/unit/tooling/workflow-change-classifier-git.test.ts` exercises the Git diff and CLI. `test/unit/tooling/workflow-change-policy.test.ts` checks the caller and the downstream gates. The provider tests cover trusted-source selection, output validation, and process failures. |
 | `.github/workflows/security.yaml` pinned tools and OSV | The pinned browser-core `automation/actions/prepare-scanner-pins` supplies the private helper for image resolution and freshness checks. Both jobs pass a private copy of `scripts/ci/pinned-tools.json` from the reviewed metadata checkout. The separately pinned `automation/actions/prepare-osv` supplies the private `consumer` OSV helper. | `test/unit/config/pinned-tools-cli.test.ts`, `test/unit/config/osv-workflow-composition.test.ts`, and provider OSV fixtures. `docs/osv-workflow.md` records trust order and live-container limits. |
+| `.github/workflows/security.yaml` required decisions | After the Node trust primer and cancellation guard, each unprivileged job calls the same repository-owned Node 24 Action at a reviewed full SHA. The OSV decision checks event-selected scanner results. The security summary checks the aggregate OSV decision, CodeQL, Semgrep, routing outputs and scanner digests. | `test/unit/config/security-workflow-decision.test.ts` binds both callers to the reviewed SHA and three Action file hashes, then executes the pinned launcher. `test/unit/config/workflow-decision-action.test.ts` checks the implementation in the current checkout. See `docs/osv-workflow.md` for pin advancement and rollback. |
 | `.github/workflows/release.yaml` | `scripts/release/verify-source.ts` checks protected tagged source before fan-out; `prepare.ts` creates local release files and `verify-publication.ts` checks the public write decision in the locked publish job. Runner `run:` blocks still select checkout, append short outputs, and launch artifacts/actions. | `scripts/release/verify-source.test.ts`, `test/unit/tooling/{release-runtime,release-publication}.test.ts`, and exact-source artifact inspection. Preparation does not publish. |
 | `.github/dependabot.yaml`, `update-browser-core.yaml` | Dependabot opens npm and GitHub Actions update PRs for maintainer review; repository workflows do not approve or merge dependency updates. `scripts/ci/update-browser-core.ts` verifies remote SHA/impact and owns gitlink PR preparation/publication. Workflow shell supplies event inputs and bounded output/checkout glue. | `test/unit/config/dependency-review-policy.test.ts`, `test/unit/config/browser-core-automation.test.ts`, `scripts/ci/repository-authority.test.ts`; privileged results require exact-SHA hosted evidence. |
 | `.githooks/pre-commit`, `.githooks/pre-push` | Small Git-invoked Bash guards before any Node setup: reject detached/default-branch commit and direct default-branch push; no network or write by the hooks. | `test/unit/tooling/git-hooks.test.ts`. Retained minimal pre-runtime Git transport exception; revisit if the hook execution contract guarantees pinned Node before invocation without weakening the branch guard. |
@@ -207,7 +208,7 @@ The Windows profile uses `profile.ts`; `validation/windows/profile.json` declare
 
 The Windows profile entries, installation flows, and scenario modules are maintained directly as TypeScript under [issue #329](https://github.com/PiesP/xcom-enhanced-gallery/issues/329). `validation/windows/README.md` describes bundle inputs and targeted native Node syntax checks; the Node boundary suite checks maintained Windows modules, followed by the Windows-focused unit tests. A syntax check is not VM acceptance.
 
-Workflow shell blocks still prepare private runner files, switch between reviewed checkouts, invoke tools, and enforce CI and security job results. Git invokes the Bash hooks before pinned Node setup.
+Workflow shell blocks still prepare private runner files, switch between reviewed checkouts, invoke tools, and reject cancelled security decisions. Git invokes the Bash hooks before pinned Node setup.
 The external `zip`, Git, browser, and vendor installer are tools, not handwritten project languages.
 
 Run `vp run build:e2e` before direct browser lanes so generated fixtures are
@@ -481,7 +482,9 @@ Dependabot opens the update PR and requests PiesP's review; the ordinary CI and
 security checks run on that PR before its protected merge.
 
 The GitHub Actions updater watches workflow provider pins;
-CodeQL, Vite+ setup, and other Actions have independent groups. For each Action
+CodeQL, Vite+ setup, and other Actions have independent groups. The
+repository-owned `workflow-decision` Action pin advances through manual
+protected review because it decides required security checks. For each upstream Action
 SHA update, verify the full commit against the official upstream release and
 wait at least 24 hours from that release. Review the changed executable behavior,
 then update independent allowed-SHA assertions in

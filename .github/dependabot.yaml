@@ -111,6 +111,9 @@ updates:
       - "dependencies"
     reviewers:
       - "PiesP"
+    # Advance this Action only after reviewing changes to its executable files.
+    ignore:
+      - dependency-name: "PiesP/xcom-enhanced-gallery/.github/actions/workflow-decision"
     groups:
       codeql:
         patterns:

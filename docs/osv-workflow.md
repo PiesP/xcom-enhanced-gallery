@@ -18,6 +18,13 @@ also requires successful CodeQL and Semgrep jobs, valid routing outputs, and
 reviewed scanner images. CodeQL job success means analysis completed for the
 selected languages; it does not assert that the alert inventory is empty.
 
+Both decision jobs run with empty permissions and no checkout. Each prepares
+Node trust, rejects workflow cancellation, and calls
+`PiesP/xcom-enhanced-gallery/.github/actions/workflow-decision@f8de756477bc717b599642a048565a851cd5fccc`.
+The Node 24 launcher receives `WORKFLOW_DECISION` at step scope. OSV receives the
+event and both scanner job results. The summary receives the aggregate OSV
+decision and the other prerequisite results without an event dependency.
+
 For pull requests, the workflow checks out the target history, switches to the
 trusted PR base, initializes that base's submodule, sets up Node without a
 dependency install, and prepares the helper. It scans the base, restores the
@@ -54,12 +61,12 @@ Use `git rev-parse HEAD:packages/core` to read the runtime gitlink for
 a source revision. The security workflow pins
 `setup-project` to `5cbbf208035f4e771725d37f43bfdc73c3d7043e` and
 `prepare-osv` to `9a9471ad301e439bcd1ebc52334cf6b4399510e7`.
-Both reviewed tool-metadata checkouts use the merged consumer source
-`78e1c4b4eec434051bea07bc6fb5a8d0387d13b5`. Its `.node-version` selects
-Node 26.15.0, `packageManager` selects pnpm 12.29.0, and the workspace catalog
-selects Vite+ 1.10.0 for the setup Action's global CLI. Its reviewed scanner
-metadata selects OSV 2.7.1 and Semgrep 1.189.0. The checkout pin remains
-independent of the provider Action and runtime gitlink pins.
+The `pin-metadata` and `pinned-tools` jobs both check out the merged consumer
+source `813f703038f1196e44f79173cbb88d8b9b2718c5`. Its `.node-version` selects
+Node 26.15.0, `packageManager` selects pnpm 12.30.1, and the workspace catalog
+selects Vite+ 1.11.1 for the setup Action's global CLI. Its reviewed scanner
+metadata selects OSV 2.8.1 and Semgrep 1.190.0. The checkout pin remains
+independent of the provider Action, decision Action, and runtime gitlink pins.
 The original provider adoption replaced a base-checkout Python validator and
 inline scan/report policy; it did not change the product runtime gitlink.
 
@@ -85,3 +92,21 @@ the patched runtime. Run the security and CI gates before any rollback lands.
 Never substitute a candidate branch, mutable tag or runtime gitlink for the
 trusted helper source. Rollback instructions are a recovery procedure; they do
 not claim that a rollback has been deployed.
+
+### Security decision Action
+
+Dependabot skips only this Action in its GitHub Actions updater. Before changing
+the implementation, retain a separate test snapshot of the three files at the
+active SHA (`action.yaml`, `index.mjs`, and `decision.ts`). Keep the workflow
+tests bound to that reviewed snapshot while the implementation tests exercise
+the replacement. Compare both launchers with identical event, result, route,
+digest and malformed-input cases. Compare exit codes, success messages and safe
+diagnostics. Land the implementation through a protected PR, then advance
+both workflow references and the independent SHA and file hashes in a separate
+protected PR. Verify the required security contexts on the new workflow revision.
+
+To roll back a later pin update, restore the last verified full SHA in both
+decision jobs and restore its matching test snapshot and hashes. To roll back
+this initial activation, revert the workflow connections, tests and updater
+exception together through a protected PR to restore the Bash decisions. In both
+cases preserve the required contexts and rerun security and CI before merging.
