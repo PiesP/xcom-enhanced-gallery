@@ -286,7 +286,21 @@ function requestInfo(
     return link ? [{ anchor, link }] : [];
   });
   if (allowUntimed && links.length !== anchors.length) {
-    return null;
+    // Signed-in X repeats the parent permalink in navigation links. Only an
+    // independently validated permalink can authorize these exact siblings.
+    const accepted = new Set<string>();
+    for (const { anchor } of links) {
+      const href = anchor.getAttribute('href') ?? '';
+      accepted.add(href);
+      if (/^[^?#]+\/status\/\d+\/?$/u.test(href)) {
+        const permalink = href.replace(/\/$/u, '');
+        accepted.add(`${permalink}/analytics`);
+        accepted.add(`${permalink}/quotes`);
+      }
+    }
+    if (anchors.some((anchor) => !accepted.has(anchor.getAttribute('href') ?? ''))) {
+      return null;
+    }
   }
   const timestamps = links.filter(({ anchor }) => anchor.querySelector('time'));
   // An immediate parent of a bounded nested quote may expose only untimed
