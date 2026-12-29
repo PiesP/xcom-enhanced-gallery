@@ -11,6 +11,7 @@ export const cases = {
   'crc-full': { count: 66, size: 1024 * 1024, total: 68_626_483 },
   'zip-video': { count: 3, size: 22 * 1024 * 1024, total: 68_626_483 },
   'theme-feed': { count: 64, batches: 160 },
+  'theme-sustained': { count: 64, batches: 1280 },
 } as const;
 export type CaseId = keyof typeof cases;
 export type Arm = 'a' | 'twin' | 'b';

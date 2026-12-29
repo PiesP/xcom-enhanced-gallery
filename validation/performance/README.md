@@ -30,6 +30,9 @@ live extension installation or userscript manager are involved.
   transitions on a mounted scope and the final row count. Exclude setup,
   theme switches and disposal. This measures DOM updates and observer delivery
   without a real feed, layout or paint.
+- **theme-sustained** uses 1,280 batches of the same 64 rows. The longer
+  interval measures cumulative work after a short comparison exceeded the
+  A/A noise limit. Report the two workloads independently.
 
 - **zip-many** adds 512 byte arrays of 8192 bytes plus 0–30 tail bytes.
 - **zip-large** starts from three 8 MiB Blobs with different lengths. A

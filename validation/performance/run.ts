@@ -50,7 +50,7 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
   const input = hash(
     JSON.stringify([
       spec,
-      id === 'theme-feed'
+      'batches' in cases[id]
         ? themeFeed.toString()
         : boundedSlices
           ? 'native-bounded-slices'
@@ -166,7 +166,7 @@ try {
   const observations: Observation[] = [];
   for (const id of Object.keys(cases) as CaseId[]) {
     const { a, b } =
-      id === 'theme-feed'
+      'batches' in cases[id]
         ? subjects.theme
         : id.startsWith('scroll')
           ? subjects.scroll

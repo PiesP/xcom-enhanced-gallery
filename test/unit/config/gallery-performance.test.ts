@@ -110,6 +110,7 @@ describe('hosted gallery measurements', () => {
       'faster',
       'faster',
       'faster',
+      'faster',
     ]);
     b.cases[3]!.pairs.find((p) => p.control === 'ab')!.a.intervals = [];
     expect(() => compare(a, b)).toThrow(/Invalid frame/);
