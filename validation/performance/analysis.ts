@@ -39,6 +39,19 @@ export function schedule(replica: number) {
   return pairs;
 }
 
+const NS_PER_MS = 1_000_000;
+
+// Subtracting browser timestamps can leave a sub-nanosecond residue at a tie.
+// Keep enough integer headroom for differences, medians and twice the MAD.
+function nanoseconds(ms: number) {
+  const ns = Math.round(ms * NS_PER_MS);
+  assert(
+    Number.isFinite(ms) && ns > 0 && ns <= Number.MAX_SAFE_INTEGER / 8,
+    'Invalid elapsed time'
+  );
+  return ns;
+}
+
 export function analyze(pairs: Pair[], replica: number, expected: Sample) {
   assert.deepEqual(
     pairs.map(({ block, control, order }) => ({ block, control, order })),
@@ -56,46 +69,65 @@ export function analyze(pairs: Pair[], replica: number, expected: Sample) {
       'Missing or misplaced delay'
     );
   }
-  function p95(values: number[]) {
-    return values.sort((a, b) => a - b)[Math.ceil(0.95 * values.length) - 1]!;
-  }
   function stats(control: Control) {
-    const rows = pairs.filter((p) => p.control === control);
-    const a = median(rows.map((p) => p.a.ms)),
-      b = median(rows.map((p) => p.b.ms));
-    const diff = rows.map((p) => p.a.ms - p.b.ms);
+    const rows = pairs
+      .filter((p) => p.control === control)
+      .map(({ a, b }) => ({ a: nanoseconds(a.ms), b: nanoseconds(b.ms) }));
+    const a = rows.map((p) => p.a);
+    const b = rows.map((p) => p.b);
+    const diff = rows.map((p) => p.a - p.b);
     const gain = median(diff),
       mad = median(diff.map((d) => Math.abs(d - gain)));
     return {
-      a,
-      b,
-      p95A: p95(rows.map((p) => p.a.ms)),
-      p95B: p95(rows.map((p) => p.b.ms)),
+      a: median(a),
+      b: median(b),
+      p95A: p95(a),
+      p95B: p95(b),
       gain,
       mad,
       lower: gain - 2 * mad,
       upper: gain + 2 * mad,
-      percent: (100 * gain) / a,
+    };
+  }
+  function p95(values: number[]) {
+    const value = values.sort((a, b) => a - b)[Math.ceil(0.95 * values.length) - 1];
+    assert(value !== undefined);
+    return value;
+  }
+  function report(s: ReturnType<typeof stats>) {
+    return {
+      a: s.a / NS_PER_MS,
+      b: s.b / NS_PER_MS,
+      p95A: s.p95A / NS_PER_MS,
+      p95B: s.p95B / NS_PER_MS,
+      gain: s.gain / NS_PER_MS,
+      mad: s.mad / NS_PER_MS,
+      lower: s.lower / NS_PER_MS,
+      upper: s.upper / NS_PER_MS,
+      percent: (100 * s.gain) / s.a,
     };
   }
   const aa = stats('aa'),
     ab = stats('ab');
   const noise = Math.abs(aa.gain) + 2 * aa.mad;
-  const quiet = noise <= Math.max(1, 0.15 * aa.a);
+  const quiet = noise <= Math.max(NS_PER_MS, (3 * aa.a) / 20);
   function probe(control: 'short' | 'delay') {
     const observed = stats(control);
-    const injected = median(pairs.filter((p) => p.control === control).map((p) => p.b.delayMs));
-    const tolerance = pauses[control] * 0.25;
+    const injected = median(
+      pairs.filter((p) => p.control === control).map((p) => nanoseconds(p.b.delayMs))
+    );
+    const expectedNs = pauses[control] * NS_PER_MS;
+    const tolerance = expectedNs / 4;
     const detected =
-      Math.abs(injected - pauses[control]) <= tolerance &&
+      Math.abs(injected - expectedNs) <= tolerance &&
       -observed.upper > noise &&
       Math.abs(-observed.gain - injected) <= tolerance;
-    return { ...observed, injected, detected };
+    return { ...report(observed), injected: injected / NS_PER_MS, detected };
   }
   const short = probe('short'),
     long = probe('delay');
   const sensitive = long.detected;
-  const threshold = Math.max(noise, 0.05 * ab.a, short.detected ? 0 : pauses.short);
+  const threshold = Math.max(noise, ab.a / 20, short.detected ? 0 : pauses.short * NS_PER_MS);
   const verdict =
     !quiet || !sensitive
       ? 'uncalibrated'
@@ -104,7 +136,17 @@ export function analyze(pairs: Pair[], replica: number, expected: Sample) {
         : ab.upper < -threshold
           ? 'slower'
           : 'inconclusive';
-  return { aa, ab, short, long, noise, threshold, quiet, sensitive, verdict };
+  return {
+    aa: report(aa),
+    ab: report(ab),
+    short,
+    long,
+    noise: noise / NS_PER_MS,
+    threshold: threshold / NS_PER_MS,
+    quiet,
+    sensitive,
+    verdict,
+  };
 }
 
 export type Observation = {
