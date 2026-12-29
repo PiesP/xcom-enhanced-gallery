@@ -36,6 +36,16 @@ can query the credit as a candidate. Only a unique direct match to the
 clicked asset can establish ownership. A quoted variant or the host player's
 blob URL cannot substitute for that match.
 
+X can also show only a plain status link around the avatar when the pointer
+enters the player. For a single video with one such link inside the clicked
+trigger and one enclosing post permalink outside the player, XEG queries the
+enclosing post. The response must contain one direct match to the clicked
+asset. Other competing status links prevent this selection.
+
+A same-document history replacement that keeps the URL unchanged can occur
+while X initializes the post. It preserves the pending click and gallery.
+A URL change, a new history entry or traversal still retires the old intent.
+
 A button's padding, text and SVG icon use the same control boundaries. An image
 or link does not become a video interaction because another video shares its post.
 Classification does not establish media ownership: extraction still requires the

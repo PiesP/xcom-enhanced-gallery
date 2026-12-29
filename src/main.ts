@@ -422,7 +422,8 @@ if (isAllowedStartPage()) {
 if (typeof navigation !== 'undefined') {
   navigation.addEventListener('navigate', (event: Event) => {
     const navigationEvent = event as Event & {
-      destination?: { url?: string };
+      destination?: { url?: string; sameDocument?: boolean };
+      navigationType?: string;
       downloadRequest?: string | null;
     };
     const destination = navigationEvent.destination?.url;
@@ -436,6 +437,15 @@ if (typeof navigation !== 'undefined') {
       return;
     }
 
+    // X hydrates a post with replaceState while the first media request is pending.
+    // A state-only update retains the document, URL and current history entry.
+    if (
+      navigationEvent.navigationType === 'replace' &&
+      navigationEvent.destination?.sameDocument &&
+      destination === location.href
+    ) {
+      return;
+    }
     reconcileApplication(isAllowedStartUrl(destination));
   });
 } else {

@@ -51,6 +51,16 @@ describe('installHistoryNavigationFallback', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('ignores state-only replacements but reports new entries even at the same URL', () => {
+    const onNavigate = vi.fn();
+    uninstall = installHistoryNavigationFallback(onNavigate);
+    window.history.replaceState({ loaded: true }, '', location.href);
+    expect(window.history.state).toEqual({ loaded: true });
+    expect(onNavigate).not.toHaveBeenCalled();
+    window.history.pushState({}, '', location.href);
+    expect(onNavigate).toHaveBeenCalledOnce();
+  });
+
   it('reports popstate navigation', () => {
     const onNavigate = vi.fn();
     uninstall = installHistoryNavigationFallback(onNavigate);

@@ -106,6 +106,25 @@ describe('application media-service lifecycle', () => {
     await cleanup();
   });
 
+  it('preserves metadata only for a state-only replacement of the current entry', async () => {
+    await startApplication();
+    const dispatch = (navigationType: string, sameDocument: boolean): void => {
+      navigation.dispatchEvent(
+        Object.assign(new Event('navigate'), {
+          navigationType,
+          destination: { url: location.href, sameDocument },
+        })
+      );
+    };
+    dispatch('replace', true);
+    expect(state.mediaRefresh).not.toHaveBeenCalled();
+    dispatch('push', true);
+    dispatch('traverse', true);
+    dispatch('replace', false);
+    expect(state.mediaRefresh).toHaveBeenCalledTimes(3);
+    await cleanup();
+  });
+
   it('retires gallery click and modal intent on allowed SPA navigation in an initialized app', async () => {
     vi.stubEnv('MODE', 'development');
     // Browser ESM keeps the first import's test-mode constant. A fresh same-origin

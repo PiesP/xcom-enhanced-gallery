@@ -721,6 +721,50 @@ test.describe('X.com Enhanced Gallery E2E', () => {
     expect(xegErrors).toHaveLength(0);
   });
 
+  test('preserves a pending video click through a same-URL history replacement', async ({
+    page,
+  }) => {
+    await page.route('https://pbs.twimg.com/**', (route) =>
+      route.fulfill({ contentType: 'image/png', body: MOCK_IMAGE })
+    );
+    await page.route('https://video.twimg.com/**', (route) =>
+      route.fulfill({ contentType: 'video/mp4', body: '' })
+    );
+    await setupGalleryPage(
+      page,
+      'https://x.com/author/status/222',
+      createMixedOwnerVideoResponse(),
+      200,
+      true
+    );
+    await page.evaluate(() => {
+      document.querySelector('main')!.innerHTML = `<article>
+        <div role="group" data-press-control><div>
+          <video poster="https://pbs.twimg.com/amplify_video_thumb/333/img/poster-333?format=webp"></video>
+          <div data-slot="xds-context-menu-trigger" data-press-control>
+            <div><button aria-hidden="true" tabindex="-1" id="surface"></button></div>
+            <img src="https://pbs.twimg.com/amplify_video_thumb/333/img/poster-333?format=webp">
+          </div>
+        </div></div><a href="/author/status/222">Post</a>
+      </article>`;
+    });
+    await page.locator('#surface').click();
+    await page.waitForFunction(
+      () =>
+        typeof (window as unknown as { __xegReleaseApi?: () => void }).__xegReleaseApi ===
+        'function'
+    );
+    await page.evaluate(() => {
+      history.replaceState({ loaded: true }, '', location.href);
+      (window as unknown as { __xegReleaseApi: () => void }).__xegReleaseApi();
+    });
+    const gallery = page.locator('[data-xeg-gallery-container]');
+    await expect(gallery).toBeVisible();
+    await expect(gallery.locator('video[src*="video-333.mp4"]')).toBeVisible();
+    await page.evaluate(() => history.replaceState({}, '', '/author/status/555'));
+    await expect(gallery).toHaveCount(0);
+  });
+
   test('opens the outer quote video when quoted media contains an image', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));

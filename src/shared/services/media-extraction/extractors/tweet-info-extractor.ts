@@ -6,9 +6,15 @@
  * @description Extracts tweet metadata using a concise strategy pipeline.
  */
 
-import { STATUS_LINK_SELECTOR, X_WEB_VIDEO_SURFACE } from '@constants/selectors';
+import {
+  STATUS_LINK_SELECTOR,
+  X_WEB_TRIGGER,
+  X_WEB_VIDEO_GROUP,
+  X_WEB_VIDEO_SURFACE,
+} from '@constants/selectors';
 import { logger } from '@shared/logging/logger';
 import type { TweetClickContext, TweetInfo } from '@shared/types/media.types';
+import { isPlayerAvatar } from '@shared/utils/media/native-video-control';
 import { extractUsernameFromUrl, isHostMatching, TWITTER_HOSTS } from '@shared/utils/url/host';
 import { isValidMediaUrl } from '@shared/utils/url/validator';
 
@@ -313,11 +319,70 @@ function requestInfo(
   return link ? { ...link, extractionMethod: 'request-context', confidence: 0.85 } : null;
 }
 
+function isPostPermalink(link: TrustedStatusLink): boolean {
+  return /\/status\/\d+\/?$/u.test(new URL(link.tweetUrl).pathname);
+}
+
+// The avatar link can appear on hover without a /video/1 credit. Keep querying
+// the surrounding post and require a unique direct match in its API response.
+function plainCreditPost(
+  article: HTMLElement,
+  element: HTMLElement,
+  links: ReturnType<typeof getOwnStatusLinks>
+): TrustedStatusLink | null {
+  const trigger = element.closest(X_WEB_TRIGGER);
+  const group = trigger?.closest(X_WEB_VIDEO_GROUP);
+  if (!trigger || !group || !group.contains(article.querySelector('video'))) {
+    return null;
+  }
+  const inside = links.filter(({ anchor }) => group.contains(anchor));
+  const anchor = inside[0]?.anchor;
+  const avatar = anchor?.querySelector('img');
+  if (
+    inside.length !== 1 ||
+    !anchor ||
+    !trigger.contains(anchor) ||
+    !avatar ||
+    !isPlayerAvatar(avatar)
+  ) {
+    return null;
+  }
+  const credit = strictStatusLink(anchor);
+  const outside = links.filter((item) => item.anchor !== anchor);
+  const postAnchor = outside.find(({ link }) => isPostPermalink(link))?.anchor;
+  if (!credit || !isPostPermalink(credit) || !postAnchor) {
+    return null;
+  }
+  const post = strictStatusLink(postAnchor);
+  if (!post || post.tweetId === credit.tweetId) {
+    return null;
+  }
+  const href = postAnchor.getAttribute('href')?.replace(/\/$/u, '');
+  const navigation = new Set([`${href}/analytics`, `${href}/quotes`]);
+  return outside.every(
+    (item) => item.anchor === postAnchor || navigation.has(item.anchor.getAttribute('href') ?? '')
+  )
+    ? post
+    : null;
+}
+
+function videoCandidate(candidate: TrustedStatusLink): TweetClickContext {
+  return {
+    tweetInfo: { ...candidate, extractionMethod: 'request-context', confidence: 0.85 },
+    ownership: Object.freeze({
+      requestTweetId: candidate.tweetId,
+      ownerTweetId: null,
+      scope: 'video-credit',
+    }),
+  };
+}
+
 // A credited video can have a separate /video/1 link beside the post's
 // untimed permalink. Query that credit only as a candidate. The API must
 // match the clicked asset on the requested post before it can be selected.
 function videoCreditContext(
   article: HTMLElement,
+  element: HTMLElement,
   links: ReturnType<typeof getOwnStatusLinks>
 ): TweetClickContext | null {
   if (article.querySelectorAll('video').length !== 1) {
@@ -326,6 +391,10 @@ function videoCreditContext(
   const credits = links.filter(({ link }) =>
     /\/video\/\d+\/?$/u.test(new URL(link.tweetUrl).pathname)
   );
+  if (credits.length === 0) {
+    const post = plainCreditPost(article, element, links);
+    return post ? videoCandidate(post) : null;
+  }
   const [candidate] = credits;
   if (!candidate || credits.length !== 1) {
     return null;
@@ -357,14 +426,7 @@ function videoCreditContext(
   ) {
     return null;
   }
-  return {
-    tweetInfo: { ...credit, extractionMethod: 'request-context', confidence: 0.85 },
-    ownership: Object.freeze({
-      requestTweetId: credit.tweetId,
-      ownerTweetId: null,
-      scope: 'video-credit',
-    }),
-  };
+  return videoCandidate(credit);
 }
 
 /** Keep query context separate from ownership in a bounded clickable branch. */
@@ -464,7 +526,7 @@ export function extractClickContext(element: HTMLElement): TweetClickContext | n
       if (new Set(links.map(({ link }) => link.tweetId)).size > 1) {
         // A wrapper around the player and credit does not prove ownership.
         if (surface) {
-          return videoCreditContext(article, links);
+          return videoCreditContext(article, element, links);
         }
         owner = null;
       }
