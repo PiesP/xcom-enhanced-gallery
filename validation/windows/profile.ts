@@ -31,13 +31,6 @@ type MockXhrDetails = {
   onerror?: (response: MockXhrResponse) => void;
   onabort?: (response: MockXhrResponse) => void;
 };
-type MockDownloadDetails = {
-  url: string;
-  name?: string;
-  onload?: () => void;
-  onerror?: (error: Error) => void;
-};
-
 type HostSnapshot = {
   activeId: string | null;
   bodyStyle: { left: string; overflow: string; position: string; right: string; top: string };
@@ -49,7 +42,6 @@ type HostSnapshot = {
 declare global {
   interface Window {
     GM_xmlhttpRequest: (details: MockXhrDetails) => { abort(): void };
-    GM_download: (details: string | MockDownloadDetails, name?: string) => void;
     __xegAcceptanceRenderFaults?: Array<{
       message: string;
       property: string;
@@ -257,11 +249,23 @@ export async function run({
     );
     const installGMMock = gmModule.installGMMock as (
       page: Page,
-      options: { persistentStorage: boolean }
+      options: { persistentStorage: boolean; downloadApi?: boolean }
     ) => Promise<void>;
-    await installGMMock(page, { persistentStorage: settingsPersistenceOnly });
+    // The full smoke verifies the Blob fallback and its saved bytes. A manager
+    // download function would take priority over that route.
+    await installGMMock(page, {
+      persistentStorage: settingsPersistenceOnly,
+      downloadApi: settingsPersistenceOnly,
+    });
     if (settingsPersistenceOnly) {
       await installStorageFaultControl(page);
+    } else {
+      await page.evaluate(() => {
+        const host = window as unknown as { GM_download?: unknown; GM?: { download?: unknown } };
+        if (typeof host.GM_download === 'function' || typeof host.GM?.download === 'function') {
+          throw new Error('Blob fallback fixture unexpectedly exposes a manager download API');
+        }
+      });
     }
     const installMediaFixture = async (): Promise<void> => {
       await page.evaluate((encodedFixtures) => {
@@ -314,38 +318,6 @@ export async function run({
               queueMicrotask(() => details.onabort?.({ status: 0, statusText: 'Aborted' }));
             },
           };
-        };
-        // Retain the legacy host fallback; the download assertion requires the blob request path.
-        window.GM_download = (details: string | MockDownloadDetails, name?: string) => {
-          const options = typeof details === 'string' ? { url: details, name } : details;
-          if (!options.name) {
-            if ('onerror' in options) {
-              options.onerror?.(new Error('GM_download requires name'));
-            }
-            return;
-          }
-          const dataset = document.documentElement.dataset;
-          dataset.xegAcceptanceDownload = options.url;
-          dataset.xegAcceptanceDownloadMethod = 'GM_download';
-          dataset.xegAcceptanceDownloadResponseType = '';
-          try {
-            const blob = fixtureBlob(options.url);
-            const url = URL.createObjectURL(blob);
-            const anchor = document.createElement('a');
-            anchor.href = url;
-            anchor.download = options.name;
-            (document.querySelector('.xeg-gallery-root') ?? document.body).append(anchor);
-            anchor.click();
-            anchor.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-            if ('onload' in options) {
-              options.onload?.();
-            }
-          } catch (error) {
-            if ('onerror' in options) {
-              options.onerror?.(error instanceof Error ? error : new Error(String(error)));
-            }
-          }
         };
       }, images);
     };
@@ -1002,6 +974,9 @@ export async function run({
     );
     await page.screenshot({ path: path.join(output, 'gallery-content-uncovered.png') });
 
+    // Keep the pointer in the gutter during keyboard navigation. A tile's
+    // animated hover lift otherwise changes its scrollIntoView target on resize.
+    await page.mouse.move(1, 500);
     await page.keyboard.press('ArrowRight');
     await page.waitForFunction(
       (previous) =>
@@ -1028,6 +1003,13 @@ export async function run({
         }
         return (
           gallery.style.getPropertyValue('--xeg-viewport-w') === '401px' &&
+          !selected.matches(':hover') &&
+          !selected
+            .getAnimations()
+            .some(
+              (animation) =>
+                animation instanceof CSSTransition && animation.transitionProperty === 'transform'
+            ) &&
           Math.abs(
             Math.round(
               selected.getBoundingClientRect().top -
