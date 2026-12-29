@@ -115,4 +115,90 @@ describe('hosted gallery measurements', () => {
     b.cases[3]!.pairs.find((p) => p.control === 'ab')!.a.intervals = [];
     expect(() => compare(a, b)).toThrow(/Invalid frame/);
   });
+
+  it.each([
+    [7 - 1e-9, 7 + 1e-9, 'inconclusive'],
+    [7 - 1e-9, -7 - 1e-9, 'inconclusive'],
+    [7, 7.000001, 'faster'],
+    [7, -7.000001, 'slower'],
+    [0, 5 + 1e-9, 'inconclusive'],
+    [0, 5.000001, 'faster'],
+    [15 + 1e-9, 20, 'faster'],
+    [15.000001, 20, 'uncalibrated'],
+  ] as const)(
+    'compares a %s ms noise floor with a %s ms gain at nanosecond precision',
+    (noise, gain, verdict) => {
+      const left = fixture(1);
+      const right = fixture(2);
+      for (const report of [left, right]) {
+        for (const pair of report.cases[0]!.pairs) {
+          if (pair.control === 'aa' || pair.control === 'ab') {
+            pair.a.ms = 100;
+            pair.b.ms = 100 - (pair.control === 'aa' ? noise : gain);
+          }
+        }
+      }
+      expect(compare(left, right)[0]?.verdict).toBe(verdict);
+    }
+  );
+
+  it('rejects elapsed times outside the safe nanosecond range', () => {
+    for (const time of [Number.MIN_VALUE, Number.MAX_SAFE_INTEGER]) {
+      const report = fixture(1);
+      report.cases[0]!.pairs[0]!.a.ms = time;
+      expect(() => compare(report, fixture(2))).toThrow(/elapsed time/);
+    }
+  });
+
+  it('requires a strict delay signal above the noise floor', () => {
+    const left = fixture(1);
+    const right = fixture(2);
+    for (const report of [left, right]) {
+      for (const pair of report.cases[0]!.pairs) {
+        if (pair.control === 'aa') {
+          pair.b.ms = pair.a.ms - (5 - 1e-9);
+        }
+      }
+    }
+    const row = compare(left, right)[0]!;
+    expect(row.measurements.every((m) => !m.short.detected && m.long.detected)).toBe(true);
+  });
+
+  it('uses the full paired deviation before comparing the gain to measured noise', () => {
+    const left = fixture(1);
+    const right = fixture(2);
+    const controls = [0.6, 4.2, -2.6, 3.3, 3.7, -3.7, -4.4];
+    const gains = [17.9, 7.9, 8.8, 8, 10.4, 9.5, 5.3];
+    for (const report of [left, right]) {
+      for (const { control, a, b, block } of report.cases[0]!.pairs) {
+        if (control === 'aa' || control === 'ab') {
+          const delta = (control === 'aa' ? controls : gains)[block]!;
+          b.ms = a.ms - delta;
+        }
+      }
+    }
+    const row = compare(left, right)[0]!;
+    expect(row.verdict).toBe('inconclusive');
+    for (const metrics of row.measurements) {
+      expect(metrics.noise).toBe(7);
+      expect(metrics.ab).toMatchObject({ gain: 8.8, mad: 0.9, lower: 7 });
+    }
+  });
+
+  it('checks the delay tolerance at the same precision as elapsed time', () => {
+    const left = fixture(1);
+    const right = fixture(2);
+    for (const { control, a, b } of right.cases[0]!.pairs) {
+      if (control === 'delay') {
+        b.ms = a.ms + 375 + 1e-9;
+      }
+    }
+    expect(compare(left, right)[0]!.measurements[1]!.sensitive).toBe(true);
+    for (const { control, b } of right.cases[0]!.pairs) {
+      if (control === 'delay') {
+        b.ms += 0.000001;
+      }
+    }
+    expect(compare(left, right)[0]!.verdict).toBe('uncalibrated');
+  });
 });

@@ -65,6 +65,12 @@ inside the timed interval, before ZIP or CRC work or halfway through the
 scroll sequence. A 5 ms wait can fit within an existing frame interval.
 No samples are filtered and performance is never a required merge check.
 
+The raw evidence keeps the original millisecond samples. After validation,
+the analyzer rounds each elapsed time and measured delay to the nearest
+nanosecond before subtraction. It computes the median, MAD and decision bounds
+in that unit and converts the results to milliseconds for reporting. A tie at
+the required gain or loss threshold is inconclusive.
+
 Let d be A minus B elapsed time. The summary reports median(d) divided by
 median(A). The A/A noise estimate is the absolute median difference plus
 twice its median absolute deviation (MAD). Above max(1 ms, 15% of A) the
