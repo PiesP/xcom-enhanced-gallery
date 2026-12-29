@@ -61,7 +61,7 @@ vi.mock('@features/gallery/components/vertical-gallery-view/hooks/use-vertical-g
       setProgrammaticScrollTimestamp: vi.fn(),
     },
     focus: {
-      focusedIndex: () => null,
+      focusedIndex: () => gallerySignals.focusedIndex,
       registerItem: vi.fn(),
       handleItemFocus: vi.fn(),
       forceSync: vi.fn(),
@@ -517,6 +517,58 @@ describe('VerticalGalleryView preload reactivity', () => {
     expect(image(container, 'e').getAttribute('loading')).toBe('eager');
     expect(image(container, 'e').getAttribute('fetchpriority')).toBe('high');
     expect(image(container, 'd').getAttribute('loading')).toBe('lazy');
+
+    const selected = (active: string, focused: string | null): void => {
+      const ids = (rows: HTMLElement[]) => rows.map((row) => row.dataset.mediaId);
+      const expectedFocus = focused === null ? [] : [focused];
+      expect(ids(renderedItems.filter((row) => row.dataset.mediaActive === 'true'))).toEqual([
+        active,
+      ]);
+      expect(ids(renderedItems.filter((row) => row.dataset.mediaFocused === 'true'))).toEqual(
+        expectedFocus
+      );
+      expect(
+        ids(renderedItems.filter((row) => row.querySelector('button')?.tabIndex === 0))
+      ).toEqual(expectedFocus);
+    };
+    selected('a', 'a');
+    setFocusedIndexOnly(3);
+    await flushEffects();
+    selected('a', 'c');
+    setFocusedIndexOnly(null);
+    await flushEffects();
+    selected('a', null);
+    navigateToItem(0, 'keyboard');
+    await flushEffects();
+    selected('e', 'e');
+  });
+
+  it('reads scroll focus independently of the number of mounted tiles', async () => {
+    const reads = vi.spyOn(gallerySignals, 'focusedIndex', 'get');
+    try {
+      const measure = async (size: number) => {
+        openGallery(
+          Array.from({ length: size }, (_, i) => media(String(i))),
+          0
+        );
+        dispose ??= render(() => createComponent(VerticalGalleryView, {}), container);
+        await flushEffects();
+        reads.mockClear();
+        setFocusedIndexOnly(1);
+        await flushEffects();
+        const count = reads.mock.calls.length;
+        expect(container.querySelectorAll('[data-gallery-element="item"]')).toHaveLength(size);
+        expect(
+          container.querySelector('[data-media-focused="true"]')?.getAttribute('data-media-id')
+        ).toBe('1');
+        expect(count).toBeGreaterThan(0);
+        return count;
+      };
+      const small = await measure(4);
+      expect(await measure(40)).toBe(small);
+    } finally {
+      reads.mockRestore();
+    }
   });
 
   it('disposes removed For rows across replacement, close, and remount', async () => {

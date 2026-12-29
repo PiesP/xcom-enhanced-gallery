@@ -195,7 +195,11 @@ export function VerticalImageItem(props: VerticalImageItemProps): JSXElement | n
 
   createEffect(() => {
     const video = videoRef();
-    if (getDisplayedMediaIndex() === local.index && video) {
+    // Image rows have no video target and need no display-index subscription.
+    if (!video) {
+      return;
+    }
+    if (getDisplayedMediaIndex() === local.index) {
       const alreadySignaled = untrack(() => gallerySignals.currentVideoElement === video);
       if (!alreadySignaled) {
         setCurrentVideoElement(video);
