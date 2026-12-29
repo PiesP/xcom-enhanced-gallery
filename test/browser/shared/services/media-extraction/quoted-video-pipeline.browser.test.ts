@@ -253,6 +253,82 @@ describe('production quoted-video pipeline', () => {
     expect(new TweetInfoExtractor().extractContext(creditedSurface(extra))).toBeNull();
   });
 
+  function plainCreditSurface(): HTMLButtonElement {
+    const button = creditedSurface();
+    const credit = document.querySelector('a')!;
+    credit.href = '/original/status/111';
+    const avatar = document.querySelector('img')!;
+    avatar.before(credit);
+    credit.replaceChildren(avatar);
+    return button;
+  }
+
+  it.each(['poster', 'playing'])(
+    'queries the enclosing post for a plain avatar link during %s',
+    async (phase) => {
+      const button = plainCreditSurface();
+      if (phase === 'poster') {
+        const player = document.querySelector('video')!;
+        player.removeAttribute('src');
+        button.parentElement!.insertAdjacentHTML('afterend', `<img src="${player.poster}">`);
+      }
+      respond(tweet('222', [video('700')]));
+      expect(new TweetInfoExtractor().extractContext(button)?.ownership).toEqual({
+        scope: 'video-credit',
+        requestTweetId: '222',
+        ownerTweetId: null,
+      });
+      const { event, result } = await clickThroughProduction(button);
+      expect(event.defaultPrevented).toBe(true);
+      expect(requestedId()).toBe('222');
+      expect(result?.mediaItems[result.clickedIndex!]).toMatchObject({
+        tweetId: '222',
+        url: source('700'),
+      });
+    }
+  );
+
+  it.each([
+    tweet('222', [video('800')]),
+    tweet('222', [], tweet('111', [video('700')])),
+    tweet('222', [video('700'), video('700')]),
+  ])('requires a unique direct match despite a plain avatar link %#', async (response) => {
+    respond(response);
+    const { result } = await clickThroughProduction(plainCreditSurface());
+    expect(result?.success).toBe(false);
+    expect(result?.metadata?.domRecovery).toBe('owner-unconfirmed');
+  });
+
+  it.each([
+    '<a href="/other/status/444">Other post</a>',
+    '<a href="/other/status/222/analytics">Wrong author</a>',
+    '<a href="/author/status/222/photo/1">Photo</a>',
+    '<video></video>',
+  ])('rejects other ownership evidence alongside a plain credit %s', (extra) => {
+    const button = plainCreditSurface();
+    button.closest('article')!.insertAdjacentHTML('beforeend', extra);
+    expect(new TweetInfoExtractor().extractContext(button)).toBeNull();
+  });
+
+  it('does not recover a plain credit from a blob on transport failure', async () => {
+    httpGet.mockRejectedValue(new Error('offline'));
+    const { result } = await clickThroughProduction(plainCreditSurface());
+    expect(result?.success).toBe(false);
+    expect(result?.mediaItems).toEqual([]);
+    expect(result?.metadata?.domRecovery).toBe('owner-unconfirmed');
+  });
+
+  it('does not treat arbitrary player links or a status outside the trigger as a plain avatar credit', () => {
+    const button = plainCreditSurface();
+    const credit = document.querySelector('a')!;
+    const avatar = document.querySelector('img')!;
+    credit.after(avatar);
+    expect(new TweetInfoExtractor().extractContext(button)).toBeNull();
+    credit.append(avatar);
+    button.closest('[role="group"]')!.after(credit);
+    expect(new TweetInfoExtractor().extractContext(button)).toBeNull();
+  });
+
   it('opens the exact credited video with a player avatar and untimed post links', async () => {
     respond(tweet('111', [video('700')]));
     const button = creditedSurface();

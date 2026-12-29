@@ -17,8 +17,11 @@ export function installHistoryNavigationFallback(onNavigate: (url: string) => vo
     onNavigate(window.location.href);
   };
   const replaceState: History['replaceState'] = (data, unused, url) => {
+    const previous = window.location.href;
     originalReplaceState.call(window.history, data, unused, url);
-    onNavigate(window.location.href);
+    if (window.location.href !== previous) {
+      onNavigate(window.location.href);
+    }
   };
   const handlePopState = (): void => {
     onNavigate(window.location.href);

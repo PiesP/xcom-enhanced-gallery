@@ -32,6 +32,11 @@ export interface NativeVideoControlMedia {
   readonly thumbnailUrl: string | null;
 }
 
+export function isPlayerAvatar(image: HTMLImageElement): boolean {
+  const prefix = 'https://pbs.twimg.com/profile_images/';
+  return image.src.startsWith(prefix) && (!image.currentSrc || image.currentSrc.startsWith(prefix));
+}
+
 function thumbnailIdentity(url: string): string | null {
   if (!isVideoThumbnailUrl(url)) {
     return null;
@@ -175,10 +180,7 @@ export function findNativeVideoControlMedia(target: HTMLElement): NativeVideoCon
     for (const image of scope.querySelectorAll('img')) {
       // X overlays the credited author's avatar inside the player. It is
       // neither a video thumbnail nor a competing attachment.
-      const avatar =
-        image.src.startsWith('https://pbs.twimg.com/profile_images/') &&
-        (!image.currentSrc || image.currentSrc.startsWith('https://pbs.twimg.com/profile_images/'));
-      if (gifTrigger || !avatar || !button.matches(X_WEB_VIDEO_SURFACE)) {
+      if (gifTrigger || !isPlayerAvatar(image) || !button.matches(X_WEB_VIDEO_SURFACE)) {
         imageCount++;
       }
       if (image.closest('article') !== article) {

@@ -6,12 +6,13 @@
 const TWEET_PHOTO_SELECTOR = '[data-testid="tweetPhoto"]' as const;
 export const TWEET_TEXT_SELECTOR = '[data-testid="tweetText"]' as const;
 const VIDEO_PLAYER_SELECTOR = '[data-testid="videoPlayer"]' as const;
-const X_WEB_TRIGGER = '[data-slot="xds-context-menu-trigger"][data-press-control]';
+export const X_WEB_TRIGGER = '[data-slot="xds-context-menu-trigger"][data-press-control]';
+export const X_WEB_VIDEO_GROUP = '[role="group"][data-press-control]';
 const X_WEB_HIT_BUTTON = 'button[aria-hidden="true"][tabindex="-1"]:empty';
 // GIF players omit the group wrapper. Their trigger immediately follows the MP4.
 export const X_WEB_GIF_TRIGGER = `article video[src^="https://video.twimg.com/tweet_video/"] + ${X_WEB_TRIGGER}`;
 export const X_WEB_VIDEO_SURFACE = [
-  `article [role="group"][data-press-control] ${X_WEB_TRIGGER} ${X_WEB_HIT_BUTTON}`,
+  `article ${X_WEB_VIDEO_GROUP} ${X_WEB_TRIGGER} ${X_WEB_HIT_BUTTON}`,
   `${X_WEB_GIF_TRIGGER} > ${X_WEB_HIT_BUTTON}`,
 ].join(', ');
 export const VIDEO_PLAYER_CONTEXT_SELECTOR =
