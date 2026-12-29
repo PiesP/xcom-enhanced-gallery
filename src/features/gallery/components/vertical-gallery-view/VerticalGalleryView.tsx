@@ -41,6 +41,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createSelector,
   For,
   onCleanup,
   Show,
@@ -152,6 +153,8 @@ export function VerticalGalleryView(props: VerticalGalleryViewProps): JSXElement
     itemsContainerEl,
   });
 
+  const isCurrent = createSelector(currentIndex);
+  const hasFocus = createSelector(focus.focusedIndex);
   const translate = useTranslation();
   const sourceFetchReason = (statuses: readonly number[]): string =>
     translate('msg.dl.bulkOutcome.sourceFetchFailed', { statuses: statuses.join(', ') });
@@ -315,14 +318,14 @@ export function VerticalGalleryView(props: VerticalGalleryViewProps): JSXElement
                 scrollRootHeight={itemsContainerHeight}
                 media={item}
                 index={index()}
-                isActive={index() === currentIndex()}
-                isFocused={index() === focus.focusedIndex()}
+                isActive={isCurrent(index())}
+                isFocused={hasFocus(index())}
                 forceVisible={preloadIndices().includes(index())}
                 fitMode={imageFitMode}
                 onClick={() => handleMediaItemClick(index())}
                 onMediaLoad={handleMediaLoad}
                 onMediaError={handleMediaLoad}
-                className={cx(styles.galleryItem, index() === currentIndex() && styles.itemActive)}
+                className={cx(styles.galleryItem, isCurrent(index()) && styles.itemActive)}
                 registerContainer={createRegisterContainer(index)}
                 onFocus={createHandleFocus(index)}
               />
