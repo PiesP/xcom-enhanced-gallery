@@ -21,6 +21,7 @@ export interface GalleryContainerProps {
   readonly lang?: string;
   readonly dir?: 'ltr' | 'rtl';
   readonly theme?: ThemeSetting;
+  readonly effectiveTheme: 'light' | 'dark';
 }
 
 const DISPOSE_SYMBOL = Symbol();
@@ -50,47 +51,20 @@ export function unmountGallery(container: Element): void {
 }
 
 export function GalleryContainer(props: GalleryContainerProps): JSXElement {
-  const [local] = splitProps(props, ['children', 'className', 'lang', 'dir', 'theme']);
+  const [local] = splitProps(props, [
+    'children',
+    'className',
+    'lang',
+    'dir',
+    'theme',
+    'effectiveTheme',
+  ]);
   const translate = useTranslation();
 
   const classes = cx(CSS.CLASSES.OVERLAY, CSS.CLASSES.CONTAINER, 'pp-design', local.className);
 
   let containerEl: HTMLDialogElement | undefined;
   let closeRequested = false;
-
-  // H2: Safari iframe color-scheme workaround — set inline style because
-  // Safari does not inherit color-scheme from CSS inside iframes.
-  // Read from data-theme attribute and apply via style.setProperty.
-  createEffect(() => {
-    if (!containerEl) {
-      return;
-    }
-
-    const applyColorScheme = (el: HTMLDialogElement) => {
-      const theme = el.getAttribute('data-theme');
-      if (theme === 'dark') {
-        el.style.setProperty('color-scheme', 'dark');
-      } else if (theme === 'light') {
-        el.style.setProperty('color-scheme', 'light');
-      } else {
-        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        el.style.setProperty('color-scheme', prefersDark ? 'dark' : 'light');
-      }
-    };
-
-    applyColorScheme(containerEl);
-
-    const observer = new MutationObserver(() => {
-      if (containerEl) {
-        applyColorScheme(containerEl);
-      }
-    });
-    observer.observe(containerEl, { attributes: true, attributeFilter: ['data-theme'] });
-
-    onCleanup(() => {
-      observer.disconnect();
-    });
-  });
 
   let hostState: GalleryHostStateHandle | null = null;
 
@@ -121,6 +95,7 @@ export function GalleryContainer(props: GalleryContainerProps): JSXElement {
     closeGallery();
   };
 
+  // Safari frames need the effective color scheme on the dialog itself.
   return (
     <dialog
       ref={(el) => {
@@ -129,6 +104,8 @@ export function GalleryContainer(props: GalleryContainerProps): JSXElement {
       class={classes}
       data-xeg-gallery-container=""
       data-pp-product="xeg"
+      data-theme={local.effectiveTheme}
+      style={{ 'color-scheme': local.effectiveTheme }}
       data-pp-theme={local.theme ?? 'auto'}
       tabIndex={-1}
       onCancel={(event) => {

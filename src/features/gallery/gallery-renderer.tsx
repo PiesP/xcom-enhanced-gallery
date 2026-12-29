@@ -95,6 +95,7 @@ function GalleryRoot(props: GalleryRootProps): JSX.Element {
     >
       <GalleryContainer
         className={`${CSS.CLASSES.RENDERER} ${CSS.CLASSES.ROOT} xeg-theme-scope`}
+        effectiveTheme={effectiveTheme()}
         theme={currentTheme()}
         data-language={currentLanguage()}
         lang={resolvedLanguage()}

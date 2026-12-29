@@ -277,6 +277,37 @@ describe('ThemeService', () => {
   // ── initialize / destroy / isInitialized ─────────────────────────────
 
   describe('initialize', () => {
+    it('leaves unrelated host insertions alone and propagates automatic theme changes', async () => {
+      const media = createMockMatchMedia(false);
+      window.matchMedia = () => media;
+      service = new ThemeService();
+      await service.initialize();
+      const changed = vi.fn();
+      service.onThemeChange(changed);
+      const host = document.createElement('article');
+      const query = vi.spyOn(host, 'querySelectorAll');
+      try {
+        document.body.append(host);
+        await Promise.resolve();
+        expect(query).not.toHaveBeenCalledWith('.xeg-theme-scope');
+        const onChange = mockAddEventListener.mock.calls.find(
+          ([target, event]) => target === media && event === 'change'
+        )?.[2] as () => void;
+        Object.defineProperty(media, 'matches', { value: true, configurable: true });
+        onChange();
+        expect(mockSyncThemeAttributes).toHaveBeenLastCalledWith('dark');
+        expect(changed).toHaveBeenCalledExactlyOnceWith('dark', 'auto');
+        service.setTheme('light', { persist: false });
+        changed.mockClear();
+        onChange();
+        expect(changed).not.toHaveBeenCalled();
+        expect(service.getEffectiveTheme()).toBe('light');
+      } finally {
+        query.mockRestore();
+        host.remove();
+      }
+    });
+
     it('should mark service as initialized', async () => {
       service = new ThemeService();
       await service.initialize();

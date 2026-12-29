@@ -10,6 +10,8 @@ export const cases = {
   'scroll-partial': { count: 40, offset: 280 },
   'crc-full': { count: 66, size: 1024 * 1024, total: 68_626_483 },
   'zip-video': { count: 3, size: 22 * 1024 * 1024, total: 68_626_483 },
+  'theme-feed': { count: 64, batches: 160 },
+  'theme-sustained': { count: 64, batches: 1280 },
 } as const;
 export type CaseId = keyof typeof cases;
 export type Arm = 'a' | 'twin' | 'b';
@@ -19,6 +21,11 @@ interface Member {
   bytes: Uint8Array<ArrayBuffer>;
 }
 interface Subject {
+  ThemeService: new () => {
+    initialize(): Promise<void>;
+    setTheme(theme: 'light' | 'dark', options: { persist: false }): void;
+    destroy(): void;
+  };
   BorrowedZipBlob?: { from(blob: Blob): unknown };
   StreamingZipWriter: new () => {
     addFile(name: string, data: Uint8Array): Promise<void>;
@@ -235,5 +242,59 @@ export async function scroll({
   } finally {
     coordinator.cleanup();
     box.remove();
+  }
+}
+
+// Exercise host traffic while the gallery is closed. Reuse detached rows so
+// element creation and the choice of content parser stay outside the timer.
+export async function themeFeed({
+  arm,
+  count,
+  batches,
+  delay,
+}: {
+  arm: Arm;
+  count: number;
+  batches: number;
+  delay: number;
+}) {
+  const service = new window.gallerySubjects[arm].ThemeService();
+  const feed = document.createElement('section');
+  const notice = document.createElement('div');
+  notice.className = 'xeg-theme-scope';
+  document.body.append(feed, notice);
+  try {
+    await service.initialize();
+    service.setTheme('dark', { persist: false });
+    const initial = notice.dataset.theme;
+    const article = document.createElement('article');
+    const body = document.createElement('div');
+    body.append(
+      document.createElement('a'),
+      document.createElement('span'),
+      document.createElement('span')
+    );
+    const media = document.createElement('div');
+    media.append(document.createElement('picture'), document.createElement('button'));
+    article.append(body, media);
+    const items = Array.from({ length: count }, () => article.cloneNode(true));
+    await Promise.resolve();
+    const start = performance.now();
+    let delayMs = 0;
+    if (delay) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delayMs = performance.now() - start;
+    }
+    for (let batch = 0; batch < batches; batch++) {
+      feed.replaceChildren(...items);
+      await Promise.resolve();
+    }
+    const ms = performance.now() - start;
+    service.setTheme('light', { persist: false });
+    return { ms, delayMs, initial, final: notice.dataset.theme, rows: feed.childElementCount };
+  } finally {
+    service.destroy();
+    feed.remove();
+    notice.remove();
   }
 }

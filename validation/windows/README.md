@@ -25,8 +25,10 @@ This optional validation has four separate evidence tiers. None substitutes
 for another, and none is a required CI lane.
 
 1. **Artifact-only smoke:** injects the production userscript into a
-   deterministic fixture and checks Windows browser rendering and mocked
-   download behavior.
+   deterministic fixture and checks Windows browser rendering. The full smoke
+   deliberately omits manager download functions, then checks the selected
+   image's GM GET, Blob response and saved bytes. The separate download-flow
+   tests cover manager API delivery.
 2. **Installed Chrome/Edge profile:** loads the production unpacked extension
    in a fresh task-owned browser profile and checks the real privileged download
    and extension lifecycle paths against a deterministic fixture. Its gallery

@@ -10,7 +10,7 @@ import { verifyStoredZip } from '../windows/download-memory.ts';
 import { memoryProfile, runArchive } from './memory.ts';
 import { analyze, pauses, schedule, type Pair, type Sample, type Observation } from './analysis.ts';
 import { git, hash, bundle } from './subject.ts';
-import { cases, members, scroll, type Arm, type CaseId } from './workloads.ts';
+import { cases, members, scroll, themeFeed, type Arm, type CaseId } from './workloads.ts';
 
 type Bundle = Awaited<ReturnType<typeof bundle>>;
 
@@ -50,7 +50,11 @@ async function prepare(page: Page, id: CaseId, bundles: Partial<Record<Arm, Bund
   const input = hash(
     JSON.stringify([
       spec,
-      boundedSlices ? 'native-bounded-slices' : 'generated',
+      'batches' in cases[id]
+        ? themeFeed.toString()
+        : boundedSlices
+          ? 'native-bounded-slices'
+          : 'generated',
       ...expected.map((m) => [m.filename, hash(m.bytes)]),
     ])
   );
@@ -79,6 +83,15 @@ async function measure(page: Page, id: CaseId, a: Bundle, b: Bundle) {
   const spec = cases[id];
   const { input, crc, expected, errors } = await prepare(page, id, { a, twin: a, b });
   const observe = async (arm: Arm, pause: number, diagnose = false): Promise<Sample> => {
+    if ('batches' in spec) {
+      const { ms, delayMs, ...result } = await page.evaluate(themeFeed, {
+        arm,
+        ...spec,
+        delay: pause,
+      });
+      assert.deepEqual(result, { initial: 'dark', final: 'light', rows: spec.count });
+      return { ms, delayMs, sha256: hash(JSON.stringify(result)) };
+    }
     if ('offset' in spec) {
       const result = await page.evaluate(scroll, { arm, ...spec, delay: pause, diagnose });
       const expectedFocus = Array.from(
@@ -144,6 +157,7 @@ const head = git('rev-parse', 'HEAD');
 const core = git('rev-parse', 'HEAD:packages/core');
 assert.equal(git('-C', 'packages/core', 'rev-parse', 'HEAD'), core);
 const subjects = {
+  theme: { a: await bundle(baseline, 'theme'), b: await bundle(candidate, 'theme') },
   zip: { a: await bundle(baseline, 'zip'), b: await bundle(candidate, 'zip') },
   scroll: { a: await bundle(baseline, 'scroll'), b: await bundle(candidate, 'scroll') },
 };
@@ -151,7 +165,12 @@ const browser = await chromium.launch();
 try {
   const observations: Observation[] = [];
   for (const id of Object.keys(cases) as CaseId[]) {
-    const { a, b } = id.startsWith('scroll') ? subjects.scroll : subjects.zip;
+    const { a, b } =
+      'batches' in cases[id]
+        ? subjects.theme
+        : id.startsWith('scroll')
+          ? subjects.scroll
+          : subjects.zip;
     const page = await browser.newPage({
       serviceWorkers: 'block',
       acceptDownloads: true,
@@ -199,6 +218,7 @@ try {
     chromium: browser.version(),
     image: process.env.ImageVersion,
     sources: {
+      theme: [subjects.theme.a.sources, subjects.theme.b.sources],
       zip: [subjects.zip.a.sources, subjects.zip.b.sources],
       scroll: [subjects.scroll.a.sources, subjects.scroll.b.sources],
     },
