@@ -16,18 +16,30 @@ export const git = (...args: string[]) => readGit(...args).trim();
 const writer = 'src/shared/external/zip/streaming-zip-writer.ts';
 const focus = 'src/features/gallery/logic/focus-coordinator.ts';
 const ranker = 'src/features/gallery/logic/focus-candidate-selection.ts';
+const theme = 'src/shared/services/theme-service.ts';
 const records = 'src/shared/external/zip/stored-zip-records.ts';
 
 // Compile the selected modules in the same dependency environment. Never
 // execute build configuration or package lifecycle scripts from another ref.
-export async function bundle(sha: string, target: 'zip' | 'scroll') {
+export async function bundle(sha: string, target: 'zip' | 'scroll' | 'theme') {
   assert(/^[0-9a-f]{40}$/.test(sha), 'Expected a full commit SHA');
   git('merge-base', '--is-ancestor', sha, 'HEAD');
-  const entry = target === 'zip' ? writer : focus;
+  const entry = { zip: writer, scroll: focus, theme }[target];
   const paths =
-    target === 'zip'
-      ? [writer, records]
-      : [focus, ranker, 'src/constants/media.ts', 'src/constants/performance.ts'];
+    target === 'theme'
+      ? [
+          theme,
+          'src/shared/dom/theme.ts',
+          'src/shared/container/settings-registry.ts',
+          'src/shared/services/event-manager.ts',
+          'src/shared/services/singleton-base.ts',
+          'src/shared/utils/id.ts',
+          'src/shared/logging/logger.ts',
+          'src/constants/setting-options.ts',
+        ]
+      : target === 'zip'
+        ? [writer, records]
+        : [focus, ranker, 'src/constants/media.ts', 'src/constants/performance.ts'];
   const loaded = new Map<string, string>();
   const wasmPath = 'src/shared/external/zip/crc32.wasm';
   let wasm = '';
@@ -43,7 +55,11 @@ export async function bundle(sha: string, target: 'zip' | 'scroll') {
     logLevel: 'error',
     define: { __DEV__: 'false', __CRC32_WASM__: JSON.stringify(wasm) },
     resolve: {
-      alias: { '@features': resolve('src/features'), '@constants': resolve('src/constants') },
+      alias: {
+        '@shared': resolve('src/shared'),
+        '@features': resolve('src/features'),
+        '@constants': resolve('src/constants'),
+      },
     },
     plugins: [
       {
@@ -69,7 +85,7 @@ export async function bundle(sha: string, target: 'zip' | 'scroll') {
     },
   });
   assert(
-    loaded.has(entry) && (target === 'zip' || loaded.has(ranker)),
+    loaded.has(entry) && (target !== 'scroll' || loaded.has(ranker)),
     'Missing historical subject'
   );
   const [artifact] = Array.isArray(result) ? result : [result];

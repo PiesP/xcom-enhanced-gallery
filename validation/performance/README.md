@@ -11,7 +11,7 @@ permissions are required. Use a new run for independent confirmation.
 Each of two Ubuntu x64 VMs runs every comparison serially in Chromium.
 The checkout supplies the toolchain, harness and pinned browser-core.
 Vite builds the selected writer, ZIP record helpers when imported, focus
-coordinator, ranker and thresholds in memory from Git objects. The test
+coordinator, ranker, theme service and their dependencies in memory from Git objects. The test
 bundle exposes the writer's private calculateCRC32 only for measurement.
 If a revision contains `src/shared/external/zip/crc32.wasm`, its exact
 bytes are hashed and embedded like the Chromium content build. The writer
@@ -23,6 +23,13 @@ sources, bundles, fixture identities and results. No X requests, user files,
 live extension installation or userscript manager are involved.
 
 ## Workloads
+
+- **theme-feed** runs 160 replacements of 64 synthetic article subtrees in the
+  same attached container with a microtask checkpoint after each update. The
+  theme service is active with the gallery closed. Verify dark and light
+  transitions on a mounted scope and the final row count. Exclude setup,
+  theme switches and disposal. This measures DOM updates and observer delivery
+  without a real feed, layout or paint.
 
 - **zip-many** adds 512 byte arrays of 8192 bytes plus 0–30 tail bytes.
 - **zip-large** starts from three 8 MiB Blobs with different lengths. A

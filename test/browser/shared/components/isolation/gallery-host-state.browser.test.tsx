@@ -290,7 +290,7 @@ describe('gallery host-state recovery', () => {
         theme="light"
         themeSetting="auto"
       >
-        <GalleryContainer>
+        <GalleryContainer effectiveTheme="light">
           <ThrowAfterMount />
         </GalleryContainer>
       </ErrorBoundary>

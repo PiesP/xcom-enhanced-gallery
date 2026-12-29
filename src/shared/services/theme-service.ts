@@ -27,11 +27,9 @@ export class ThemeService {
   private readonly listeners: Set<ThemeChangeListener> = new Set();
   private settings: SettingsBinding | null = null;
   private unsubscribeSettings: (() => void) | null = null;
-  private observedThemeScopes: WeakSet<Element> = new WeakSet();
   private mediaQueryList: MediaQueryList | null = null;
   private mediaQueryListener: ((event: MediaQueryListEvent) => void) | null = null;
   private domEventsController: AbortController | null = null;
-  private observer: MutationObserver | null = null;
 
   constructor() {
     this.mediaQueryList =
@@ -66,7 +64,6 @@ export class ThemeService {
       }
     }
 
-    this.initializeThemeScopeObservation();
     this.initializeSystemDetection();
     this.applyCurrentTheme(true);
     this._initialized = true;
@@ -96,8 +93,7 @@ export class ThemeService {
 
     const settingsTheme = svc.get('gallery.theme');
     if (isThemeSetting(settingsTheme) && settingsTheme !== this.themeSetting) {
-      this.themeSetting = settingsTheme;
-      this.applyCurrentTheme(true);
+      this.setTheme(settingsTheme, { force: true, persist: false });
     }
   }
 
@@ -138,69 +134,11 @@ export class ThemeService {
     return () => this.listeners.delete(listener);
   }
 
-  private applyThemeToScopes(scopes: Element[]): void {
-    const newScopes: Element[] = [];
-    for (const scope of scopes) {
-      if (!this.observedThemeScopes.has(scope)) {
-        this.observedThemeScopes.add(scope);
-        newScopes.push(scope);
-      }
-    }
-    if (newScopes.length > 0) {
-      syncThemeAttributes(this.currentTheme, { scopes: newScopes });
-    }
-  }
-
-  private initializeThemeScopeObservation(): void {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
-      return;
-    }
-
-    this.applyThemeToScopes(Array.from(document.querySelectorAll('.xeg-theme-scope')));
-
-    this.observer?.disconnect();
-    this.observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        // Pre-filter: skip mutations with no added nodes
-        if (mutation.addedNodes.length === 0) {
-          continue;
-        }
-
-        mutation.addedNodes.forEach((node) => {
-          if (!(node instanceof Element)) {
-            return;
-          }
-          // Fast path: check if the node itself is a theme scope
-          if (node.classList.contains('xeg-theme-scope')) {
-            this.applyThemeToScopes([node]);
-            return;
-          }
-          // Only querySelectorAll if the node could contain theme scopes
-          if (node.querySelectorAll) {
-            const scopes = node.querySelectorAll('.xeg-theme-scope');
-            if (scopes.length > 0) {
-              this.applyThemeToScopes(Array.from(scopes));
-            }
-          }
-        });
-      }
-    });
-
-    if (document.body) {
-      this.observer.observe(document.body, { childList: true, subtree: true });
-    } else {
-      __DEV__ && logger.warn('[ThemeService] document.body not available');
-    }
-  }
-
   private cleanup(): void {
     this.unsubscribeSettings?.();
     this.unsubscribeSettings = null;
     this.settings = null;
     this.listeners.clear();
-    this.observedThemeScopes = new WeakSet();
-    this.observer?.disconnect();
-    this.observer = null;
     getEventManager().removeByContext('theme-service');
     this.domEventsController?.abort();
     this.domEventsController = null;
@@ -223,6 +161,7 @@ export class ThemeService {
     this.mediaQueryListener = () => {
       if (this.themeSetting === 'auto') {
         this.applyCurrentTheme(true);
+        this.notifyListeners();
       }
     };
 

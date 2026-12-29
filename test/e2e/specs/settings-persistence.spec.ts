@@ -235,6 +235,37 @@ test.describe('X.com Enhanced Gallery Settings & Theme', () => {
     expect(['auto', 'light', 'dark']).toContain(theme);
   });
 
+  test('applies the effective theme before opening and tracks the system while mounted', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await setupGalleryPage(page);
+    await page.evaluate(() => {
+      const show = HTMLDialogElement.prototype.showModal;
+      HTMLDialogElement.prototype.showModal = function () {
+        if (this.hasAttribute('data-xeg-gallery-container')) {
+          this.dataset.firstTheme = this.dataset.theme ?? 'missing';
+        }
+        show.call(this);
+      };
+    });
+    await openGallery(page);
+    const container = page.locator('[data-xeg-gallery-container]');
+    await expect(container).toHaveAttribute('data-first-theme', 'dark');
+    for (const colorScheme of ['dark', 'light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect(container).toHaveAttribute('data-pp-theme', 'auto');
+      await expect(container).toHaveAttribute('data-theme', colorScheme);
+      await expect(container).toHaveCSS('color-scheme', colorScheme);
+    }
+    await page.keyboard.press('Escape');
+    await expect(container).toHaveCount(0);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await openGallery(page);
+    await expect(container).toHaveAttribute('data-first-theme', 'light');
+    await expect(container).toHaveCSS('color-scheme', 'light');
+  });
+
   test('Gallery design tokens stay scoped to the XEG product container', async ({ page }) => {
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
