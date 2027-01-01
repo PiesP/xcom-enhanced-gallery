@@ -54,7 +54,7 @@ jobs:
           submodules: false
 
       - name: 📦 Setup classifier runtime
-        uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072
+        uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703
         with:
           install-dependencies: 'false'
 
@@ -87,7 +87,7 @@ jobs:
 
       - name: 📦 Setup project
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.quality != 'false' }}
-        uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072
+        uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703
 
       - name: ✅ Run quality gate
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.quality != 'false' }}
@@ -123,7 +123,7 @@ jobs:
 
       - name: 📦 Setup project
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.unit != 'false' }}
-        uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072
+        uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703
 
       - name: Record release setup inputs
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.unit != 'false' }}
@@ -136,7 +136,7 @@ jobs:
 
       - name: Exercise release setup with a numeric override
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.unit != 'false' }}
-        uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072
+        uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703
         with:
           node-version: ${{ steps.release_pin.outputs.version }}
 
@@ -203,7 +203,7 @@ jobs:
 
       - name: 📦 Setup project
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
-        uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072
+        uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703
 
       - name: 🎭 Verify Playwright image matches the installed package
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.e2e != 'false' }}
@@ -277,7 +277,7 @@ jobs:
 
       - name: 📦 Setup project
         if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.build != 'false') && needs.quality.result == 'success' }}
-        uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072
+        uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703
 
       - name: 🏗️ Build all targets
         if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.build != 'false') && needs.quality.result == 'success' }}
