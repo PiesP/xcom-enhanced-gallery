@@ -59,11 +59,11 @@ a real-container run.
 
 Use `git rev-parse HEAD:packages/core` to read the runtime gitlink for
 a source revision. The security workflow pins
-`setup-project` to `ad03538c7d1acb701ccb9a8019e99e2408fb2072` and
+`setup-project` to `9d2cf4215fdec2f8938e47b967a66e9e42478703` and
 `prepare-osv` to `9a9471ad301e439bcd1ebc52334cf6b4399510e7`.
 The `pin-metadata` and `pinned-tools` jobs both check out the merged consumer
 source `e76de6cd2dc75b140e7a7ddb160fec7a66e31c32`. Its `.node-version` selects
-Node 26.15.1, `packageManager` selects pnpm 12.30.1, and the workspace catalog
+Node 26.15.1, `packageManager` selects pnpm 12.31.0, and the workspace catalog
 selects Vite+ 1.12.0 for the setup Action's global CLI. Its reviewed scanner
 metadata selects OSV 2.8.1 and Semgrep 1.190.0. The checkout pin remains
 independent of the provider Action, decision Action, and runtime gitlink pins.

@@ -543,7 +543,7 @@ describe('workflow change policy', () => {
       expect(checkout).toContain('persist-credentials: false');
       expect(checkout).toContain('submodules: false');
       expect(setup).toContain(
-        'uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072'
+        'uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703'
       );
       expect(setup).toContain("install-dependencies: 'false'");
       expect(setup).not.toContain('runtime: node@');

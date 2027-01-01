@@ -253,11 +253,11 @@ describe('tooling configuration', () => {
 
     const localExecutionMarkers = {
       quality:
-        'uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072',
-      unit: 'uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072',
-      e2e: 'uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072',
+        'uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703',
+      unit: 'uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703',
+      e2e: 'uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703',
       build:
-        'uses: PiesP/browser-core/automation/actions/setup-project@ad03538c7d1acb701ccb9a8019e99e2408fb2072',
+        'uses: PiesP/browser-core/automation/actions/setup-project@9d2cf4215fdec2f8938e47b967a66e9e42478703',
     } as const;
     for (const [job, marker] of Object.entries(localExecutionMarkers)) {
       const block = jobBlock(releaseWorkflow, job);
