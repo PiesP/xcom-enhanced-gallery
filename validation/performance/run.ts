@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { cpus, release, totalmem } from 'node:os';
 import { crc32 } from 'node:zlib';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Page } from '@playwright/test';
 import { verifyStoredZip } from '../windows/download-memory.ts';
 import { memoryProfile, runArchive } from './memory.ts';
 import { analyze, pauses, schedule, type Pair, type Sample, type Observation } from './analysis.ts';

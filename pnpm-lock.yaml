@@ -54,7 +54,7 @@ importers:
         specifier: ^4.14.1
         version: 4.14.1(playwright-core@1.66.1)
       '@playwright/test':
-        specifier: ^1.66.1
+        specifier: 1.66.1
         version: 1.66.1
       '@types/babel__core':
         specifier: 7.20.5
@@ -80,9 +80,6 @@ importers:
       parse5:
         specifier: 'catalog:'
         version: 8.1.1
-      playwright:
-        specifier: 1.66.1
-        version: 1.66.1
       selenium-webdriver:
         specifier: 4.55.0
         version: 4.55.0
