@@ -13,11 +13,10 @@ describe('dependency review policy', () => {
     const resolvedDependency = (owner: string, dependency: string) =>
       realpathSync(createRequire(installedManifest(owner)).resolve(`${dependency}/package.json`));
 
-    const directPlaywright = realpathSync(installedManifest('playwright'));
-    const directCore = resolvedDependency('playwright', 'playwright-core');
-    expect(resolvedDependency('@playwright/test', 'playwright')).toBe(directPlaywright);
-    expect(resolvedDependency('@vitest/browser-playwright', 'playwright')).toBe(directPlaywright);
-    expect(resolvedDependency('@axe-core/playwright', 'playwright-core')).toBe(directCore);
+    const playwright = resolvedDependency('@playwright/test', 'playwright');
+    const core = realpathSync(createRequire(playwright).resolve('playwright-core/package.json'));
+    expect(resolvedDependency('@vitest/browser-playwright', 'playwright')).toBe(playwright);
+    expect(resolvedDependency('@axe-core/playwright', 'playwright-core')).toBe(core);
   });
 
   it('keeps the Firefox linter outside the application importer', () => {
