@@ -524,7 +524,11 @@ source manifest, bundle metadata, public release history and Latest selection
 before writing. Historical targets and unavailable or conflicting state stop
 publication; this workflow has no archive or rollback mode.
 
-After final packaging, the workflow runs `vp run release:firefox-validate` on
+The final Firefox check installs the release linter from its own workspace importer
+using the shared frozen lock. Normal application installs exclude this importer.
+The reviewed release-tool manifest supplies the expected linter version for both
+validation and publication. After final packaging, the workflow runs
+`vp run release:firefox-validate` on
 the exact Firefox ZIP and checks its report again at publication. Follow the
 [Firefox artifact validation reference](./docs/firefox-artifact-validation.md)
 for the static-template warning disposition, retained evidence and re-review

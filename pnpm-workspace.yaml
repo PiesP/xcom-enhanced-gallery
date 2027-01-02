@@ -1,3 +1,9 @@
+packages:
+  - tooling/firefox-release
+
+# The Firefox linter is installed only by the ZIP validation command.
+recursiveInstall: false
+
 overrides:
   vite@*: "catalog:"
   vitest@*: "catalog:"

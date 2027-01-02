@@ -52,15 +52,15 @@ export const RUN_TASKS = {
   'check:prebuild': { command: ['vp run check:versions', 'vp run quality'] },
   'build:extension:ci:steps': {
     command: [
-      'vp build --config vite.extension.config.ts',
-      'vp build --config vite.extension.cs.config.ts',
+      'vp build . --config vite.extension.config.ts',
+      'vp build . --config vite.extension.cs.config.ts',
       'node --experimental-strip-types scripts/check/extension-build.ts dist-extension',
     ],
   },
   'build:extension:firefox:ci:steps': {
     command: [
-      'vp build --config vite.extension.firefox.config.ts',
-      'vp build --config vite.extension.firefox.cs.config.ts',
+      'vp build . --config vite.extension.firefox.config.ts',
+      'vp build . --config vite.extension.firefox.cs.config.ts',
       'node --experimental-strip-types scripts/check/extension-build.ts dist-extension-firefox',
     ],
   },

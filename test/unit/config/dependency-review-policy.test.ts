@@ -20,15 +20,18 @@ describe('dependency review policy', () => {
     expect(resolvedDependency('@axe-core/playwright', 'playwright-core')).toBe(directCore);
   });
 
-  it('finds scripts through the Firefox linter’s HTML selector adapter', () => {
-    const fromLinter = createRequire(
-      realpathSync(join(root, 'node_modules/addons-linter/package.json'))
-    );
-    const { load } = fromLinter('cheerio') as {
-      load(html: string): (selector: string) => { attr(name: string): string | undefined };
+  it('keeps the Firefox linter outside the application importer', () => {
+    const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
+      devDependencies: Record<string, string>;
+      scripts: Record<string, string>;
     };
-    const select = load('<main><script src="entry.js"></script></main>');
-    expect(select('main script[src]').attr('src')).toBe('entry.js');
+    expect(manifest.devDependencies).not.toHaveProperty('addons-linter');
+    expect(manifest.scripts['release:firefox-validate']).toContain(
+      'pnpm --filter @piesp/gallery-firefox-release install --frozen-lockfile --no-runtime'
+    );
+    expect(readFileSync(resolve(root, 'pnpm-workspace.yaml'), 'utf8')).toMatch(
+      /^recursiveInstall: false$/m
+    );
   });
 
   it('keeps npm and GitHub Actions updates assigned to the maintainer', () => {
