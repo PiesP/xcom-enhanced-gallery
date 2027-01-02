@@ -1,5 +1,6 @@
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
@@ -28,7 +29,10 @@ export function validateFinalFirefoxZip(
   sourceSha: string,
   version: string,
   evidenceDir: string,
-  linterPath = resolve(import.meta.dirname, '../../node_modules/.bin/addons-linter')
+  linterPath = resolve(
+    import.meta.dirname,
+    '../../tooling/firefox-release/node_modules/.bin/addons-linter'
+  )
 ): void {
   if (!/^[0-9a-f]{40}$/.test(sourceSha) || !/^\d+\.\d+\.\d+$/.test(version)) {
     throw new Error('Final Firefox validation requires a source SHA and extension version');
@@ -135,6 +139,20 @@ export function validateFinalFirefoxZip(
 }
 
 if (import.meta.main) {
+  // Exercise the patched HTML selector graph before using the linter on the ZIP.
+  const requireFromRelease = createRequire(
+    new URL('../../tooling/firefox-release/package.json', import.meta.url)
+  );
+  const requireFromLinter = createRequire(requireFromRelease.resolve('addons-linter/package.json'));
+  const { load } = requireFromLinter('cheerio') as {
+    load(html: string): (selector: string) => { attr(name: string): string | undefined };
+  };
+  if (
+    load('<main><script src="entry.js"></script></main>')('main script[src]').attr('src') !==
+    'entry.js'
+  ) {
+    throw new Error('Firefox linter HTML selector check failed');
+  }
   const root = resolve(import.meta.dirname, '../..');
   const zip = process.argv[2] ?? FINAL_FIREFOX_ZIP;
   validateFinalFirefoxZip(

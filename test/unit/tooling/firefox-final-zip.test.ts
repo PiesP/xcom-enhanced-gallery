@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
-import manifest from '../../../package.json' with { type: 'json' };
+import manifest from '../../../tooling/firefox-release/package.json' with { type: 'json' };
 import { inspectStaticTemplate } from '../../../scripts/check/firefox-static-template.ts';
 import { validateFinalFirefoxZip } from '../../../scripts/release/firefox-final-zip.ts';
 import {

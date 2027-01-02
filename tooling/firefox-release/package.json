@@ -1,0 +1,7 @@
+{
+  "name": "@piesp/gallery-firefox-release",
+  "private": true,
+  "devDependencies": {
+    "addons-linter": "10.18.0"
+  }
+}

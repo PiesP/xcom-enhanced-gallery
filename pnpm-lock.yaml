@@ -77,9 +77,6 @@ importers:
       acorn-walk:
         specifier: 8.3.5
         version: 8.3.5
-      addons-linter:
-        specifier: 10.18.0
-        version: 10.18.0(supports-color@7.2.0)
       parse5:
         specifier: 'catalog:'
         version: 8.1.1
@@ -101,6 +98,12 @@ importers:
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.12)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12))
+
+  tooling/firefox-release:
+    devDependencies:
+      addons-linter:
+        specifier: 10.18.0
+        version: 10.18.0(supports-color@7.2.0)
 
 packages:
 

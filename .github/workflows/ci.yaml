@@ -127,7 +127,7 @@ jobs:
 
       - name: Record release setup inputs
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.unit != 'false' }}
-        run: sha256sum .node-version package.json pnpm-lock.yaml pnpm-workspace.yaml > "$RUNNER_TEMP/release-setup-inputs.sha256"
+        run: sha256sum .node-version package.json pnpm-lock.yaml pnpm-workspace.yaml tooling/firefox-release/package.json > "$RUNNER_TEMP/release-setup-inputs.sha256"
 
       - name: Read the release setup override
         id: release_pin
